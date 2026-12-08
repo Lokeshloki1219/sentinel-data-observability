@@ -37,6 +37,7 @@ from schemas import (
     ActionType,
     Anomaly,
     AuditEvent,
+    CheckType,
     Incident,
     IncidentStatus,
     IntentConfig,
@@ -44,6 +45,10 @@ from schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Absolute-contract checks: a breach says nothing about the run's volume,
+# null rates or distributions, so it does not keep the run out of baselines.
+_CONTRACT_CHECKS = {CheckType.freshness, CheckType.validity, CheckType.uniqueness}
 
 # Action types that never require an approval gate (no real action proposed).
 _NON_ACTIONABLE = {ActionType.none, ActionType.manual}
@@ -114,7 +119,7 @@ def process_run(
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
         # Anomalous runs stay out of future baselines (no baseline poisoning).
-        store.save_metrics(metrics, baseline_ok=not raw)
+        store.save_metrics(metrics, baseline_ok=not any(a.check_type not in _CONTRACT_CHECKS for a in raw))
         try:
             store.save_batch(stage_name, run_id, batch)
         except Exception as exc:
@@ -201,9 +206,13 @@ def _attach_to_open(group: List[Anomaly], index: Dict[tuple, Incident], store) -
             fresh.append(a)
             continue
         inc.anomalies.append(a)
+        reopened = inc.status == IncidentStatus.acted
+        if reopened:  # the executed action did not stop the fault
+            inc.status = IncidentStatus.awaiting_approval
         store.update_incident(inc)
         log_event(store, event=AuditEvent.anomaly_attached, incident_id=inc.incident_id,
-                  detail={"metric": a.metric, "stage": a.stage, "run_id": a.run_id})
+                  detail={"metric": a.metric, "stage": a.stage, "run_id": a.run_id,
+                          "reopened": reopened})
     return fresh
 
 

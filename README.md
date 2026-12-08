@@ -134,7 +134,10 @@ check.
 after any required typed confirmation. A successful action moves the incident to **acted**,
 not resolved: it is marked **resolved** only when the following runs show every anomaly in it
 has cleared, judged by the same detection rules. A failed action leaves the incident awaiting
-approval and is audited as `action_failed`. Quarantine can be undone; a re-run cannot.
+approval and is audited as `action_failed`. If the same symptom shows up again in the next run,
+the action did not stop the fault and the incident goes back to awaiting approval. Only a re-run
+is credited as a working fix (`fix_worked`); clean runs after a quarantine show that the source
+recovered, not that the quarantine fixed it. Quarantine can be undone; a re-run cannot.
 
 ## Security and operations
 

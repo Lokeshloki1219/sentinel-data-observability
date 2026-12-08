@@ -117,7 +117,9 @@ def run_detection(
     # Operational checks (OOM/timeout/slow/retry) — same pass so they share the
     # stage's debounce/suppress/dedup cycle.
     if op is not None:
-        ops_history = store.get_recent_ops(op.job_name, config.BASELINE_WINDOW)
+        ok_runs = {h.run_id for h in history}
+        ops_history = [o for o in store.get_recent_ops(op.job_name, config.BASELINE_WINDOW * 2)
+                       if o.run_id in ok_runs][: config.BASELINE_WINDOW]
         raw_anomalies.extend(
             check_operational(op, ops_history, metrics.dataset, intent)
         )

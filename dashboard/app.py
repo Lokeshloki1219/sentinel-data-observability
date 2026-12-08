@@ -219,8 +219,8 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     run_clicked = c3.button("▶ Run a batch", key="flow_run", use_container_width=True)
 
     if run_clicked:
-        day = st.session_state.get("flow_live_day", 600)
-        st.session_state["flow_live_day"] = day + 1
+        last = store.max_run_day(intent.dataset)
+        day = max(600, (last or 0) + 1)  # from the store: unique across sessions/reloads
         preset = _FAULT_PRESETS[fault_label]
         fault_spec = None
         if preset is not None:

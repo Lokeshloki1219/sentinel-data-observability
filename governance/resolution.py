@@ -28,6 +28,7 @@ from observability.detection.rules import (
     check_volume,
 )
 from schemas import (
+    ActionType,
     Anomaly,
     AuditEvent,
     CheckType,
@@ -149,15 +150,22 @@ def check_auto_resolution(
     for incident in store.get_open_incidents():
         if incident.status not in _WATCHABLE or not incident.anomalies:
             continue
-        inc_intent = intent if (intent and intent.dataset == incident.dataset) \
-            else _load_intent_cached(incident.dataset)
-
-        verdicts = [_anomaly_cleared(a, incident.created_at, inc_intent, store, k)
-                    for a in incident.anomalies]
+        try:  # one bad incident (e.g. no intent yaml) must not block the sweep
+            inc_intent = intent if (intent and intent.dataset == incident.dataset) \
+                else _load_intent_cached(incident.dataset)
+            verdicts = [_anomaly_cleared(a, incident.created_at, inc_intent, store, k)
+                        for a in incident.anomalies]
+        except Exception:
+            logger.exception("Auto-resolution check failed for %s", incident.incident_id)
+            continue
         if not all(v is True for v in verdicts):
             continue
 
         acted = incident.status == IncidentStatus.acted
+        # Clean runs *after* a rerun prove the rerun; after a quarantine they only
+        # show the source recovered, which the quarantine did not cause.
+        credited = acted and incident.executed_action is not None \
+            and incident.executed_action.type == ActionType.rerun_job
         outcome = Outcome(
             incident_id=incident.incident_id,
             resolved=True,
@@ -165,14 +173,15 @@ def check_auto_resolution(
             time_to_resolution_minutes=time_to_resolution_minutes(incident),
             resolution_method=ResolutionMethod.action if acted else ResolutionMethod.auto,
             # Only an executed action can be credited; organic recovery is unknown.
-            fix_worked=True if acted else None,
+            fix_worked=True if credited else None,
         )
         incident.status = IncidentStatus.resolved
         incident.outcome = outcome
         store.save_outcome(outcome)
         store.update_incident(incident)
 
-        if memory_store is not None:
+        # A human-written record (wrong diagnosis, manual-fix note) wins.
+        if memory_store is not None and not memory_store.has_record(incident.incident_id):
             try:
                 memory_store.add_record(MemoryRecord(
                     incident_id=incident.incident_id,

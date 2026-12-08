@@ -100,6 +100,12 @@ def execute_approved_action(
     """Run an approved action; mark ``acted`` only if it actually succeeded."""
     result = executor.execute(action_type, target, incident.run_id)
     detail = {**result, "operator": operator}
+    current = store.get_incident(incident.incident_id)
+    if current is not None:
+        incident = current
+    if incident.status == IncidentStatus.resolved:  # the rerun already confirmed the fix
+        log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
+        return result
     if result.get("success"):
         incident.status = IncidentStatus.acted
         incident.executed_action = SuggestedAction(type=action_type, target=target,

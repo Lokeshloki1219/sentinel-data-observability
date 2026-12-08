@@ -568,3 +568,75 @@ def test_surge_then_drop_is_not_merged():
     index = {_symptom_key(inc.anomalies[0]): inc}
     assert _attach_to_open([_anom(-10.0)], index, s) != []   # drop → new incident
     assert _attach_to_open([_anom(25.0)], index, s) == []    # same surge → attached
+
+
+# ── Independent review findings ──────────────────────────────────────────
+
+def test_bounds_breach_has_its_own_metric_and_escapes_a_zscore_rule():
+    from pipeline.faults import FaultSpec
+    _, out = _loop(range(8), fault_days={7}, fault=FaultSpec("row_drop", "", {"drop_pct": 0.6}, seed=3))
+    assert "row_count_bounds" in {a.metric for inc in out[7] for a in inc.anomalies}
+    s = SentinelStore(":memory:")
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[_anom(-4.0)])  # z-scale
+    (rule,) = create_suppression_from_incident(inc, s)
+    assert not rule_suppresses(rule, _anom(-1.0, metric="row_count_bounds"))  # a total outage
+
+
+def test_auto_resolution_keeps_a_human_memory_record():
+    from types import SimpleNamespace
+
+    from pipeline.faults import FaultSpec
+    written = []
+    mem = SimpleNamespace(has_record=lambda _id: True, add_record=lambda *a, **k: written.append(a))
+    s, out = _loop(range(10), fault_days={6}, fault=FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3))
+    assert out[6][0].incident_id in check_auto_resolution(s, mem)
+    assert written == []
+
+
+def test_persisting_fault_after_action_reopens_and_quarantine_is_not_credited():
+    from pipeline.faults import FaultSpec
+    drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
+    s, out = _loop(range(7), fault_days={6}, fault=drop)
+    inc = out[6][0]
+    assert execute_approved_action(inc, ActionType.quarantine_batch, inc.stage,
+                                   ActionExecutor(s), s, "bob")["success"]
+    _loop([7], fault_days={7}, fault=drop, store=s)
+    assert s.get_incident(inc.incident_id).status == IncidentStatus.awaiting_approval
+    assert s.max_run_day("transactions") == 7
+
+    s, out = _loop(range(7), fault_days={6}, fault=drop)
+    inc = out[6][0]
+    execute_approved_action(inc, ActionType.quarantine_batch, inc.stage, ActionExecutor(s), s, "bob")
+    _loop(range(7, 10), store=s)
+    assert inc.incident_id in check_auto_resolution(s, None)
+    assert s.get_incident(inc.incident_id).outcome.fix_worked is None
+
+
+def test_action_that_resolves_the_incident_is_not_reverted():
+    from types import SimpleNamespace
+    s = _store_with_batch()
+
+    def execute(*_a):
+        live = s.get_incident("inc1")
+        live.status = IncidentStatus.resolved
+        s.update_incident(live)
+        return {"success": True}
+
+    execute_approved_action(s.get_incident("inc1"), ActionType.rerun_job, "raw_transactions",
+                            SimpleNamespace(execute=execute), s, "bob")
+    assert s.get_incident("inc1").status == IncidentStatus.resolved
+
+
+def test_permanent_contract_breach_does_not_starve_baselines():
+    from pipeline.faults import FaultSpec
+    s, _ = _loop(range(8), fault_days=set(range(8)), fault=FaultSpec("stale_data", "", {"stale_days": 7}, seed=1))
+    assert len(s.get_recent_metrics("transactions", "raw_transactions", 30, baseline_only=True)) >= 5
+
+
+def test_one_unloadable_incident_does_not_block_the_sweep():
+    from pipeline.faults import FaultSpec
+    s, out = _loop(range(10), fault_days={6}, fault=FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3))
+    s.save_incident(Incident(incident_id="ghost", created_at=datetime.now(timezone.utc), dataset="ghost",
+                             stage="raw_transactions", run_id="r", anomalies=[_anom(-5.0)]))
+    assert out[6][0].incident_id in check_auto_resolution(s, None)

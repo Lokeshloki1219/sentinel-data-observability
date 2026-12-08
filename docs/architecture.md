@@ -52,7 +52,8 @@ flowchart TD
 
 `orchestrator.py::process_run` is the glue that runs this whole cycle for one completed
 pipeline run (Spec §10): detect-before-persist (anomalous runs are stored with
-`baseline_ok = false` so they never become baseline) → group into **one incident per run**
+`baseline_ok = false` so they never become baseline; contract-only breaches — freshness,
+validity, uniqueness — don't skew volume/null/distribution stats and stay in) → group into **one incident per run**
 (most upstream stage first; a symptom already tracked by an open incident is attached to it
 instead) → retrieve → reason → create incident → audit → gate → route → auto-resolve.
 

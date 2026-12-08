@@ -182,7 +182,7 @@ def check_volume(
                 run_id=metrics.run_id,
                 dataset=metrics.dataset,
                 stage=metrics.stage,
-                metric="row_count",
+                metric="row_count_bounds",  # fraction-of-bound scale, not a z
                 check_type=CheckType.volume,
                 observed=metrics.row_count,
                 expected={"min": ev.min_rows, "max": ev.max_rows},

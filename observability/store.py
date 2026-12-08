@@ -564,6 +564,10 @@ class SentinelStore:
         k = ("run_id", "dataset", "day", "fault_injected", "rerun_of")
         return dict(zip(k, rows[0]))
 
+    def max_run_day(self, dataset: str) -> Optional[int]:
+        rows = self._fetchall("SELECT max(day) FROM runs WHERE dataset = ?", [dataset])
+        return rows[0][0] if rows else None
+
     # ── Anomaly streaks (debounce, Section 11) ──────────────────────────────
 
     def get_anomaly_streaks(self, dataset: str, stage: str) -> dict[str, int]:
