@@ -136,7 +136,7 @@ def process_run(
 
     # ── 3. Reason + create incidents (one per run) ──────────────────────────
     stage_order = list(manifest["batches"].keys())
-    open_by_key = _open_incident_index(store, dataset)
+    open_by_key = _open_incident_index(store, dataset, run_id)
     incidents: List[Incident] = []
     for group in group_related(all_anomalies, stage_order):
         # A symptom already tracked by an open incident is attached to it —
@@ -169,13 +169,21 @@ def process_run(
     return incidents
 
 
-def _open_incident_index(store, dataset: str) -> Dict[tuple, Incident]:
-    """(stage, metric) → open incident already tracking that symptom."""
+def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incident]:
+    """(stage, metric) → open incident that saw that symptom in the *previous* run.
+
+    Only a sustained symptom (consecutive runs) is attached; the same metric
+    recurring after a clean run is a new incident with its own diagnosis.
+    """
+    prev = [r for r in store.get_recent_run_ids(dataset, 3) if r != run_id][:1]
     index: Dict[tuple, Incident] = {}
+    if not prev:
+        return index
     for inc in store.get_open_incidents():
         if inc.dataset == dataset:
             for a in inc.anomalies:
-                index.setdefault((a.stage, a.metric), inc)
+                if a.run_id == prev[0]:
+                    index.setdefault((a.stage, a.metric), inc)
     return index
 
 

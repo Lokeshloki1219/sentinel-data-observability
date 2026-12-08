@@ -549,3 +549,11 @@ def test_slack_routes_rules_only_critical_and_escapes_llm_text(monkeypatch):
         raise slack.requests.ConnectionError("down")
     monkeypatch.setattr(slack.requests, "post", boom)
     assert slack.send_incident_to_slack(mk(crit), "https://hooks.example/x") is False
+
+
+def test_recurrence_after_clean_run_is_a_new_incident():
+    from pipeline.faults import FaultSpec
+    drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
+    _, out = _loop(range(10), fault_days={6, 8}, fault=drop)
+    assert len(out[6]) == 1 and len(out[8]) == 1          # day 7 was clean in between
+    assert out[6][0].incident_id != out[8][0].incident_id
