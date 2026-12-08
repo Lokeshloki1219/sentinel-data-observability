@@ -409,3 +409,93 @@ def test_not_a_problem_readmits_runs_to_baseline():
                                   reason=ReasonCode.not_a_problem, decided_by="a"), inc, s, None)
     after = len(s.get_recent_metrics("transactions", "raw_transactions", 50, baseline_only=True))
     assert after == before + 1
+
+
+# ── Phase 4: reasoning + memory ──────────────────────────────────────────
+
+def _ctx_with_symptoms():
+    from intent.parser import load_intent
+    from reasoning.context import assemble_context
+    from schemas import JobStatus, OperationalSignals
+
+    now = datetime.now(timezone.utc)
+    ops = lambda rid, d: OperationalSignals(run_id=rid, job_name="raw_transactions",  # noqa: E731
+                                            status=JobStatus.success, started_at=now,
+                                            ended_at=now, duration_seconds=d)
+    a1 = _anom(-5.0)
+    a2 = _anom(-4.0, stage="enriched")
+    return assemble_context([a1, a2], load_intent("transactions"), [], [ops("r", 9.0)], [], [],
+                            operational_history=[ops(f"h{i}", 2.0) for i in range(5)])
+
+
+def test_digest_carries_all_symptoms_and_duration_baseline():
+    import json as _json
+
+    from reasoning.prompts import build_user_message
+    msg = _json.loads(build_user_message(_ctx_with_symptoms()))
+    d = msg["signal_digest"]
+    assert len(d["all_symptoms"]) == 2 and d["all_symptoms"][1].startswith("enriched")
+    assert "baseline≈2.0s" in d["operational"]
+
+
+class _FakeMessages:
+    def __init__(self, behaviour):
+        self.behaviour, self.calls = behaviour, 0
+
+    def parse(self, **kw):
+        self.calls += 1
+        b = self.behaviour(self.calls)
+        if isinstance(b, Exception):
+            raise b
+        return b
+
+
+class _FakeClient:
+    def __init__(self, behaviour):
+        self.messages = _FakeMessages(behaviour)
+
+
+def _resp(parsed=None, text="", stop="end_turn"):
+    from types import SimpleNamespace
+    return SimpleNamespace(stop_reason=stop, parsed_output=parsed,
+                           content=[SimpleNamespace(type="text", text=text)])
+
+
+def _good_report():
+    from schemas import ActionType as AT, CausedBy, ReasoningOutput, SuggestedAction
+    return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
+                           caused_by=CausedBy.data_source, confidence=0.7,
+                           suggested_action=SuggestedAction(type=AT.quarantine_batch,
+                                                            target="raw_transactions"))
+
+
+@pytest.mark.parametrize("behaviour,valid,calls", [
+    (lambda n: _resp(parsed=_good_report()), True, 1),
+    (lambda n: RuntimeError("socket died"), False, 2),           # never propagates
+    (lambda n: _resp(text="not json", stop="max_tokens"), False, 2),
+    (lambda n: _resp(text="{bad") if n == 1 else _resp(parsed=_good_report()), True, 2),
+])
+def test_reporter_never_raises_and_retries_once(behaviour, valid, calls):
+    from reasoning.reporter import Reporter
+    client = _FakeClient(behaviour)
+    report, ok = Reporter(client=client).generate_report(_ctx_with_symptoms())
+    assert ok is valid and (report is not None) is valid
+    assert client.messages.calls == calls
+
+
+def test_memory_retrieval_filters_dataset_and_distance():
+    from types import SimpleNamespace
+
+    from memory.retrieve import retrieve_similar
+    seen = {}
+
+    def query(**kw):
+        seen.update(kw)
+        return {"ids": [["near", "far"]], "documents": [["d1", "d2"]],
+                "metadatas": [[{"dataset": "transactions"}, {"dataset": "transactions"}]],
+                "distances": [[0.4, 1.9]]}
+
+    store = SimpleNamespace(collection=SimpleNamespace(query=query))
+    out = retrieve_similar(store, _anom(-5.0), top_k=5, max_distance=1.2)
+    assert seen["where"] == {"dataset": "transactions"}
+    assert [r.incident_id for r in out] == ["near"]

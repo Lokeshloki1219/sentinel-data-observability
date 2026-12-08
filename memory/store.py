@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 class MemoryStore:
     """ChromaDB-backed vector store for incident memory.
 
-    Uses ChromaDB's default embedding function (backed by
-    ``sentence-transformers``) to embed incident summary text
+    Uses ChromaDB's default embedding function (all-MiniLM-L6-v2 run via
+    ONNX Runtime, no torch / sentence-transformers needed) to embed incident summary text
     and support similarity-based retrieval.
     """
 

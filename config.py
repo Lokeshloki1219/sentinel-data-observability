@@ -41,6 +41,11 @@ class Config:
     DEBOUNCE_RUNS: int = 2              # consecutive anomalous runs to escalate low/medium
     AUTO_RESOLVE_K: int = 3             # K runs to confirm fix
     MEMORY_TOP_K: int = 5               # similar incidents to retrieve
+    # Chroma's default L2 distance on unit vectors (0 = identical, 2 = orthogonal);
+    # past incidents farther than this are noise, not precedent.
+    MEMORY_MAX_DISTANCE: float = float(os.getenv("MEMORY_MAX_DISTANCE", "1.2"))
+    LLM_MAX_TOKENS: int = 4000
+    LLM_TIMEOUT_SECONDS: float = 60.0
     SNOOZE_HOURS: int = 24              # snoozed incidents re-surface after this
     SUPPRESSION_TTL_DAYS: int = 30      # not_a_problem rules expire after this
     SUPPRESSION_MARGIN: float = 1.5     # rule tolerates deviations up to 1.5x the dismissed one

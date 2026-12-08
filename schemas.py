@@ -271,6 +271,10 @@ class ReasoningContext(BaseModel):
     schema_current: List[ColumnSchema] = Field(default_factory=list)
     code_version: str = ""
     similar_incidents: List[MemoryRecord] = Field(default_factory=list)
+    # Every other symptom of the same run (``anomaly`` is the most upstream).
+    related_anomalies: List[Anomaly] = Field(default_factory=list)
+    # Prior runs' signals for the affected stages (duration/retry baseline).
+    operational_history: List[OperationalSignals] = Field(default_factory=list)
 
 
 # ── 7.6  ReasoningOutput ─────────────────────────────────────────────────

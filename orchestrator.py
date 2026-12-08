@@ -220,6 +220,9 @@ def _build_incident(
     recent = store.get_recent_metrics(dataset, stage, n=config.BASELINE_WINDOW)
     ops = store.get_ops_signals(run_id)
     schema_current = recent[0].schema_ if recent else []
+    ops_history = [o for st in dict.fromkeys(a.stage for a in group)
+                   for o in store.get_recent_ops(st, config.MIN_BASELINE * 2)
+                   if o.run_id != run_id]
 
     ctx = assemble_context(
         anomalies=group,
@@ -228,6 +231,7 @@ def _build_incident(
         operational=ops,
         schema_current=schema_current,
         similar_incidents=similar,
+        operational_history=ops_history,
     )
 
     report: Optional[ReasoningOutput] = None

@@ -73,8 +73,8 @@ Output EXACTLY one JSON object — no preamble, no markdown fences, no trailing 
   ],
   "evidence": ["<short fact with a number>", "..."],
   "suggested_action": {
-    "type": "rerun_job | quarantine_batch | backfill | none | manual",
-    "target": "<job name or batch id; empty string if n/a>",
+    "type": "rerun_job | quarantine_batch | none | manual",
+    "target": "<pipeline stage name for rerun/quarantine; empty string otherwise>",
     "rationale": "<why this action, one clause>"
   },
   "confidence": 0.0
@@ -128,6 +128,12 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
     digest: Dict[str, Any] = {
         "anomaly": f"{a.metric} ({a.check_type.value}) observed={a.observed} "
                    f"expected={a.expected} deviation={a.deviation}",
+        # every symptom of this run, upstream first — the shape of the
+        # propagation is itself evidence for the root cause
+        "all_symptoms": [
+            f"{x.stage}: {x.metric} ({x.check_type.value}) deviation={x.deviation}"
+            for x in [a, *ctx.related_anomalies]
+        ],
     }
 
     # Volume vs baseline (is the INPUT stable? — key to OOM/timeout diagnosis)
@@ -146,7 +152,7 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
     # Operational signal for the affected stage
     op = next((o for o in ctx.operational if o.job_name == a.stage), None)
     if op is not None:
-        durs = [o2.duration_seconds for o2 in ctx.operational
+        durs = [o2.duration_seconds for o2 in ctx.operational_history
                 if o2.job_name == a.stage and o2.duration_seconds is not None
                 and o2.run_id != a.run_id]
         digest["operational"] = (
@@ -168,6 +174,12 @@ def build_user_message(ctx: ReasoningContext) -> str:
     ctx_dict: Dict[str, Any] = ctx.model_dump(mode="json")
     if "similar_incidents" in ctx_dict:
         ctx_dict["similar_incidents"] = _strip_embeddings(ctx_dict["similar_incidents"])
+    # Token budget: the digest already summarises the baseline; keep raw history short.
+    ctx_dict["recent_metrics"] = ctx_dict.get("recent_metrics", [])[:_MAX_RECENT_METRICS]
+    ctx_dict["operational_history"] = ctx_dict.get("operational_history", [])[:_MAX_RECENT_METRICS]
 
     payload = {"signal_digest": _signal_digest(ctx), "context": ctx_dict}
-    return json.dumps(payload, indent=2, default=str)
+    return json.dumps(payload, separators=(",", ":"), default=str)
+
+
+_MAX_RECENT_METRICS = 10

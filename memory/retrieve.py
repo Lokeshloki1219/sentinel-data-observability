@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
+from config import config
 from schemas import Anomaly, MemoryRecord
 from memory.store import MemoryStore
 
@@ -51,6 +52,7 @@ def retrieve_similar(
     store: MemoryStore,
     anomaly: Anomaly,
     top_k: int = 5,
+    max_distance: Optional[float] = None,
 ) -> List[MemoryRecord]:
     """Retrieve the most similar past incidents for an anomaly.
 
@@ -72,11 +74,15 @@ def retrieve_similar(
         recognises them as bad diagnoses to avoid.
     """
     query_text = _build_query(anomaly)
+    if max_distance is None:
+        max_distance = config.MEMORY_MAX_DISTANCE
 
     try:
         results = store.collection.query(
             query_texts=[query_text],
             n_results=top_k,
+            # precedent from another dataset is misleading, not helpful
+            where={"dataset": anomaly.dataset},
             include=["documents", "metadatas", "distances"],
         )
     except Exception:
@@ -91,8 +97,11 @@ def retrieve_similar(
     ids: List[str] = results["ids"][0]
     documents: List[Optional[str]] = results["documents"][0]  # type: ignore[index]
     metadatas: List[Dict[str, Any]] = results["metadatas"][0]  # type: ignore[index]
+    distances: List[float] = (results.get("distances") or [[]])[0] or []
 
     for i, incident_id in enumerate(ids):
+        if i < len(distances) and distances[i] > max_distance:
+            continue  # too dissimilar to be a useful precedent
         meta: Dict[str, Any] = metadatas[i] if metadatas else {}
         doc: str = documents[i] if documents and documents[i] else ""
 
