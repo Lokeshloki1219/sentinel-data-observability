@@ -56,6 +56,22 @@ FAILURE-MODE PLAYBOOK (candidate cause → discriminating signal → targeted fi
 - Duplicates: non-idempotent retry / blind append (a job re-ran) vs a missing dedup key → check
   whether a prior run of this stage was retried.
 
+`caused_by` TAXONOMY — classify by WHERE the failure surfaced; the fix belongs in `differential`:
+- data_source: the data delivered by the source is wrong, late, incomplete or duplicated by the
+  source (values, volume, freshness, nulls, out-of-range values); this pipeline's jobs ran fine.
+- schema_change: the STRUCTURE changed — a column added, removed, renamed or retyped — whoever
+  made it (source or code). Use it whenever a schema diff explains the symptoms, including the
+  job failures that follow from it.
+- pipeline_logic: this pipeline's own transformation is wrong while its inputs are fine — a unit/
+  scale bug, a bad join/filter, a non-idempotent append that duplicates rows.
+- upstream_job: a job in this pipeline FAILED or was skipped (status failed/skipped, non-zero exit
+  that is not an OOM/timeout signature) and the data anomalies in it or after it are its
+  consequence — partial or missing output from that job.
+- infrastructure: the runtime environment killed or throttled the job — OOM (exit 137), timeout
+  (exit 124 / over the SLA), rate limits / retry storms, lost compute. Classify these here even
+  when the best remedy is a code change (e.g. a memory leak); name that remedy in `differential`.
+- unknown: the context cannot separate the candidates.
+
 RULE: never default to "increase memory/resources/timeout/retries" unless the evidence shows
 GENUINE under-provisioning with stable input. Prefer the fix that removes the cause.
 

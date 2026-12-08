@@ -110,6 +110,24 @@ BOOTSTRAP_SCENARIOS: List[Tuple[FaultSpec, str]] = [
     (FaultSpec("retry_storm", "enriched", {"retries": 6}, seed=111), "infrastructure"),
 ]
 
+# Held out: written after the cause taxonomy was added to the prompt and never
+# used to tune it. Other magnitudes, columns, stages and a schema *rename*.
+HELDOUT_SCENARIOS: List[Tuple[FaultSpec, str]] = [
+    (FaultSpec("row_drop", "", {"drop_pct": 0.7}, seed=201), "data_source"),
+    (FaultSpec("column_null", "newbalanceOrig", {"null_pct": 0.4}, seed=202), "data_source"),
+    (FaultSpec("schema_change", "amount", {"action": "rename"}, seed=203), "schema_change"),
+    (FaultSpec("distribution_shift", "newbalanceOrig", {"factor": 100.0}, seed=204), "pipeline_logic"),
+    (FaultSpec("stale_data", "", {"stale_days": 14}, seed=205), "data_source"),
+    (FaultSpec("operational_cause", "cleaned_typed", {
+        "job_status": "failed", "downstream_fault_type": "row_drop",
+        "downstream_target": "rows", "downstream_params": {"drop_pct": 0.95}}, seed=206), "upstream_job"),
+    (FaultSpec("duplicate_rows", "", {"dup_pct": 0.5}, seed=207), "pipeline_logic"),
+    (FaultSpec("out_of_range", "amount", {"pct": 0.2, "value": -100.0}, seed=208), "data_source"),
+    (FaultSpec("oom", "fraud_scoring_features", {}, seed=209), "infrastructure"),
+    (FaultSpec("timeout", "raw_transactions", {}, seed=210), "infrastructure"),
+    (FaultSpec("retry_storm", "fraud_scoring_features", {"retries": 8}, seed=211), "infrastructure"),
+]
+
 LLM_SAMPLES = 3          # reports per arm per scenario
 MAX_LATENCY_RUNS = 3     # re-inject a fault on up to this many consecutive runs
 
@@ -145,11 +163,11 @@ def _triage(store: SentinelStore, incidents: List[Incident]) -> None:
         store.update_incident(inc)
 
 
-def _fresh_paths() -> Tuple[str, str]:
+def _fresh_paths(tag: str = "") -> Tuple[str, str]:
     """Return isolated (db_path, chroma_dir) for a reproducible eval run."""
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    db = config.DATA_DIR / "eval.duckdb"
-    chroma = config.DATA_DIR / "eval_chroma"
+    db = config.DATA_DIR / f"eval{tag}.duckdb"
+    chroma = config.DATA_DIR / f"eval{tag}_chroma"
     for p in (db,):
         if p.exists():
             p.unlink()
@@ -206,9 +224,11 @@ def run_experiments(
     num_clean_runs: int = 10,
     use_llm: bool = False,
     output_path: Optional[str] = None,
+    scenario_set: str = "measured",
 ) -> Dict:
     """Run the full evaluation protocol via the real orchestrator."""
-    db_path, chroma_dir = _fresh_paths()
+    scenarios = HELDOUT_SCENARIOS if scenario_set == "heldout" else FAULT_SCENARIOS
+    db_path, chroma_dir = _fresh_paths("" if scenario_set == "measured" else f"_{scenario_set}")
     store = SentinelStore(db_path)
     memory_store = MemoryStore(chroma_dir)
     intent = load_intent("transactions")
@@ -219,7 +239,8 @@ def run_experiments(
         "config": {
             "num_clean_runs": num_clean_runs,
             "use_llm": use_llm,
-            "fault_scenarios": len(FAULT_SCENARIOS),
+            "scenario_set": scenario_set,
+            "fault_scenarios": len(scenarios),
             "bootstrap_scenarios": len(BOOTSTRAP_SCENARIOS),
             "llm_samples_per_arm": LLM_SAMPLES if use_llm else 0,
             "model": config.ANTHROPIC_MODEL if use_llm else None,
@@ -247,14 +268,14 @@ def run_experiments(
         _bootstrap_memory(memory_store, intent, reporter, start_day=1000)
 
     # ── Phase 3: Measured fault injection ───────────────────────────────
-    logger.info("=== Phase 3: Fault injection (%d scenarios) ===", len(FAULT_SCENARIOS))
+    logger.info("=== Phase 3: Fault injection (%d scenarios) ===", len(scenarios))
     detection_results: List[DetectionResult] = []
     ground_truths: List[dict] = []
     latencies: List[Tuple[str, int]] = []
     contexts: List[Optional[object]] = []
     day = num_clean_runs
 
-    for i, (fault_spec, expected_cause) in enumerate(FAULT_SCENARIOS):
+    for i, (fault_spec, expected_cause) in enumerate(scenarios):
         logger.info("--- Scenario %d: %s ---", i + 1, fault_spec.fault_type)
         incidents: List[Incident] = []
         manifest = None
@@ -346,7 +367,19 @@ def run_experiments(
             "operational_cause_n": op_n,
             "operational_cause_ci95": wilson_ci(op_k, op_n),
             "per_cause": attr["per_cause_accuracy"],
+            # None = no usable report (API error, refusal or invalid output) — scored as
+            # wrong above. A run with any is not comparable; check the log before using it.
+            "missing_reports": sum(r is None for arm in samples_with + samples_without for r in arm),
+            # what the model said, per scenario (with-memory arm, one entry per sample)
+            "predictions": [
+                {"fault": gt["fault_type"], "expected": gt["caused_by"],
+                 "predicted": [(arm[j] or {}).get("caused_by") for arm in samples_with]}
+                for j, gt in enumerate(ground_truths)
+            ],
         }
+        if results["attribution"]["missing_reports"]:
+            logger.warning("%d LLM reports missing — results are NOT comparable (see API errors above).",
+                           results["attribution"]["missing_reports"])
         q_with = [evaluate_report_quality(arm, ground_truths) for arm in samples_with]
         q_without = [evaluate_report_quality(arm, ground_truths) for arm in samples_without]
         keys = ["avg_total_score", "root_cause_accuracy", "action_appropriateness",
@@ -405,10 +438,12 @@ if __name__ == "__main__":
     parser.add_argument("--clean-runs", type=int, default=10)
     parser.add_argument("--use-llm", action="store_true")
     parser.add_argument("--output", type=str, default="data/eval_results.json")
+    parser.add_argument("--scenarios", choices=["measured", "heldout"], default="measured")
     args = parser.parse_args()
 
     run_experiments(
         num_clean_runs=args.clean_runs,
         use_llm=args.use_llm,
         output_path=args.output,
+        scenario_set=args.scenarios,
     )

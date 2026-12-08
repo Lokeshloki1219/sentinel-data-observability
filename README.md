@@ -210,9 +210,43 @@ injector is the single source of labels, and both arms see the same context.
 category than the label. A dropped source column is called `data_source`, not `schema_change`.
 An OOM on unchanged input is called `pipeline_logic` (a memory leak), not `infrastructure`. A
 failed `enriched` job is blamed on that stage's own logic, not as `upstream_job`. The prompt lists
-the `caused_by` values but never defines them, so the boundaries are the model's guess. Defining
-them is the obvious next step; it needs a held-out set of scenarios so the fix isn't tuned to this one.
+the `caused_by` values but never defined them, so the boundaries were the model's guess.
 Severity and evidence are solid; memory improves the diagnosis but makes action choice worse.
+
+**Next step, not yet measured.** The prompt now defines each `caused_by` category, and
+`--scenarios heldout` runs 11 new variants (other magnitudes, columns and stages, and a
+column rename) that were written after the definitions. Re-running both sets stopped when
+the API account ran out of credit, so the numbers above are still from the old prompt. The
+partial run did show the dropped column labelled `schema_change` in all 6 reports, while the
+×10 unit bug was still labelled `data_source`. A run with failed calls records
+`missing_reports` and logs a warning, so a partial run can't pass for a complete one.
+
+### Silent bad data: what reaches the client
+
+The faults above all break something visible: schema, volume, freshness or a declared rule.
+The harder case is data that passes all of that and is still wrong.
+`python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
+
+| Fault | Steady volume | ±20% daily volume | Caught by |
+|---|---|---|---|
+| Balance arithmetic broken (20% rows) | ✅ | ✅ | drift on `newbalanceOrig` |
+| Zeros written instead of nulls (15%) | ✅ | ✅ | drift on `oldbalanceOrg` |
+| Unit bug on 30% of amounts | ✅ | ✅ | drift on `amount` |
+| TRANSFER relabelled PAYMENT | ✅ | ✅ | drift on `type` |
+| Negative balances (5%, no range declared) | ✅ | ✅ | drift on `oldbalanceOrg` |
+| 5% of rows silently lost | ✅ | ❌ | volume z-score |
+| 10% near-duplicates that dodge the unique key | ✅ | ❌ | volume z-score |
+| Dest balance columns swapped | ❌ | ❌ | not a watched column |
+| Fraud labels all zero | ❌ | ❌ | not a watched column |
+| Amounts rounded to 1,000 | ❌ | ❌ | too small a drift |
+| **Total** | **7/10** | **5/10** | |
+
+Read it this way. Sentinel catches silent faults that change the distribution of a column it
+watches. It does not understand meaning: it reports "the distribution of newbalanceOrig
+shifted", not "balances no longer add up". It misses anything in an unwatched column and
+anything small against normal day-to-day noise. Rules a client cares about, such as
+`newbalanceOrig = oldbalanceOrg − amount`, need to be written into the data contract. The
+contract can't express row-level or cross-column rules yet.
 
 ### Differential diagnosis (not generic fixes)
 
@@ -273,6 +307,10 @@ Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_sco
   is a Streamlit app, not a multi-user service.
 - **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's own
   re-run). `backfill` is defined but blocked until it has an executor.
+- **No row-level business rules.** The data contract covers freshness, volume, null limits,
+  value ranges, a unique key and drift on chosen columns. Cross-column rules (balances that
+  must add up) and checks on unwatched columns aren't supported, so wrong-but-plausible
+  data in those places passes. See *Silent bad data* above: 5/10 caught under realistic noise.
 - **Freshness needs a timestamp.** If a batch carries no event time, freshness is reported
   as unknown and that check is skipped.
 
