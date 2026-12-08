@@ -557,3 +557,14 @@ def test_recurrence_after_clean_run_is_a_new_incident():
     _, out = _loop(range(10), fault_days={6, 8}, fault=drop)
     assert len(out[6]) == 1 and len(out[8]) == 1          # day 7 was clean in between
     assert out[6][0].incident_id != out[8][0].incident_id
+
+
+def test_surge_then_drop_is_not_merged():
+    from orchestrator import _attach_to_open, _symptom_key
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[_anom(30.0)])
+    s = SentinelStore(":memory:")
+    s.save_incident(inc)
+    index = {_symptom_key(inc.anomalies[0]): inc}
+    assert _attach_to_open([_anom(-10.0)], index, s) != []   # drop → new incident
+    assert _attach_to_open([_anom(25.0)], index, s) == []    # same surge → attached

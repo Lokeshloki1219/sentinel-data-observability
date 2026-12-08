@@ -170,7 +170,7 @@ def process_run(
 
 
 def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incident]:
-    """(stage, metric) → open incident that saw that symptom in the *previous* run.
+    """(stage, metric, direction) → open incident that saw it in the *previous* run.
 
     Only a sustained symptom (consecutive runs) is attached; the same metric
     recurring after a clean run is a new incident with its own diagnosis.
@@ -183,15 +183,20 @@ def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incide
         if inc.dataset == dataset:
             for a in inc.anomalies:
                 if a.run_id == prev[0]:
-                    index.setdefault((a.stage, a.metric), inc)
+                    index.setdefault(_symptom_key(a), inc)
     return index
+
+
+def _symptom_key(a: Anomaly) -> tuple:
+    """Same stage, metric and direction: a surge then a drop are two problems."""
+    return (a.stage, a.metric, a.deviation > 0)
 
 
 def _attach_to_open(group: List[Anomaly], index: Dict[tuple, Incident], store) -> List[Anomaly]:
     """Attach already-tracked anomalies to their open incident; return the rest."""
     fresh: List[Anomaly] = []
     for a in group:
-        inc = index.get((a.stage, a.metric))
+        inc = index.get(_symptom_key(a))
         if inc is None:
             fresh.append(a)
             continue
