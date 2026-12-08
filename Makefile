@@ -14,6 +14,7 @@ test:               ## run the test suite
 eval:               ## regenerate every evaluation number + chart (no API key needed)
 	$(PY) -m evaluation.run_experiments
 	$(PY) -m evaluation.graduated
+	$(PY) -m evaluation.silent_faults
 	$(PY) -m evaluation.plots
 
 plots:              ## re-render docs/*.png from data/graduated_eval.json
