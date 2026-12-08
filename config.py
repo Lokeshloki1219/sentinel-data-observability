@@ -30,7 +30,8 @@ class Config:
     SLACK_WEBHOOK_URL: str = os.getenv("SLACK_WEBHOOK_URL", "")
 
     # Database
-    DB_URL: str = os.getenv("SENTINEL_DB_URL", str(_PROJECT_ROOT / "data" / "sentinel.duckdb"))
+    DB_URL: str = (lambda p: p if p == ":memory:" or Path(p).is_absolute() else str(_PROJECT_ROOT / p))(
+        os.getenv("SENTINEL_DB_URL", "data/sentinel.duckdb"))  # relative → project root, not the cwd
 
     # Environment
     ENV: str = os.getenv("SENTINEL_ENV", "dev")

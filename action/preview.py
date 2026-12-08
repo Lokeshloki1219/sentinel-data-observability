@@ -171,7 +171,11 @@ def preview_action(
     if action_type == ActionType.quarantine_batch and store is not None and run_id:
         # Real dry-run: how many rows would move (0 → nothing to quarantine).
         try:
-            result.rows_affected = store.count_batch_rows(target, run_id)
+            from pipeline.flows import downstream_stages
+            stages = downstream_stages(target)
+            result.rows_affected = sum(store.count_batch_rows(s, run_id) for s in stages)
+            if len(stages) > 1:
+                result.description += f" Includes the derived rows in {', '.join(stages[1:])}."
         except ValueError:
             result.rows_affected = 0  # unsafe/invalid table name
     return result

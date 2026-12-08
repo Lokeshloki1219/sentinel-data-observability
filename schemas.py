@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def _utcnow() -> datetime:
@@ -149,13 +149,38 @@ class ActorType(str, Enum):
 # ── 7.1  IntentConfig ──────────────────────────────────────────────────────
 
 class ExpectedVolume(BaseModel):
-    min_rows: int
-    max_rows: int
+    min_rows: int = Field(ge=0)
+    max_rows: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.min_rows > self.max_rows:
+            raise ValueError(f"expected_volume: min_rows {self.min_rows} > max_rows {self.max_rows}")
+        return self
 
 
 class ColumnRange(BaseModel):
     min: float
     max: float
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.min > self.max:
+            raise ValueError(f"range min {self.min} > max {self.max}")
+        return self
+
+
+class RowRule(BaseModel):
+    """A row-level business rule from the data owner: *expr* must hold on every row.
+
+    *expr* and *where* are pandas ``DataFrame.eval`` expressions over the batch's
+    columns, e.g. ``abs(newbalanceOrig - oldbalanceOrg + amount) <= 250``.
+    Intent files are trusted configuration: review them like code.
+    """
+    name: str = Field(pattern=r"^[A-Za-z0-9_]+$")
+    expr: str = Field(min_length=1)
+    where: Optional[str] = None            # only rows matching this are checked
+    max_violation_pct: float = Field(0.0, ge=0.0, le=1.0)
 
 
 class IntentConfig(BaseModel):
@@ -173,6 +198,27 @@ class IntentConfig(BaseModel):
     unique_key: List[str] = Field(default_factory=list)                    # uniqueness
     max_duration_seconds: Optional[float] = None                           # operational: timeout
     max_retries: Optional[int] = None                                      # operational: retry storm
+    # ── client rules (data contract) ──
+    event_time_column: Optional[str] = None      # explicit freshness column (else `step` / datetime dtype)
+    row_rules: List[RowRule] = Field(default_factory=list)
+    accepted_values: Dict[str, List[Any]] = Field(default_factory=dict)
+    mean_ranges: Dict[str, ColumnRange] = Field(default_factory=dict)  # e.g. a label rate
+
+    @model_validator(mode="after")
+    def _sane(self):
+        if self.freshness_sla_minutes < 0:
+            raise ValueError("freshness_sla_minutes must be >= 0 (0 disables the check)")
+        for col, pct in self.accepted_null_pct.items():
+            if not 0.0 <= pct <= 1.0:
+                raise ValueError(f"accepted_null_pct[{col}] = {pct} is not a fraction in [0, 1]")
+        if self.max_duration_seconds is not None and self.max_duration_seconds <= 0:
+            raise ValueError("max_duration_seconds must be > 0")
+        if self.max_retries is not None and self.max_retries < 0:
+            raise ValueError("max_retries must be >= 0")
+        names = [r.name for r in self.row_rules]
+        if len(names) != len(set(names)):
+            raise ValueError("row_rules names must be unique")
+        return self
 
 
 # ── 7.2  RunMetrics ───────────────────────────────────────────────────────
@@ -206,6 +252,10 @@ class RunMetrics(BaseModel):
     numeric_stats: Dict[str, NumericStats] = Field(default_factory=dict)
     categorical_dist: Dict[str, Dict[str, float]] = Field(default_factory=dict)
     duplicate_rate: float = 0.0    # fraction of rows duplicated on the uniqueness key
+    # contract rules: "rule.<name>" / "accepted_values.<col>" → violating fraction;
+    # None = the rule could not be evaluated on this batch
+    rule_violations: Dict[str, Optional[float]] = Field(default_factory=dict)
+    column_means: Dict[str, float] = Field(default_factory=dict)
 
     model_config = {"populate_by_name": True}
 

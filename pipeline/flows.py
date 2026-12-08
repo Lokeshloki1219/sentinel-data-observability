@@ -58,6 +58,12 @@ _STAGES: list[tuple[str, Any, list[str]]] = [
 
 # Allow-list of stage (== warehouse table) names; actions may only target these.
 PIPELINE_STAGES: tuple[str, ...] = tuple(name for name, _, _ in _STAGES)
+PIPELINE_VERSION = "demo-pipeline-1"  # version of the *monitored* pipeline's code
+
+
+def downstream_stages(stage: str) -> tuple[str, ...]:
+    """*stage* and every stage derived from it, in pipeline order."""
+    return PIPELINE_STAGES[PIPELINE_STAGES.index(stage):] if stage in PIPELINE_STAGES else (stage,)
 
 
 # Faults that touch ONLY the operational stream (no data corruption).
@@ -262,6 +268,7 @@ def run_pipeline(
         "operational_signals": op_signals,
         "fault_injected": fault_spec is not None,
         "fault_label": fault_label,
+        "pipeline_version": PIPELINE_VERSION,
     }
 
     logger.info(

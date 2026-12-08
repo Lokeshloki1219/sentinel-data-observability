@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from config import config
 from reasoning.prompts import RETRY_INSTRUCTION, SYSTEM_PROMPT, build_user_message
-from schemas import ReasoningContext, ReasoningOutput
+from schemas import ActionType, ReasoningContext, ReasoningOutput
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,11 @@ def _parse_response(raw_text: str) -> ReasoningOutput:
     """
     cleaned = _strip_fences(raw_text)
     data = json.loads(cleaned)
+    act = data.get("suggested_action") if isinstance(data, dict) else None
+    if isinstance(act, dict) and act.get("type") not in {t.value for t in ActionType}:
+        # An action outside the registry (e.g. "patch_data") → manual, keep the diagnosis.
+        logger.warning("Unknown action %r downgraded to manual", act.get("type"))
+        act["type"], act["target"] = ActionType.manual.value, ""
     return ReasoningOutput.model_validate(data)
 
 

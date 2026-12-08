@@ -55,3 +55,31 @@ unique_key:
 # Operational SLAs — drive timeout / retry-storm detection.
 max_duration_seconds: 30
 max_retries: 2
+
+# ── Client rules (data contract) ────────────────────────────────────────
+# What the data's consumers rely on, written down so a breach is reported by
+# name ("orig_balance_consistent broken on 20% of rows"), not as a vague drift.
+# Expressions are pandas DataFrame.eval over the batch columns; this file is
+# trusted configuration — review changes to it like code.
+row_rules:
+  - name: orig_balance_consistent      # sender's new balance = old − amount (±250 noise), or emptied
+    expr: "(abs(newbalanceOrig - oldbalanceOrg + amount) <= 250) | (newbalanceOrig == 0)"
+    max_violation_pct: 0.001
+  - name: dest_balance_consistent      # receiver's new balance = old + amount (±250 noise)
+    expr: "abs(newbalanceDest - oldbalanceDest - amount) <= 250"
+    max_violation_pct: 0.001
+  - name: balances_non_negative
+    expr: "(oldbalanceOrg >= 0) & (newbalanceOrig >= 0) & (oldbalanceDest >= 0) & (newbalanceDest >= 0)"
+  - name: flagged_implies_fraud        # a flagged transaction must be labelled fraud
+    expr: "isFlaggedFraud <= isFraud"
+
+accepted_values:
+  type: [CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER]
+  isFraud: [0, 1]
+  isFlaggedFraud: [0, 1]
+
+# Label rate the fraud team expects (~1%); an all-zero label column is a broken feed.
+mean_ranges:
+  isFraud:
+    min: 0.001
+    max: 0.05

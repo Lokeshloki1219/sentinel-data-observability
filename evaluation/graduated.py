@@ -101,6 +101,7 @@ def run_graduated(output_path: str = "data/graduated_eval.json", verbose: bool =
         clean = generate_batch(day, num_rows=BASE_ROWS)
         corrupted, _label = inject_fault(clean, fault)
         m = _metrics(store, intent, corrupted, f"fault-{day}")
+        store.clear_anomaly_streaks("transactions", STAGE, keep_metrics=[])  # cases are independent
         anoms = run_detection(m, store, intent)          # detect (not persisted)
         exp = expected_checks_for(fault.fault_type)
         matched = [a for a in anoms if a.check_type.value in exp]

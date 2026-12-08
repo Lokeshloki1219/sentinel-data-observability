@@ -108,6 +108,7 @@ def process_run(
             key_columns=intent.key_columns,
             reference_now=reference_now,
             unique_key=intent.unique_key,
+            intent=intent,
         )
 
         # Detect BEFORE persisting so the current run is not part of its own
@@ -131,7 +132,8 @@ def process_run(
             log_event(
                 store,
                 event=AuditEvent.anomaly_detected,
-                detail={"metric": a.metric, "stage": stage_name, "severity": a.severity_hint.value},
+                detail={"metric": a.metric, "stage": stage_name, "severity": a.severity_hint.value,
+                        "run_id": a.run_id, "anomaly_id": a.anomaly_id},
             )
         all_anomalies.extend(anomalies)
 
@@ -152,6 +154,7 @@ def process_run(
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
             allowed_stages=list(manifest["batches"].keys()),
+            pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
 
@@ -226,6 +229,7 @@ def _build_incident(
     memory_store,
     reporter: Optional[Reporter],
     allowed_stages: Optional[List[str]] = None,
+    pipeline_version: str = "",
 ) -> Incident:
     """Assemble context, run reasoning, and persist one incident (spec §10)."""
     primary = group[0]
@@ -254,6 +258,7 @@ def _build_incident(
         schema_current=schema_current,
         similar_incidents=similar,
         operational_history=ops_history,
+        code_version=pipeline_version,
     )
 
     report: Optional[ReasoningOutput] = None
@@ -312,6 +317,7 @@ def _build_incident(
         incident_id=incident.incident_id,
         detail={
             "anomaly_count": len(group),
+            "anomaly_ids": [a.anomaly_id for a in group],
             "severity": (report.severity.value if report else max_severity(group).value),
             "status": incident.status.value,
             **({"llm_target_rewritten": target_rewrite} if target_rewrite else {}),

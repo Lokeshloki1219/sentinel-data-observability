@@ -90,22 +90,29 @@ class ActionExecutor:
 
     # ── quarantine_batch ──────────────────────────────────────────────
 
+    def _cascade(self, target: str) -> list:
+        """*target* plus every allowed stage derived from it (bad rows flow downstream)."""
+        order = [s for s in _default_stages() if s in self._allowed]
+        return order[order.index(target):] if target in order else [target]
+
     def _execute_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
-        """Atomically move one run's rows of stage *target* to ``<target>_quarantine``."""
-        moved = self._store.quarantine_rows(target, run_id)
+        """Atomically move one run's rows of *target* and its downstream stages to quarantine."""
+        stages = self._cascade(target)
+        moved = self._store.quarantine_rows(stages, run_id)
         if moved == 0:
             raise RuntimeError(f"No rows of run '{run_id}' found in '{target}' — nothing quarantined")
         return {
-            "description": f"Quarantined {moved} rows from '{target}'",
-            "quarantine_table": f"{target}_quarantine",
+            "description": f"Quarantined {moved} rows from {', '.join(stages)}",
+            "stages": stages,
             "rows_moved": moved,
         }
 
     def _undo_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
-        """Atomically move the rows back from the quarantine table."""
-        restored = self._store.restore_rows(target, run_id)
+        """Atomically move the rows back from the quarantine tables."""
+        stages = self._cascade(target)
+        restored = self._store.restore_rows(stages, run_id)
         return {
-            "description": f"Un-quarantined {restored} rows back to '{target}'",
-            "quarantine_table": f"{target}_quarantine",
+            "description": f"Un-quarantined {restored} rows back to {', '.join(stages)}",
+            "stages": stages,
             "rows_restored": restored,
         }

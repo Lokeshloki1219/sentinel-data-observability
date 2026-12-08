@@ -640,3 +640,37 @@ def test_one_unloadable_incident_does_not_block_the_sweep():
     s.save_incident(Incident(incident_id="ghost", created_at=datetime.now(timezone.utc), dataset="ghost",
                              stage="raw_transactions", run_id="r", anomalies=[_anom(-5.0)]))
     assert out[6][0].incident_id in check_auto_resolution(s, None)
+
+
+# ── Remaining audit items ─────────────────────────────────────────────────
+
+def test_unknown_llm_action_is_downgraded_not_discarded():
+    import json as _json
+
+    from reasoning.reporter import _parse_response
+    raw = _json.dumps({
+        "likely_root_cause": "unit bug", "caused_by": "pipeline_logic", "confidence": 0.7,
+        "severity": "high", "differential": [], "evidence": [],
+        "suggested_action": {"type": "patch_data", "target": "raw_transactions", "rationale": "x"},
+    })
+    out = _parse_response(raw)
+    assert out.suggested_action.type.value == "manual" and out.likely_root_cause == "unit bug"
+
+
+@pytest.mark.parametrize("action", ["add", "retype"])
+def test_added_and_retyped_columns_are_schema_faults(action):
+    from observability.detection.rules import check_schema
+    from observability.metrics import compute_metrics
+    from pipeline.faults import FaultSpec, inject_fault
+    from pipeline.flows import generate_batch
+    clean = generate_batch(1, num_rows=500)
+    bad, _ = inject_fault(clean, FaultSpec(fault_type="schema_change", target="amount",
+                                           params={"action": action}))
+    prev = compute_metrics("a", "t", "s", clean, [])
+    cur = compute_metrics("b", "t", "s", bad, [])
+    assert check_schema(cur, prev) is not None
+
+
+def test_context_carries_the_monitored_pipelines_version():
+    from pipeline.flows import PIPELINE_VERSION, run_pipeline
+    assert run_pipeline(1, num_rows=200)["pipeline_version"] == PIPELINE_VERSION

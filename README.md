@@ -113,11 +113,11 @@ flowchart LR
 ```bash
 # 1. Create the environment and install (Python 3.11 or 3.12)
 python -m venv .venv
-.venv\Scripts\activate
+.venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"     # add ",viz" to regenerate the charts
 
 # 2. (optional) configure — only needed for LLM reports / Slack
-copy .env.example .env      # set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
+copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
 
 # 3. Seed the live dashboard DB (no API key needed)
 python scripts/seed_demo.py --fresh
@@ -138,7 +138,8 @@ has cleared, judged by the same detection rules. A failed action leaves the inci
 approval and is audited as `action_failed`. If the same symptom shows up again in the next run,
 the action did not stop the fault and the incident goes back to awaiting approval. Only a re-run
 is credited as a working fix (`fix_worked`); clean runs after a quarantine show that the source
-recovered, not that the quarantine fixed it. Quarantine can be undone; a re-run cannot.
+recovered, not that the quarantine fixed it. Quarantining a stage also moves that run's rows
+in every stage derived from it. Quarantine can be undone; a re-run cannot.
 
 ## Security and operations
 
@@ -227,26 +228,54 @@ The faults above all break something visible: schema, volume, freshness or a dec
 The harder case is data that passes all of that and is still wrong.
 `python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
 
+Results with the client rules in `intent/datasets/transactions.yaml` (see below):
+
 | Fault | Steady volume | ±20% daily volume | Caught by |
 |---|---|---|---|
-| Balance arithmetic broken (20% rows) | ✅ | ✅ | drift on `newbalanceOrig` |
-| Zeros written instead of nulls (15%) | ✅ | ✅ | drift on `oldbalanceOrg` |
-| Unit bug on 30% of amounts | ✅ | ✅ | drift on `amount` |
+| Balance arithmetic broken (20% rows) | ✅ | ✅ | rule `orig_balance_consistent` + drift |
+| Zeros written instead of nulls (15%) | ✅ | ✅ | rule `orig_balance_consistent` + drift |
+| Unit bug on 30% of amounts | ✅ | ✅ | both balance rules + drift on `amount` |
+| Dest balance columns swapped | ✅ | ✅ | rule `dest_balance_consistent` |
 | TRANSFER relabelled PAYMENT | ✅ | ✅ | drift on `type` |
-| Negative balances (5%, no range declared) | ✅ | ✅ | drift on `oldbalanceOrg` |
+| Fraud labels all zero | ✅ | ✅ | `mean_range.isFraud`, rule `flagged_implies_fraud` |
+| Amounts rounded to 1,000 | ✅ | ✅ | both balance rules |
+| Negative balances (5%) | ✅ | ✅ | rule `balances_non_negative` + drift |
 | 5% of rows silently lost | ✅ | ❌ | volume z-score |
 | 10% near-duplicates that dodge the unique key | ✅ | ❌ | volume z-score |
-| Dest balance columns swapped | ❌ | ❌ | not a watched column |
-| Fraud labels all zero | ❌ | ❌ | not a watched column |
-| Amounts rounded to 1,000 | ❌ | ❌ | too small a drift |
-| **Total** | **7/10** | **5/10** | |
+| **Total** | **10/10** | **8/10** | |
 
-Read it this way. Sentinel catches silent faults that change the distribution of a column it
-watches. It does not understand meaning: it reports "the distribution of newbalanceOrig
-shifted", not "balances no longer add up". It misses anything in an unwatched column and
-anything small against normal day-to-day noise. Rules a client cares about, such as
-`newbalanceOrig = oldbalanceOrg − amount`, need to be written into the data contract. The
-contract can't express row-level or cross-column rules yet.
+Before the client rules existed this was 7/10 and 5/10: the swap, the lost labels and the
+rounding all passed. Read it this way. Statistical drift catches faults that move a watched
+column's distribution, but it can't tell "shifted" from "wrong". The rules are what catch
+meaning ("balances no longer add up") and they report by name. What still passes is a small
+loss of rows or near-duplicates hidden inside normal volume noise; catching those needs a
+source-side row count to reconcile against, which the demo pipeline doesn't have. And the
+probe only checks faults we thought of: anything a contract doesn't state is still unchecked.
+
+### Client rules in the data contract
+
+The intent file can state what the *client* expects, not just shape and volume:
+
+```yaml
+row_rules:            # pandas expression per row; fraction of rows breaking it ≤ max_violation_pct
+  - name: dest_balance_consistent
+    expr: "abs(newbalanceDest - oldbalanceDest - amount) <= 250"
+    max_violation_pct: 0.001
+  - name: flagged_implies_fraud
+    expr: "isFlaggedFraud <= isFraud"
+    where: "type == 'TRANSFER'"   # optional: only rows matching this are checked
+accepted_values:
+  type: [CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER]
+mean_ranges:          # batch-level: e.g. the fraud label rate
+  isFraud: {min: 0.001, max: 0.05}
+event_time_column: step   # optional; never guessed from column names
+```
+
+A broken rule is a `validity` anomaly named `rule.<name>` with severity at least *high*. It
+bypasses the baseline, so it fires on the first bad run. A rule that can't be evaluated
+(bad syntax) is reported as a finding, not skipped silently; a rule whose column is absent
+is skipped (the schema check reports the missing column). Rules are pandas expressions over
+one batch, so the intent file is trusted config: only the data owner should edit it.
 
 ### Differential diagnosis (not generic fixes)
 
@@ -292,7 +321,7 @@ Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_sco
 | `ANTHROPIC_API_KEY` | LLM reasoning (`--use-llm`) | — |
 | `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
 | `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
-| `SENTINEL_DB_URL` | warehouse location | `data/sentinel.duckdb` |
+| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the project root) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `SENTINEL_ENV` | `dev` / `eval` | `dev` |
@@ -307,10 +336,9 @@ Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_sco
   is a Streamlit app, not a multi-user service.
 - **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's own
   re-run). `backfill` is defined but blocked until it has an executor.
-- **No row-level business rules.** The data contract covers freshness, volume, null limits,
-  value ranges, a unique key and drift on chosen columns. Cross-column rules (balances that
-  must add up) and checks on unwatched columns aren't supported, so wrong-but-plausible
-  data in those places passes. See *Silent bad data* above: 5/10 caught under realistic noise.
+- **Only what the contract states is checked.** Client rules catch meaning-level faults
+  (see *Silent bad data*: 8/10 under realistic noise), but someone has to write them. A
+  small loss of rows or near-duplicates inside normal volume noise still pass.
 - **Freshness needs a timestamp.** If a batch carries no event time, freshness is reported
   as unknown and that check is skipped.
 

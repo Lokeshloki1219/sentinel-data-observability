@@ -268,26 +268,44 @@ class SentinelStore:
         except duckdb.CatalogException:
             return 0
 
-    def quarantine_rows(self, stage: str, run_id: str) -> int:
-        """Atomically move one run's rows from *stage* to ``<stage>_quarantine``."""
-        table = self._safe_table(stage)
-        qtable = f"{table}_quarantine"
-        with self._transaction():
-            self.con.execute(f"CREATE TABLE IF NOT EXISTS {qtable} AS SELECT * FROM {table} WHERE 1=0")
-            n = int(self.con.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", [run_id]).fetchone()[0])
-            self.con.execute(f"INSERT INTO {qtable} SELECT * FROM {table} WHERE run_id = ?", [run_id])
-            self.con.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
-        return n
+    def _has_table(self, table: str) -> bool:
+        return bool(self.con.execute(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?", [table]).fetchone()[0])
 
-    def restore_rows(self, stage: str, run_id: str) -> int:
-        """Atomically move one run's rows back from ``<stage>_quarantine``."""
-        table = self._safe_table(stage)
-        qtable = f"{table}_quarantine"
+    def quarantine_rows(self, stages, run_id: str) -> int:
+        """Atomically move one run's rows from each stage table to ``<stage>_quarantine``.
+
+        *stages* is one stage or several (the target plus everything derived from it);
+        all move in one transaction. Returns the total rows moved.
+        """
+        tables = [self._safe_table(s) for s in ([stages] if isinstance(stages, str) else stages)]
+        total = 0
         with self._transaction():
-            n = int(self.con.execute(f"SELECT COUNT(*) FROM {qtable} WHERE run_id = ?", [run_id]).fetchone()[0])
-            self.con.execute(f"INSERT INTO {table} SELECT * FROM {qtable} WHERE run_id = ?", [run_id])
-            self.con.execute(f"DELETE FROM {qtable} WHERE run_id = ?", [run_id])
-        return n
+            for table in tables:
+                if not self._has_table(table):
+                    continue
+                qtable = f"{table}_quarantine"
+                self.con.execute(f"CREATE TABLE IF NOT EXISTS {qtable} AS SELECT * FROM {table} WHERE 1=0")
+                total += int(self.con.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?",
+                                              [run_id]).fetchone()[0])
+                self.con.execute(f"INSERT INTO {qtable} SELECT * FROM {table} WHERE run_id = ?", [run_id])
+                self.con.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
+        return total
+
+    def restore_rows(self, stages, run_id: str) -> int:
+        """Atomically move one run's rows back from each ``<stage>_quarantine``."""
+        tables = [self._safe_table(s) for s in ([stages] if isinstance(stages, str) else stages)]
+        total = 0
+        with self._transaction():
+            for table in tables:
+                qtable = f"{table}_quarantine"
+                if not self._has_table(qtable):
+                    continue
+                total += int(self.con.execute(f"SELECT COUNT(*) FROM {qtable} WHERE run_id = ?",
+                                              [run_id]).fetchone()[0])
+                self.con.execute(f"INSERT INTO {table} SELECT * FROM {qtable} WHERE run_id = ?", [run_id])
+                self.con.execute(f"DELETE FROM {qtable} WHERE run_id = ?", [run_id])
+        return total
 
     # ── RunMetrics ─────────────────────────────────────────────────────────
 

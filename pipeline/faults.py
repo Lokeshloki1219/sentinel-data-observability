@@ -126,7 +126,7 @@ def _inject_column_null(
 def _inject_schema_change(
     df: pd.DataFrame, spec: FaultSpec, rng: np.random.Generator
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
-    """Drop or rename a column to simulate a schema change."""
+    """Drop, rename, add or retype a column to simulate a schema change."""
     action = spec.params.get("action", "drop")
     target_col = spec.target
 
@@ -135,7 +135,13 @@ def _inject_schema_change(
 
     corrupted = df.copy()
 
-    if action == "rename":
+    if action == "add":
+        corrupted[target_col + "_new"] = 0
+        detail = {"action": "add", "new_column": target_col + "_new"}
+    elif action == "retype":
+        corrupted[target_col] = corrupted[target_col].astype(str)
+        detail = {"action": "retype", "dtype": "str"}
+    elif action == "rename":
         new_name = spec.params.get("new_name", f"{target_col}_v2")
         corrupted = corrupted.rename(columns={target_col: new_name})
         detail = {"action": "rename", "new_name": new_name}

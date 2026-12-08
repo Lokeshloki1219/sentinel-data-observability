@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from config import config
 from schemas import (
     Anomaly,
     ColumnSchema,
@@ -30,6 +29,7 @@ def assemble_context(
     schema_current: List[ColumnSchema],
     similar_incidents: List[MemoryRecord],
     operational_history: Optional[List[OperationalSignals]] = None,
+    code_version: str = "",
 ) -> ReasoningContext:
     """Build a :class:`ReasoningContext` from all available signals.
 
@@ -66,7 +66,7 @@ def assemble_context(
         recent_metrics=recent_metrics,
         operational=operational,
         schema_current=schema_current,
-        code_version=config.code_version(),
+        code_version=code_version,
         similar_incidents=similar_incidents,
         related_anomalies=list(anomalies[1:]),
         operational_history=operational_history or [],

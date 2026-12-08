@@ -49,6 +49,7 @@ _CRIT_MULT: Dict[Criticality, float] = {
 
 # Cap for ratio-style deviations (e.g. a null rate against a 0% tolerance).
 _MAX_RATIO = 100.0
+_FUTURE_TOLERANCE_MIN = 60  # event times this far past 'now' are wrong, not fresh
 
 
 def _severity_from_deviation(
@@ -138,6 +139,15 @@ def check_freshness(
     if metrics.freshness_minutes is None:
         logger.debug("No event-time column in %s/%s — freshness not measurable", metrics.dataset, metrics.stage)
         return None
+    if metrics.freshness_minutes < -_FUTURE_TOLERANCE_MIN:
+        # Events "from the future": clock skew or a bad unit/timezone conversion.
+        return _make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage,
+            metric="event_time_in_future", check_type=CheckType.freshness,
+            observed=round(metrics.freshness_minutes, 2), expected=f">= -{_FUTURE_TOLERANCE_MIN} min",
+            deviation=round(min(-metrics.freshness_minutes / sla, _MAX_RATIO), 4),
+            severity=SeverityLevel.high,
+        )
     if metrics.freshness_minutes <= sla:
         return None
 
@@ -323,8 +333,8 @@ def check_distribution(
 ) -> List[Anomaly]:
     """Detect distribution shifts in numeric and categorical key columns.
 
-    Numeric columns: uses K-S test against the most recent baseline
-    ``numeric_stats`` values.
+    Numeric columns: compares the median (p50) with the baseline medians
+    (relative shift + z-score).
     Categorical columns: uses PSI against the averaged baseline
     distribution.
     """
@@ -457,7 +467,52 @@ def check_validity(
                 severity=severity,
             )
         )
+    anomalies.extend(_check_contract_rules(metrics, intent))
     return anomalies
+
+
+def _contract_severity(deviation: float, intent: IntentConfig) -> SeverityLevel:
+    # A broken client rule is never just "medium": floor at high.
+    sev = _severity_from_deviation(1.0 + deviation, intent.criticality)
+    return SeverityLevel.high if sev in (SeverityLevel.low, SeverityLevel.medium) else sev
+
+
+def _check_contract_rules(metrics: RunMetrics, intent: IntentConfig) -> List[Anomaly]:
+    """Client rules from the data contract: row rules, accepted values, mean ranges."""
+    out: List[Anomaly] = []
+    limits = {f"rule.{r.name}": (r.max_violation_pct, r.expr if not r.where else f"{r.expr}  WHERE {r.where}")
+              for r in intent.row_rules}
+    limits.update({f"accepted_values.{c}": (0.0, f"{c} in {v}") for c, v in intent.accepted_values.items()})
+    for key, frac in metrics.rule_violations.items():
+        if key not in limits:
+            continue
+        allowed, text = limits[key]
+        if frac is None:  # the rule could not run: a blind spot is a finding
+            out.append(_make_anomaly(
+                run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage, metric=key,
+                check_type=CheckType.validity, observed="rule could not be evaluated",
+                expected={"rule": text}, deviation=1.0, severity=SeverityLevel.high))
+            continue
+        if frac <= allowed:
+            continue
+        deviation = min(frac / max(allowed, 0.001), _MAX_RATIO)
+        out.append(_make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage, metric=key,
+            check_type=CheckType.validity, observed={"violating_rows_pct": round(frac, 4)},
+            expected={"rule": text, "max_violation_pct": allowed},
+            deviation=round(deviation, 4), severity=_contract_severity(deviation, intent)))
+    for col, rng in intent.mean_ranges.items():
+        mean = metrics.column_means.get(col)
+        if mean is None or rng.min <= mean <= rng.max:
+            continue
+        width = max(rng.max - rng.min, 1e-9)
+        deviation = min(max(rng.min - mean, mean - rng.max) / width, _MAX_RATIO)
+        out.append(_make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage,
+            metric=f"mean_range.{col}", check_type=CheckType.validity,
+            observed=round(mean, 6), expected={"min": rng.min, "max": rng.max},
+            deviation=round(deviation, 4), severity=_contract_severity(deviation, intent)))
+    return out
 
 
 # ── Uniqueness / duplicate-row check ──────────────────────────────────────

@@ -276,9 +276,15 @@ def _render_sidebar():
         ]
         st.markdown('<div class="sn-side">' + "".join(
             f"<b>{_e(k)}</b> · {_e(v)}<br>" for k, v in rules) + "</div>", unsafe_allow_html=True)
+        client = ([("Rule", f"{r.name} (≤ {r.max_violation_pct:.1%} rows)") for r in intent.row_rules]
+                  + [("Allowed", f"{c} ∈ {{{', '.join(map(str, v))}}}") for c, v in intent.accepted_values.items()]
+                  + [("Mean", f"{c} {r.min}–{r.max}") for c, r in intent.mean_ranges.items()])
+        if client:
+            st.markdown('<div class="sn-h">Client rules</div>', unsafe_allow_html=True)
+            st.markdown('<div class="sn-side">' + "".join(
+                f"<b>{_e(k)}</b> · {_e(v)}<br>" for k, v in client) + "</div>", unsafe_allow_html=True)
         st.caption("Only what this contract declares, plus statistical drift on the watched "
-                   "columns, is checked. Rules it doesn't state (e.g. balance arithmetic, "
-                   "column swaps) are not.")
+                   "columns, is checked. Anything not written here is not.")
         st.markdown('<div class="sn-h">Severity</div>', unsafe_allow_html=True)
         st.markdown(" ".join(_sev_pill(s) for s in SEVERITY_COLORS), unsafe_allow_html=True)
 

@@ -49,7 +49,8 @@ FAILURE-MODE PLAYBOOK (candidate cause → discriminating signal → targeted fi
   filter/join in THIS stage → check upstream row_count and the stage's filter logic.
 - Null spike: a schema change/renamed column, a failed join (keys not matching), or bad source
   data → check schema diff and join keys before blaming the source.
-- Schema change: intended migration vs accidental drop/rename → check code_version; if
+- Schema change: intended migration vs accidental drop/rename → check code_version (the
+  monitored pipeline's version; empty = unknown, then say what to check); if
   intentional, update the expected schema, else roll back.
 - Distribution drift: a real population shift vs a unit/scale bug (e.g. ×1000) vs upstream logic
   change → compare magnitude; a clean 10x screams a unit bug, not organic drift.
