@@ -124,13 +124,17 @@ fault on consecutive runs until it escalates: every scenario escalated on its fi
 (latency 0), as expected for faults this large; low/medium anomalies need 2 consecutive runs
 by debounce.
 
-**LLM reasoning** (`--use-llm`, Sonnet — `data/eval_results_llm.json`): root-cause **attribution
-0.82 overall / 1.00 on operational-cause faults** (the cross-signal RCA correctly blames the
-upstream job / infrastructure, not the data — the differentiator lands); **report-quality 0.77**
-avg (root-cause 0.82, severity 1.00, confidence-calibration 0.82, action-appropriateness a weak
-0.36); **memory-ablation +0.05** (0.77 with-memory vs 0.72 without — modest but positive, driven
-by better action selection). Honest weak spots: action-appropriateness (the model over-prefers
-`manual`) and the small memory corpus.
+**LLM reasoning** (`--use-llm`, `claude-sonnet-4-6`, 11 scenarios × 3 samples,
+`data/eval_results_llm.json`):
+- **Attribution:** 0.45 overall, CI [0.30, 0.62], and 0/3 on operational-cause faults.
+- **Report-quality:** 0.66 ± 0.01. Severity and evidence score 1.00; action-appropriateness is 0.52.
+- **Memory ablation:** +0.04 ± 0.01. It helps root cause (0.45 vs 0.27) and hurts action choice (0.52 vs 0.64).
+
+The earlier 0.82 / 1.00 / 0.77 came from a setup where the measured scenarios leaked into memory
+and labels came from two tables. Without that leakage, the remaining misses are taxonomy
+disagreements, not nonsense. A dropped column is labelled `data_source`, an OOM is labelled
+`pipeline_logic`, and a failed job is blamed on its own logic instead of `upstream_job`. The
+prompt never defines the `caused_by` categories; that is the next fix, measured on held-out scenarios.
 
 ### Known limitations (where a naive baseline breaks)
 
@@ -157,7 +161,8 @@ Naming these is deliberate — they are exactly what a reviewer probes:
 | freshness · volume · null-rate · schema · distribution drift · **validity/range** · **uniqueness** | **OOM** (exit 137) · **timeout** (exit 124 / over-SLA) · **slow/compute** (duration spike) · **retry storm** (429/instability) · job failed/skipped |
 
 The differentiator is **correlation**: when a pipeline error causes a downstream data fault,
-both are flagged and the LLM attributes `caused_by = upstream_job` / `infrastructure`. The
+both are flagged in one incident, and the LLM is asked to name the cause (`upstream_job` /
+`infrastructure`). It labels this correctly only some of the time; see the eval above. The
 dashboard's **🔀 Pipeline Flow** tab animates this live — a batch streams through the stages,
 the broken stage glows (🟠 data / 🔴 pipeline), and a dashed "caused-by" arc links the two.
 

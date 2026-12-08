@@ -69,8 +69,9 @@ how a real orchestrator (Prefect / Airflow / Spark) exposes them. (Validity, uni
 operational checks **extend** the spec's normative five — additively and opt-in via Intent.)
 
 **The differentiator — correlation:** when an upstream job failure *causes* a downstream data
-fault, Sentinel flags both and the LLM attributes `caused_by = upstream_job` / `infrastructure`,
-drawing the "caused‑by" link in the live flow graph.
+fault, Sentinel flags both, groups them into one incident (most upstream stage first) and gives
+the LLM every symptom plus the jobs' operational signals, so it can name the failing job rather
+than the data. How well it *labels* that cause is measured below, and is currently the weak spot.
 
 **Out of scope** (documented, not built): streaming‑runtime failures (backpressure, poison
 pills, rebalance storms), orchestration‑*engine* problems (circular DAGs), and subtle in‑range
@@ -188,19 +189,30 @@ The precision/recall/F1 **vs. z-threshold** curve makes the operating point a vi
 every run; after one `not_a_problem` creates a `SuppressionRule` via the governance path, the
 false-positive rate for that pattern drops **1.0 → 0.0** (`fp_trend = [1,0,0,0,0,0]`).
 
-**LLM reasoning** (`run_experiments --use-llm`, Sonnet — `data/eval_results_llm.json`):
+**LLM reasoning** (`run_experiments --use-llm`, `claude-sonnet-4-6` — `data/eval_results_llm.json`).
+11 fault scenarios × 3 samples = 33 reports; 95% Wilson intervals; rubric scores are mean ± std
+over the 3 samples:
 
 | Metric | Result |
 |---|---|
-| **Root-cause attribution** (overall) | **0.82** — `caused_by` matches ground truth |
-| **Attribution on operational-cause faults** | **1.00** — correctly blames the upstream job / infra, not the data |
-| **Report-quality rubric** (avg) | **0.77** (root-cause 0.82 · severity 1.00 · confidence-calibration 0.82 · action-appropriateness 0.36) |
-| **Memory-ablation lift** | **+0.05** (0.77 with-memory vs 0.72 without) — retrieval helps, mainly via better action selection |
+| **Root-cause attribution** (overall) | **0.45** (15/33), CI [0.30, 0.62] |
+| By cause | data_source 1.00 · pipeline_logic 0.50 · schema_change 0.00 · upstream_job 0.00 · infrastructure 0.00 |
+| **Attribution on operational-cause faults** | **0/3**, CI [0.00, 0.56] |
+| **Report-quality rubric** (avg) | **0.66 ± 0.01** (root-cause 0.45 · severity 1.00 · evidence 1.00 · confidence-calibration 0.45 · action 0.52 ± 0.05) |
+| **Memory-ablation lift** | **+0.04 ± 0.01** (0.66 with memory vs 0.62 without): root-cause 0.45 vs 0.27, but action 0.52 vs 0.64 |
 
-Honest reads: operational-cause **attribution is the standout (1.00)** — the cross-signal RCA
-works. Action-appropriateness (0.36) is the weakest link (the model often proposes `manual`
-where the rubric wants a concrete action), and the memory lift is **modest but positive** on
-this small corpus.
+**Why these are lower than the earlier 0.82 / 1.00 / 0.77.** The earlier run let the measured
+scenarios into the memory corpus, scored some labels from a second, inconsistent table, and
+took one sample per arm. Now memory is built only from separate bootstrap scenarios, the fault
+injector is the single source of labels, and both arms see the same context.
+
+**What the misses are.** Spot checks show the reports are reasonable but use a different
+category than the label. A dropped source column is called `data_source`, not `schema_change`.
+An OOM on unchanged input is called `pipeline_logic` (a memory leak), not `infrastructure`. A
+failed `enriched` job is blamed on that stage's own logic, not as `upstream_job`. The prompt lists
+the `caused_by` values but never defines them, so the boundaries are the model's guess. Defining
+them is the obvious next step; it needs a held-out set of scenarios so the fix isn't tuned to this one.
+Severity and evidence are solid; memory improves the diagnosis but makes action choice worse.
 
 ### Differential diagnosis (not generic fixes)
 
