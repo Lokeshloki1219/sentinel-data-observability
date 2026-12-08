@@ -170,7 +170,8 @@ def _inject_distribution_shift(
         "fault_type": "distribution_shift",
         "target": target_col,
         "params": {"factor": factor},
-        "caused_by": CausedBy.data_source.value,
+        # a xN rescale of one column is a unit/transform bug in our code
+        "caused_by": CausedBy.pipeline_logic.value,
     }
     logger.info(
         "Injected distribution_shift: multiplied '%s' by %.1f", target_col, factor
@@ -193,7 +194,8 @@ def _inject_stale_data(
         "fault_type": "stale_data",
         "target": "step",
         "params": {"stale_days": stale_days, "step_offset": stale_offset},
-        "caused_by": CausedBy.pipeline_logic.value,
+        # the source delivered old data
+        "caused_by": CausedBy.data_source.value,
     }
     logger.info(
         "Injected stale_data: shifted step back by %d hours (%d days)",

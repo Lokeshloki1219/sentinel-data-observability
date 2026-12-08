@@ -11,11 +11,22 @@ Phases
 ------
 1. **Clean baseline** — builds the rolling baseline and measures the
    false-positive rate on healthy runs.
-2. **Memory bootstrap** — replays each fault on a throwaway store and writes
-   the resolved incidents into the shared vector memory, so the measured
-   phase has a corpus to retrieve from (spec §15: "Bootstrap Memory first").
-3. **Measured faults** — injects each labelled fault on the clean baseline
-   store and records detection + attribution + ablation.
+2. **Memory bootstrap** — replays *different* fault instances
+   (``BOOTSTRAP_SCENARIOS``: other magnitudes / columns / stages / seeds) on a
+   throwaway store and writes them to memory, labelled by whether the LLM's
+   diagnosis matched ground truth — so retrieval is never handed the answer
+   to the exact case being measured.
+3. **Measured faults** — injects each ``FAULT_SCENARIOS`` fault on the clean
+   baseline store.  Detection latency is measured by re-injecting a fault on
+   consecutive runs (up to 3) until it escalates.  Each scenario's incidents
+   are triaged (closed) before the next, as an on-call operator would.
+4. **LLM arms (``--use-llm``)** — the with-memory and without-memory arms use
+   the *identical* procedure on the identical context (only
+   ``similar_incidents`` differs), ``LLM_SAMPLES`` samples each; accuracies
+   are reported with n and a Wilson 95% CI, rubric scores as mean ± std.
+
+The rubric (``report_rubric``) is a keyword/heuristic scorer, not a human
+judgement; treat its absolute numbers as indicative.
 """
 
 from __future__ import annotations
@@ -33,25 +44,23 @@ if _root not in sys.path:
     sys.path.insert(0, _root)
 
 from config import config
-from schemas import Incident, MemoryRecord, Outcome, ResolutionMethod
-from pipeline.flows import run_pipeline
-from pipeline.faults import FaultSpec
-from observability.store import SentinelStore
-from intent.parser import load_intent
-from memory.store import MemoryStore
-from memory.embed import build_summary_text
-from reasoning.context import assemble_context
-from reasoning.reporter import Reporter
-from orchestrator import process_run
+from evaluation.attribution import evaluate_attribution
 from evaluation.detection_metrics import (
     DetectionResult,
-    evaluate_detection,
     compute_detection_latency,
     compute_fp_trend,
+    evaluate_detection,
 )
-from evaluation.attribution import evaluate_attribution
 from evaluation.report_rubric import evaluate_report_quality
-from evaluation.memory_ablation import run_memory_ablation
+from intent.parser import load_intent
+from memory.embed import build_summary_text
+from memory.store import MemoryStore
+from observability.store import SentinelStore
+from orchestrator import process_run
+from pipeline.faults import FaultSpec
+from pipeline.flows import run_pipeline
+from reasoning.reporter import Reporter
+from schemas import Incident, MemoryRecord, Outcome, ResolutionMethod
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("evaluation")
@@ -84,6 +93,57 @@ FAULT_SCENARIOS: List[Tuple[FaultSpec, str]] = [
     (FaultSpec(fault_type="retry_storm", target="cleaned_typed", params={"retries": 5}, seed=11), "infrastructure"),
 ]
 
+# Memory corpus: the same fault *families*, but never the measured instance.
+BOOTSTRAP_SCENARIOS: List[Tuple[FaultSpec, str]] = [
+    (FaultSpec("row_drop", "", {"drop_pct": 0.35}, seed=101), "data_source"),
+    (FaultSpec("column_null", "oldbalanceOrg", {"null_pct": 0.2}, seed=102), "data_source"),
+    (FaultSpec("schema_change", "newbalanceOrig", {"action": "drop"}, seed=103), "schema_change"),
+    (FaultSpec("distribution_shift", "oldbalanceOrg", {"factor": 5.0}, seed=104), "pipeline_logic"),
+    (FaultSpec("stale_data", "", {"stale_days": 3}, seed=105), "data_source"),
+    (FaultSpec("operational_cause", "cleaned_typed", {
+        "job_status": "failed", "downstream_fault_type": "row_drop",
+        "downstream_target": "rows", "downstream_params": {"drop_pct": 0.7}}, seed=106), "upstream_job"),
+    (FaultSpec("duplicate_rows", "", {"dup_pct": 0.2}, seed=107), "pipeline_logic"),
+    (FaultSpec("out_of_range", "amount", {"pct": 0.05, "value": -5.0}, seed=108), "data_source"),
+    (FaultSpec("oom", "cleaned_typed", {}, seed=109), "infrastructure"),
+    (FaultSpec("timeout", "cleaned_typed", {}, seed=110), "infrastructure"),
+    (FaultSpec("retry_storm", "enriched", {"retries": 6}, seed=111), "infrastructure"),
+]
+
+LLM_SAMPLES = 3          # reports per arm per scenario
+MAX_LATENCY_RUNS = 3     # re-inject a fault on up to this many consecutive runs
+
+
+def wilson_ci(k: int, n: int, z: float = 1.96) -> Tuple[Optional[float], Optional[float]]:
+    """Wilson score 95% interval for k successes out of n."""
+    if n == 0:
+        return None, None
+    p = k / n
+    den = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / den
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / den
+    return round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)
+
+
+def _mean_std(xs: List[float]) -> Dict[str, Optional[float]]:
+    if not xs:
+        return {"mean": None, "std": None, "n": 0}
+    m = sum(xs) / len(xs)
+    sd = (sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5 if len(xs) > 1 else 0.0
+    return {"mean": round(m, 4), "std": round(sd, 4), "n": len(xs)}
+
+
+def _triage(store: SentinelStore, incidents: List[Incident]) -> None:
+    """Close a scenario's incidents so the next scenario starts clean.
+
+    Without this, incident dedup would (correctly) attach the next scenario's
+    matching symptoms to a still-open incident and it would never be measured.
+    """
+    from schemas import IncidentStatus
+    for inc in incidents:
+        inc.status = IncidentStatus.resolved
+        store.update_incident(inc)
+
 
 def _fresh_paths() -> Tuple[str, str]:
     """Return isolated (db_path, chroma_dir) for a reproducible eval run."""
@@ -106,41 +166,38 @@ def _bootstrap_memory(
     reporter: Optional[Reporter],
     start_day: int,
 ) -> int:
-    """Replay each fault on a throwaway store and seed memory (spec §15).
+    """Seed memory from ``BOOTSTRAP_SCENARIOS`` on a throwaway store.
 
-    Returns the number of MemoryRecords written.  Uses an in-memory store so
-    the measured-phase baseline is never polluted by bootstrap metrics.
+    The throwaway store gets its own clean baseline first (statistical checks
+    need history).  Each record's outcome says whether the LLM's diagnosis
+    matched ground truth: wrong ones are stored as negatives, as a
+    ``wrong_diagnosis`` resolution would.
     """
     throwaway = SentinelStore(":memory:")
+    for d in range(config.MIN_BASELINE + 1):
+        process_run(run_pipeline(start_day + d), throwaway, intent, auto_resolve=False)
     written = 0
-    for i, (fault_spec, _cause) in enumerate(FAULT_SCENARIOS):
-        manifest = run_pipeline(start_day + i, fault_spec=fault_spec)
+    day = start_day + config.MIN_BASELINE + 1
+    for fault_spec, cause in BOOTSTRAP_SCENARIOS:
         incidents = process_run(
-            manifest, throwaway, intent,
-            memory_store=memory_store, reporter=reporter,
-            auto_resolve=False,
+            run_pipeline(day, fault_spec=fault_spec), throwaway, intent,
+            memory_store=None, reporter=reporter, auto_resolve=False,
         )
+        day += 1
         for inc in incidents:
-            # Synthesize a resolved outcome so the memory record is a complete
-            # positive exemplar (anomaly + cause + fix worked).
+            correct = bool(inc.report and inc.report.caused_by.value == cause)
             inc.outcome = Outcome(
-                incident_id=inc.incident_id,
-                resolved=True,
-                resolved_at=datetime.now(timezone.utc),
-                time_to_resolution_minutes=0.0,
-                resolution_method=ResolutionMethod.auto,
-                fix_worked=True,
+                incident_id=inc.incident_id, resolved=True,
+                resolved_at=datetime.now(timezone.utc), time_to_resolution_minutes=None,
+                resolution_method=ResolutionMethod.auto, fix_worked=correct,
             )
-            record = MemoryRecord(
-                incident_id=inc.incident_id,
-                dataset=inc.dataset,
+            memory_store.add_record(MemoryRecord(
+                incident_id=inc.incident_id, dataset=inc.dataset,
                 check_type=inc.anomalies[0].check_type.value if inc.anomalies else "unknown",
-                summary_text=build_summary_text(inc),
-                report=inc.report,
-                outcome=inc.outcome,
-            )
-            memory_store.add_record(record)
+                summary_text=build_summary_text(inc), report=inc.report, outcome=inc.outcome,
+            ), is_negative=not correct)
             written += 1
+        _triage(throwaway, incidents)
     logger.info("Memory bootstrap complete: %d records written.", written)
     return written
 
@@ -163,6 +220,9 @@ def run_experiments(
             "num_clean_runs": num_clean_runs,
             "use_llm": use_llm,
             "fault_scenarios": len(FAULT_SCENARIOS),
+            "bootstrap_scenarios": len(BOOTSTRAP_SCENARIOS),
+            "llm_samples_per_arm": LLM_SAMPLES if use_llm else 0,
+            "model": config.ANTHROPIC_MODEL if use_llm else None,
         },
     }
 
@@ -190,26 +250,30 @@ def run_experiments(
     logger.info("=== Phase 3: Fault injection (%d scenarios) ===", len(FAULT_SCENARIOS))
     detection_results: List[DetectionResult] = []
     ground_truths: List[dict] = []
-    reports_with_memory: List[Optional[dict]] = []
-    reports_without_memory: List[Optional[dict]] = []
+    latencies: List[Tuple[str, int]] = []
+    contexts: List[Optional[object]] = []
+    day = num_clean_runs
 
     for i, (fault_spec, expected_cause) in enumerate(FAULT_SCENARIOS):
-        day = num_clean_runs + i
         logger.info("--- Scenario %d: %s ---", i + 1, fault_spec.fault_type)
-        manifest = run_pipeline(day, fault_spec=fault_spec)
+        incidents: List[Incident] = []
+        manifest = None
+        for k in range(MAX_LATENCY_RUNS):          # real detection latency
+            manifest = run_pipeline(day, fault_spec=fault_spec)
+            day += 1
+            # rules-only here; the LLM arms below share one procedure
+            incidents = process_run(manifest, store, intent, memory_store=memory_store,
+                                    reporter=None, auto_resolve=False)
+            if incidents:
+                latencies.append((fault_spec.fault_type, k))
+                break
 
-        incidents = process_run(
-            manifest, store, intent, memory_store=memory_store, reporter=reporter,
-            auto_resolve=False,
-        )
-
-        # Ground truth
-        gt_label = manifest.get("fault_label") or {
-            "fault_type": fault_spec.fault_type,
-            "target": fault_spec.target,
-            "params": fault_spec.params,
-        }
-        gt_label["caused_by"] = gt_label.get("caused_by", expected_cause)
+        gt_label = dict(manifest.get("fault_label") or {
+            "fault_type": fault_spec.fault_type, "target": fault_spec.target,
+            "params": fault_spec.params, "caused_by": "infrastructure",
+        })
+        # one source of truth: the injector's label must agree with the table
+        assert gt_label["caused_by"] == expected_cause, (fault_spec.fault_type, gt_label["caused_by"])
         gt_label["run_id"] = manifest["run_id"]
         ground_truths.append(gt_label)
 
@@ -223,25 +287,20 @@ def run_experiments(
             detected_checks=detected_checks,
             was_detected=len(detected_metrics) > 0,
         ))
+        contexts.append(incidents[0].context_used if incidents else None)
+        _triage(store, incidents)
 
-        # Reports for attribution + ablation (LLM only)
-        with_mem = incidents[0].report.model_dump() if (incidents and incidents[0].report) else None
-        reports_with_memory.append(with_mem)
-
-        without_mem = None
-        if reporter is not None and incidents and incidents[0].context_used is not None:
-            ctx = incidents[0].context_used
-            ablate_ctx = assemble_context(
-                anomalies=[ctx.anomaly],
-                intent=intent,
-                recent_metrics=ctx.recent_metrics,
-                operational=ctx.operational,
-                schema_current=ctx.schema_current,
-                similar_incidents=[],  # ablation: no memory
-            )
-            rep_no_mem, _ = reporter.generate_report(ablate_ctx)
-            without_mem = rep_no_mem.model_dump() if rep_no_mem else None
-        reports_without_memory.append(without_mem)
+    # ── Phase 3b: LLM arms — identical procedure, only memory differs ───
+    samples_with: List[List[Optional[dict]]] = [[] for _ in range(LLM_SAMPLES)]
+    samples_without: List[List[Optional[dict]]] = [[] for _ in range(LLM_SAMPLES)]
+    if reporter is not None:
+        for ctx in contexts:
+            for s_i in range(LLM_SAMPLES):
+                for arm, ctx_arm in ((samples_with, ctx),
+                                     (samples_without,
+                                      ctx.model_copy(update={"similar_incidents": []}) if ctx else None)):
+                    rep = reporter.generate_report(ctx_arm)[0] if ctx_arm is not None else None
+                    arm[s_i].append(rep.model_dump(mode="json") if rep else None)
 
     # ── Phase 4: Metrics ────────────────────────────────────────────────
     logger.info("=== Phase 4: Computing evaluation metrics ===")
@@ -260,40 +319,46 @@ def run_experiments(
         ],
     }
 
-    # Detection latency (Spec §15): runs from fault occurrence to escalation.
-    # Each fault is injected on one run and escalates in that run (0) when
-    # detected; undetected scenarios are excluded.
-    latency_by_fault = compute_detection_latency(
-        [(r.injected_fault_type, 0) for r in detection_results if r.was_detected]
-    )
+    # Detection latency (Spec §15): extra consecutive faulty runs needed
+    # before escalation (0 = same run).  Faults never escalated within
+    # MAX_LATENCY_RUNS are excluded and counted as misses.
+    latency_by_fault = compute_detection_latency(latencies)
     results["detection"]["latency_by_fault_runs"] = latency_by_fault
     results["detection"]["mean_latency_runs"] = (
         round(sum(latency_by_fault.values()) / len(latency_by_fault), 3)
         if latency_by_fault else None
     )
 
+    results["detection"]["recall_ci95"] = wilson_ci(det.true_positives,
+                                                    det.true_positives + det.false_negatives)
+
     if use_llm:
-        attr = evaluate_attribution(ground_truths, reports_with_memory)
+        pooled = [(gt, rep) for arm in samples_with for gt, rep in zip(ground_truths, arm)]
+        attr = evaluate_attribution([g for g, _ in pooled], [r for _, r in pooled])
+        op_n = attr["operational_cause_cases"]
+        op_k = round(attr["operational_cause_accuracy"] * op_n)
         results["attribution"] = {
+            "n_reports": attr["total_cases"],
+            "samples_per_scenario": LLM_SAMPLES,
             "overall_accuracy": round(attr["overall_accuracy"], 4),
+            "overall_ci95": wilson_ci(attr["correct_cases"], attr["total_cases"]),
             "operational_cause_accuracy": round(attr["operational_cause_accuracy"], 4),
+            "operational_cause_n": op_n,
+            "operational_cause_ci95": wilson_ci(op_k, op_n),
             "per_cause": attr["per_cause_accuracy"],
         }
-        if any(r is not None for r in reports_with_memory):
-            quality = evaluate_report_quality(reports_with_memory, ground_truths)
-            results["report_quality"] = {
-                k: (round(v, 4) if isinstance(v, float) else v)
-                for k, v in quality.items() if k != "scores"
-            }
-            ablation = run_memory_ablation(
-                reports_with_memory, reports_without_memory, ground_truths
-            )
-            results["memory_ablation"] = {
-                "with_memory": ablation["with_memory"],
-                "without_memory": ablation["without_memory"],
-                "deltas": ablation["deltas"],
-                "memory_helps": ablation["memory_helps"],
-            }
+        q_with = [evaluate_report_quality(arm, ground_truths) for arm in samples_with]
+        q_without = [evaluate_report_quality(arm, ground_truths) for arm in samples_without]
+        keys = ["avg_total_score", "root_cause_accuracy", "action_appropriateness",
+                "severity_reasonableness", "avg_evidence_quality", "confidence_calibration"]
+        results["report_quality"] = {k: _mean_std([q[k] for q in q_with]) for k in keys}
+        delta = [w["avg_total_score"] - wo["avg_total_score"] for w, wo in zip(q_with, q_without)]
+        results["memory_ablation"] = {
+            "with_memory": {k: _mean_std([q[k] for q in q_with]) for k in keys},
+            "without_memory": {k: _mean_std([q[k] for q in q_without]) for k in keys},
+            "delta_avg_total_score": _mean_std(delta),
+            "note": "paired by sample; memory corpus built from BOOTSTRAP_SCENARIOS only",
+        }
     else:
         results["attribution"] = "skipped (run with --use-llm)"
         results["memory_ablation"] = "skipped (run with --use-llm)"
