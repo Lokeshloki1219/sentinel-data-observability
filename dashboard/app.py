@@ -16,6 +16,7 @@ if _root not in sys.path:
     sys.path.insert(0, _root)
 
 import hmac
+import html
 import os
 
 import plotly.graph_objects as go
@@ -90,6 +91,7 @@ st.set_page_config(
     page_title="Sentinel — Pipeline Observability",
     page_icon="🛡️",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 SEVERITY_COLORS = {
@@ -98,6 +100,7 @@ SEVERITY_COLORS = {
     "high": "#f97316",
     "critical": "#ef4444",
 }
+SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 STATUS_COLORS = {
     "open": "#3b82f6",
@@ -112,18 +115,95 @@ STATUS_COLORS = {
 }
 
 
+STATUS_LABELS = {
+    "open": "Open",
+    "awaiting_approval": "Awaiting approval",
+    "acted": "Acted · confirming",
+    "resolved": "Resolved",
+    "suppressed": "Not a problem",
+    "acknowledged_manual": "Manual fix",
+    "snoozed": "Snoozed",
+    "rejected": "Rejected",
+    "report_invalid": "Report invalid",
+}
+
+_CSS = """
+<style>
+.block-container{padding-top:3.4rem;padding-bottom:3rem;max-width:1440px}
+.sn-brand{display:flex;align-items:baseline;gap:.75rem;flex-wrap:wrap}
+.sn-brand .t{font-size:1.65rem;font-weight:700;letter-spacing:-.015em;color:#f1f5f9}
+.sn-brand .s{color:#94a3b8;font-size:.92rem}
+.sn-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.7rem;margin:1rem 0 1.2rem}
+.sn-kpi{background:#161b26;border:1px solid #243044;border-radius:12px;padding:.7rem .9rem}
+.sn-kpi .l{color:#94a3b8;font-size:.72rem;text-transform:uppercase;letter-spacing:.07em}
+.sn-kpi .v{font-size:1.55rem;font-weight:700;margin-top:.1rem;line-height:1.2}
+.sn-kpi .h{color:#64748b;font-size:.74rem;margin-top:.1rem}
+.sn-pill{display:inline-block;padding:.08rem .55rem;border-radius:999px;font-size:.74rem;
+  font-weight:600;border:1px solid;white-space:nowrap}
+.sn-meta{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem 1.1rem;color:#94a3b8;
+  font-size:.84rem;margin:.1rem 0 .4rem}
+.sn-meta b{color:#e2e8f0;font-weight:600}
+.sn-meta code{font-size:.8rem}
+.sn-h{color:#94a3b8;font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;
+  margin:.9rem 0 .3rem;font-weight:600}
+.sn-rc{font-size:1.04rem;font-weight:600;line-height:1.45;color:#f1f5f9}
+.sn-dx{border-left:3px solid #334155;padding:.15rem 0 .15rem .7rem;margin:.35rem 0}
+.sn-dx .c{font-weight:600;color:#e2e8f0}
+.sn-dx .g{color:#94a3b8;font-size:.86rem}
+.sn-dx .f{color:#a5b4fc;font-size:.86rem}
+.sn-side{color:#94a3b8;font-size:.84rem;line-height:1.55}
+.sn-side b{color:#e2e8f0}
+@media (max-width: 900px){.sn-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+"""
+
+
+def _e(x) -> str:
+    """Escape anything that reaches raw HTML (incident data and LLM text are untrusted)."""
+    return html.escape(str(x), quote=True)
+
+
+def _pill(text: str, color: str) -> str:
+    return (f'<span class="sn-pill" style="background:{color}1f;color:{color};'
+            f'border-color:{color}55">{_e(text)}</span>')
+
+
+def _sev_pill(sev: str) -> str:
+    return _pill(sev.upper(), SEVERITY_COLORS.get(sev, "#94a3b8"))
+
+
+def _status_pill(status: str) -> str:
+    return _pill(STATUS_LABELS.get(status, status), STATUS_COLORS.get(status, "#94a3b8"))
+
+
+def _severity(inc: Incident) -> str:
+    return (inc.report.severity if inc.report else max_severity(inc.anomalies)).value
+
+
 def _access_gate() -> bool:
     """Optional shared-password gate (SENTINEL_DASHBOARD_PASSWORD) + required operator name."""
     expected = os.getenv("SENTINEL_DASHBOARD_PASSWORD", "")
     if expected and not st.session_state.get("auth_ok"):
-        pw = st.text_input("Dashboard password", type="password", key="auth_pw")
-        if not pw:
-            st.stop()
-        if not hmac.compare_digest(pw, expected):
-            st.error("Wrong password.")
-            st.stop()
-        st.session_state["auth_ok"] = True
-    name = st.sidebar.text_input("Operator name (recorded on every decision)", key="operator_name")
+        _, mid, _ = st.columns([1, 1.2, 1])
+        with mid, st.container(border=True):
+            st.markdown('<div class="sn-brand"><span class="t">🛡️ Sentinel</span>'
+                        '<span class="s">Pipeline observability</span></div>', unsafe_allow_html=True)
+            with st.form("login", border=False):
+                pw = st.text_input("Dashboard password", type="password", key="auth_pw")
+                ok = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+            if ok and pw:
+                if hmac.compare_digest(pw, expected):
+                    st.session_state["auth_ok"] = True
+                    st.session_state.pop("auth_pw", None)
+                    st.rerun()
+                st.error("Wrong password.")
+        st.stop()
+    brand, who = st.columns([4, 1.3], vertical_alignment="bottom")
+    brand.markdown('<div class="sn-brand"><span class="t">🛡️ Sentinel</span>'
+                   '<span class="s">Data-pipeline observability · detect → diagnose → decide</span></div>',
+                   unsafe_allow_html=True)
+    name = who.text_input("Operator", key="operator_name", placeholder="Your name (required to decide)",
+                          help="Recorded on every decision and in the audit log.")
     st.session_state["operator"] = name.strip()[:64]
     return bool(st.session_state["operator"])
 
@@ -151,19 +231,75 @@ def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
     return rerun
 
 
+def _render_header(store: SentinelStore, incidents: list[Incident]):
+    attention = [i for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i)]
+    critical = sum(1 for i in attention if _severity(i) == "critical")
+    confirming = sum(1 for i in incidents if i.status == IncidentStatus.acted)
+    runs = store.get_recent_run_ids("transactions", 1000)
+    intact, _ = verify_audit_chain(store)
+
+    def kpi(label, value, hint, color="#f1f5f9"):
+        return (f'<div class="sn-kpi"><div class="l">{_e(label)}</div>'
+                f'<div class="v" style="color:{color}">{_e(value)}</div>'
+                f'<div class="h">{_e(hint)}</div></div>')
+
+    st.markdown(
+        '<div class="sn-kpis">'
+        + kpi("Needs attention", len(attention), "open, awaiting approval or snooze expired",
+              "#f59e0b" if attention else "#22c55e")
+        + kpi("Critical", critical, "among those needing attention", "#ef4444" if critical else "#f1f5f9")
+        + kpi("Confirming a fix", confirming, f"waiting for {config.AUTO_RESOLVE_K} clean runs")
+        + kpi("Runs observed", len(runs), "transactions pipeline")
+        + kpi("Audit log", "Intact" if intact else "BROKEN", "hash chain verified on load",
+              "#22c55e" if intact else "#ef4444")
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_sidebar():
+    with st.sidebar:
+        intent = load_intent("transactions")
+        st.markdown('<div class="sn-h">Data contract · transactions</div>', unsafe_allow_html=True)
+        ev = intent.expected_volume
+        rules = [
+            ("Owner", intent.owner),
+            ("Consumers", ", ".join(intent.consumers) or "—"),
+            ("Criticality", intent.criticality.value),
+            ("Freshness SLA", f"{intent.freshness_sla_minutes} min"),
+            ("Volume", f"{ev.min_rows:,}–{ev.max_rows:,} rows" if ev else "statistical only"),
+            ("Null limits", ", ".join(f"{c} ≤ {v:.0%}" for c, v in intent.accepted_null_pct.items()) or "—"),
+            ("Ranges", ", ".join(f"{c} {r.min}–{r.max:,.0f}" for c, r in intent.expected_ranges.items()) or "—"),
+            ("Unique key", " + ".join(intent.unique_key) or "—"),
+            ("Drift watched", ", ".join(intent.key_columns) or "—"),
+            ("Job limits", f"{intent.max_duration_seconds or '—'} s · {intent.max_retries or '—'} retries"),
+        ]
+        st.markdown('<div class="sn-side">' + "".join(
+            f"<b>{_e(k)}</b> · {_e(v)}<br>" for k, v in rules) + "</div>", unsafe_allow_html=True)
+        st.caption("Only what this contract declares, plus statistical drift on the watched "
+                   "columns, is checked. Rules it doesn't state (e.g. balance arithmetic, "
+                   "column swaps) are not.")
+        st.markdown('<div class="sn-h">Severity</div>', unsafe_allow_html=True)
+        st.markdown(" ".join(_sev_pill(s) for s in SEVERITY_COLORS), unsafe_allow_html=True)
+
+
 def main():
-    can_decide = _access_gate()
-    if not can_decide:
-        st.sidebar.warning("Enter your operator name to approve or reject incidents.")
+    st.markdown(_CSS, unsafe_allow_html=True)
+    _access_gate()
     store = _get_store()
     memory_store = _get_memory_store()
     executor = ActionExecutor(store, rerun_fn=_make_rerun_fn(store, memory_store))
 
-    st.title("🛡️ Sentinel")
-    st.caption("Agentic Data-Pipeline Observability")
+    try:
+        incidents = store.list_incidents(500)
+    except Exception:
+        incidents = []
+    _render_sidebar()
+    _render_header(store, incidents)
 
-    tab_flow, tab_health, tab_incidents, tab_audit = st.tabs(
-        ["🔀 Pipeline Flow", "📈 Health Timeline", "🚨 Incidents", "📋 Audit Log"]
+    n_att = sum(1 for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i))
+    tab_incidents, tab_flow, tab_health, tab_audit = st.tabs(
+        [f"🚨 Incidents ({n_att})", "🔀 Pipeline flow", "📈 Health", "📋 Audit log"]
     )
 
     with tab_flow:
@@ -173,7 +309,7 @@ def main():
         _render_health_timeline(store)
 
     with tab_incidents:
-        _render_incidents(store, memory_store, executor)
+        _render_incidents(incidents, store, memory_store, executor)
 
     with tab_audit:
         _render_audit_log(store)
@@ -204,14 +340,12 @@ _FAULT_PRESETS = {
 
 
 def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, executor: ActionExecutor):
-    st.subheader("Live Pipeline Flow")
-    st.caption("Watch a batch flow through the stages; faults light up where they break — "
-               "🟠 data error · 🔴 pipeline error · ╌▶ correlation.")
-
     intent = load_intent("transactions")
 
     # ── Controls: run a live batch ─────────────────────────────────────
-    c1, c2, c3 = st.columns([3, 1, 1])
+    st.caption("Run a batch through the four stages, optionally with an injected fault. "
+               "Stages light up where it breaks: 🟠 data error · 🔴 pipeline error · ╌▶ caused-by.")
+    c1, c2, c3 = st.columns([3, 1, 1], vertical_alignment="bottom")
     fault_label = c1.selectbox("Inject fault", list(_FAULT_PRESETS.keys()), key="flow_fault")
     use_llm = c2.checkbox("LLM report", value=False, key="flow_use_llm",
                           help="Generate an LLM root-cause report (needs ANTHROPIC_API_KEY + credits). "
@@ -242,7 +376,10 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
         st.session_state["flow_run_id"] = manifest["run_id"]
         # Point the (keyed) run picker at the new run so the view follows it.
         st.session_state["flow_pick_run"] = manifest["run_id"]
-        st.success(f"Ran batch → run_id `{manifest['run_id']}`")
+        st.session_state["flow_msg"] = f"Ran batch → run `{manifest['run_id']}` ({fault_label})"
+        st.rerun()  # refresh the header counters with the new run
+    if msg := st.session_state.pop("flow_msg", None):
+        st.success(msg)
 
     # ── Run picker (revisit any run) ───────────────────────────────────
     recent = store.get_recent_run_ids("transactions", 25)
@@ -314,9 +451,9 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     components.html(render_flow(stage_states, height=460), height=480, scrolling=False)
 
     # ── Incidents for this run (reuse the incident card) ───────────────
-    st.markdown(f"#### Incidents for run `{active_run}`")
+    st.markdown(f'<div class="sn-h">Incidents in run {_e(active_run)}</div>', unsafe_allow_html=True)
     if not incidents:
-        st.success("No incidents — clean run ✅")
+        st.success("Clean run: no incidents. ✅")
     else:
         for inc in incidents:
             _render_incident_card(inc, store, memory_store, executor, ns="flow")
@@ -325,101 +462,126 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
 # ── Health Timeline ──────────────────────────────────────────────────────
 
 def _render_health_timeline(store: SentinelStore):
-    st.subheader("Pipeline Health")
+    c1, c2, _ = st.columns([1, 1.4, 2])
+    dataset = c1.selectbox("Dataset", ["transactions"], key="health_dataset")
+    stage = c2.selectbox("Stage", _STAGE_ORDER, format_func=lambda x: _STAGE_LABELS[x], key="health_stage")
 
-    datasets = ["transactions"]
-    stages = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
-
-    col1, col2 = st.columns(2)
-    dataset = col1.selectbox("Dataset", datasets, key="health_dataset")
-    stage = col2.selectbox("Stage", stages, key="health_stage")
-
-    metrics_list = store.get_recent_metrics(dataset, stage, n=50)
-
+    metrics_list = store.get_recent_metrics(dataset, stage, n=60)
     if not metrics_list:
-        st.info("No metrics data yet. Run the pipeline first.")
+        st.info("No metrics yet. Run a batch from the Pipeline flow tab.")
         return
-
     metrics_list.sort(key=lambda m: m.ts_run)
-    timestamps = [m.ts_run for m in metrics_list]
-    row_counts = [m.row_count for m in metrics_list]
-    freshness = [m.freshness_minutes for m in metrics_list]
 
-    fig = make_subplots(
-        rows=2, cols=1,
-        shared_xaxes=True,
-        subplot_titles=("Row Count", "Freshness (minutes)"),
-        vertical_spacing=0.12,
-    )
+    # Runs that raised an incident at this stage, by worst severity.
+    flagged = {}
+    for inc in store.list_incidents(500):
+        for a in inc.anomalies:
+            if a.stage == stage:
+                cur = flagged.get(a.run_id)
+                sev = a.severity_hint.value
+                if cur is None or SEVERITY_RANK[sev] < SEVERITY_RANK[cur]:
+                    flagged[a.run_id] = sev
 
-    fig.add_trace(
-        go.Scatter(
-            x=timestamps, y=row_counts,
-            mode="lines+markers",
-            name="Row Count",
-            line=dict(color="#3b82f6"),
-        ),
-        row=1, col=1,
-    )
-
-    fig.add_trace(
-        go.Scatter(
-            x=timestamps, y=freshness,
-            mode="lines+markers",
-            name="Freshness",
-            line=dict(color="#f59e0b"),
-        ),
-        row=2, col=1,
-    )
-
-    fig.update_layout(height=500, showlegend=False, template="plotly_dark")
+    # Plot by run order: synthetic run dates have large gaps that squash the chart.
+    x = list(range(1, len(metrics_list) + 1))
+    pos = {m.run_id: i for i, m in zip(x, metrics_list)}
+    hover = [f"run {m.run_id}<br>{m.ts_run:%Y-%m-%d %H:%M}" for m in metrics_list]
+    null_cols = sorted({c for m in metrics_list for c in m.null_rate})[:5]
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
+                        subplot_titles=("Row count", "Freshness (minutes)", "Null rate"))
+    fig.add_trace(go.Scatter(x=x, y=[m.row_count for m in metrics_list], mode="lines",
+                             name="rows", line=dict(color="#818cf8", width=2),
+                             customdata=hover, hovertemplate="%{y:,} rows<br>%{customdata}<extra></extra>"),
+                  row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=[m.freshness_minutes for m in metrics_list], mode="lines",
+                             name="freshness", line=dict(color="#38bdf8", width=2)), row=2, col=1)
+    for i, col in enumerate(null_cols):
+        fig.add_trace(go.Scatter(x=x, y=[m.null_rate.get(col) for m in metrics_list], mode="lines",
+                                 name=col, line=dict(width=1.6),
+                                 legendgroup="nulls", showlegend=True), row=3, col=1)
+    bad = [m for m in metrics_list if m.run_id in flagged]
+    if bad:
+        fig.add_trace(go.Scatter(
+            x=[pos[m.run_id] for m in bad], y=[m.row_count for m in bad], mode="markers", name="incident",
+            marker=dict(size=11, symbol="circle-open", line=dict(width=2.5),
+                        color=[SEVERITY_COLORS[flagged[m.run_id]] for m in bad]),
+            text=[f"{flagged[m.run_id]} incident · run {m.run_id}" for m in bad],
+            hoverinfo="text"), row=1, col=1)
+    fig.update_layout(height=620, template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
+                      plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=10, t=40, b=10),
+                      legend=dict(orientation="h", y=-0.08), hovermode="x unified")
+    fig.update_yaxes(gridcolor="#1f2937", zeroline=False)
+    fig.update_yaxes(tickformat=".1%", row=3, col=1)
+    fig.update_xaxes(gridcolor="#1f2937")
+    fig.update_xaxes(title_text="run (oldest → newest)", row=3, col=1)
     st.plotly_chart(fig, use_container_width=True)
-
-    # Null rates
-    if metrics_list:
-        latest = metrics_list[-1]
-        if latest.null_rate:
-            st.subheader("Null Rates (Latest Run)")
-            cols = st.columns(min(len(latest.null_rate), 4))
-            for i, (col_name, rate) in enumerate(latest.null_rate.items()):
-                with cols[i % len(cols)]:
-                    st.metric(col_name, f"{rate:.2%}", delta=None)
+    st.caption(f"{len(metrics_list)} runs · circles mark runs that raised an incident at this stage, "
+               "coloured by severity.")
 
 
 # ── Incidents ────────────────────────────────────────────────────────────
 
-def _render_incidents(store: SentinelStore, memory_store: MemoryStore, executor: ActionExecutor):
-    st.subheader("Incident Feed")
+_NEEDS_ATTENTION = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.report_invalid}
+_CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected,
+           IncidentStatus.acknowledged_manual}
+_VIEWS = {
+    "Needs attention": lambda i: i.status in _NEEDS_ATTENTION or snooze_expired(i),
+    "Confirming": lambda i: i.status == IncidentStatus.acted,
+    "Snoozed": lambda i: i.status == IncidentStatus.snoozed and not snooze_expired(i),
+    "Closed": lambda i: i.status in _CLOSED,
+    "All": lambda i: True,
+}
 
-    # Fetch every incident (all statuses), newest first by created_at.
-    try:
-        all_incidents: list[Incident] = store.list_incidents(500)
-    except Exception:
-        all_incidents = []
 
+def _render_incidents(all_incidents: list[Incident], store: SentinelStore,
+                      memory_store: MemoryStore, executor: ActionExecutor):
     if not all_incidents:
-        st.info("No incidents recorded yet.")
+        st.info("No incidents yet. Run a batch with a fault from the Pipeline flow tab.")
         return
 
-    # Summary metrics — one bucket per status so every resolution gives feedback.
-    def _count(*statuses) -> int:
-        s = set(statuses)
-        return sum(1 for i in all_incidents if i.status in s)
+    c1, c2, c3 = st.columns([2.4, 1.6, 1.6])
+    counts = {v: sum(1 for i in all_incidents if f(i)) for v, f in _VIEWS.items()}
+    view = c1.segmented_control("View", list(_VIEWS), default="Needs attention",
+                                format_func=lambda v: f"{v} · {counts[v]}", key="inc_view") or "All"
+    sevs = c2.multiselect("Severity", list(SEVERITY_COLORS), key="inc_sev",
+                          placeholder="Any severity")
+    q = c3.text_input("Search", key="inc_q", placeholder="stage, metric, run or id").strip().lower()
 
-    cols = st.columns(7)
-    cols[0].metric("🔴 Open", _count(IncidentStatus.open, IncidentStatus.awaiting_approval))
-    cols[1].metric("✅ Resolved", _count(IncidentStatus.resolved))
-    cols[2].metric("🔇 Suppressed", _count(IncidentStatus.suppressed))
-    cols[3].metric("💤 Snoozed", _count(IncidentStatus.snoozed))
-    cols[4].metric("🔧 Manual", _count(IncidentStatus.acknowledged_manual))
-    cols[5].metric("❌ Rejected", _count(IncidentStatus.rejected, IncidentStatus.report_invalid))
-    cols[6].metric("📊 Total", len(all_incidents))
+    shown = [i for i in all_incidents if _VIEWS[view](i)]
+    if sevs:
+        shown = [i for i in shown if _severity(i) in sevs]
+    if q:
+        def hay(i):
+            return " ".join([i.incident_id, i.run_id, i.stage, i.dataset]
+                            + [a.metric for a in i.anomalies]).lower()
+        shown = [i for i in shown if q in hay(i)]
+    if view == "Needs attention":
+        shown.sort(key=lambda i: SEVERITY_RANK.get(_severity(i), 9))
 
-    st.divider()
-
-    # Render each incident
-    for incident in all_incidents:
+    if not shown:
+        st.success("Nothing here. ✅" if view == "Needs attention" else "No incidents match.")
+        return
+    limit = 40
+    if len(shown) > limit:
+        st.caption(f"Showing {limit} of {len(shown)}. Narrow with the filters above.")
+    for incident in shown[:limit]:
         _render_incident_card(incident, store, memory_store, executor, ns="inc")
+
+
+def _fmt(v) -> str:
+    if isinstance(v, dict):
+        return ", ".join(f"{k}={x}" for k, x in v.items())
+    if isinstance(v, float):
+        return f"{v:,.4g}"
+    return str(v)
+
+
+def _headline(inc: Incident) -> str:
+    """Short, data-derived summary for the card title (no LLM text)."""
+    a = inc.anomalies[0] if inc.anomalies else None
+    what = f"{a.check_type.value} · {a.metric}" if a else "no signals"
+    more = f" +{len(inc.anomalies) - 1}" if len(inc.anomalies) > 1 else ""
+    return what + more
 
 
 def _render_incident_card(
@@ -429,86 +591,97 @@ def _render_incident_card(
     executor: ActionExecutor,
     ns: str = "inc",
 ):
-    severity = (incident.report.severity if incident.report else max_severity(incident.anomalies)).value
+    severity = _severity(incident)
     sev_emoji = {"low": "🟢", "medium": "🟡", "high": "🟠", "critical": "🔴"}.get(severity, "⚪")
+    label = STATUS_LABELS.get(incident.status.value, incident.status.value)
 
     with st.expander(
-        f"{sev_emoji} **{incident.dataset}/{incident.stage}** — "
-        f"`{incident.status.value}` | {incident.incident_id[:8]}",
-        expanded=(incident.status in {IncidentStatus.open, IncidentStatus.awaiting_approval}
-                  or snooze_expired(incident)),
+        f"{sev_emoji} **{severity.upper()}** · {_STAGE_LABELS.get(incident.stage, incident.stage)} · "
+        f"{_headline(incident)} — {label} · `#{incident.incident_id[:8]}`",
+        expanded=(ns == "flow") or (incident.status in _NEEDS_ATTENTION or snooze_expired(incident)),
     ):
-        # Header — stage where the issue was found + when it was detected.
-        # Use the anomaly's real detection wall-clock (created_at is the batch's
-        # synthetic business date, which always lands at midnight).
+        # Detection wall-clock (created_at is the batch's synthetic business date).
         det_ts = incident.anomalies[0].detected_at if incident.anomalies else incident.created_at
-        c1, c2, c3, c4 = st.columns([1.2, 1.6, 1.6, 1])
-        c1.markdown(f"**Stage:** `{incident.stage}`")
-        c2.markdown(f"**Run:** `{incident.run_id}`")
-        c3.markdown(f"**Detected:** {det_ts.strftime('%Y-%m-%d %H:%M:%S UTC')}")
-        c4.markdown(f"**Status:** `{incident.status.value}`")
+        st.markdown(
+            '<div class="sn-meta">' + _sev_pill(severity) + _status_pill(incident.status.value)
+            + f"<span>Stage <b>{_e(incident.stage)}</b></span>"
+            + f"<span>Run <code>{_e(incident.run_id)}</code></span>"
+            + f"<span>Detected <b>{det_ts:%Y-%m-%d %H:%M} UTC</b></span>"
+            + f"<span>Incident <code>{_e(incident.incident_id[:8])}</code></span></div>",
+            unsafe_allow_html=True,
+        )
 
-        # Anomalies (with per-issue detection timestamp)
-        if incident.anomalies:
-            st.markdown("**Issues found:**")
-            for a in incident.anomalies:
+        report = incident.report
+        if report:
+            left, right = st.columns([3, 2], gap="large")
+            with left:
+                st.markdown('<div class="sn-h">Diagnosis</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="sn-rc">{_e(report.likely_root_cause)}</div>',
+                            unsafe_allow_html=True)
                 st.markdown(
-                    f"- `{a.metric}` ({a.check_type.value}) @ **{a.stage}** · "
-                    f"{a.detected_at.strftime('%H:%M:%S')} — "
-                    f"observed=`{a.observed}` expected=`{a.expected}` "
-                    f"deviation=`{a.deviation:.2f}` severity=`{a.severity_hint.value}`"
-                )
+                    '<div class="sn-meta" style="margin-top:.45rem">'
+                    + _pill(report.caused_by.value.replace("_", " "), "#818cf8")
+                    + f"<span>Confidence <b>{report.confidence:.0%}</b></span></div>",
+                    unsafe_allow_html=True)
+                if report.differential:
+                    st.markdown('<div class="sn-h">Candidate causes</div>', unsafe_allow_html=True)
+                    lc = {"high": "#ef4444", "medium": "#f59e0b", "low": "#64748b"}
+                    st.markdown("".join(
+                        f'<div class="sn-dx" style="border-color:{lc.get(dc.likelihood.value, "#334155")}">'
+                        f'<div class="c">{_e(dc.cause)} '
+                        f'<span class="g">· {_e(dc.likelihood.value)}</span></div>'
+                        + (f'<div class="g">{_e(dc.signal)}</div>' if dc.signal else "")
+                        + (f'<div class="f">Fix: {_e(dc.fix)}</div>' if dc.fix else "")
+                        + "</div>" for dc in report.differential), unsafe_allow_html=True)
+            with right:
+                act = report.suggested_action
+                with st.container(border=True):
+                    st.markdown('<div class="sn-h" style="margin-top:0">Suggested action</div>',
+                                unsafe_allow_html=True)
+                    st.markdown(f"**{act.type.value.replace('_', ' ')}**"
+                                + (f" → `{act.target}`" if act.target else ""))
+                    st.caption(act.rationale)
+                if report.evidence:
+                    st.markdown('<div class="sn-h">Evidence</div>', unsafe_allow_html=True)
+                    st.markdown("".join(f"<div class='sn-side'>• {_e(ev)}</div>" for ev in report.evidence),
+                                unsafe_allow_html=True)
+        else:
+            st.caption("Rules-only incident: no LLM diagnosis was generated for this run.")
 
-        # Report
-        if incident.report:
-            report = incident.report
-            st.markdown("---")
-            st.markdown(f"**Root Cause:** {report.likely_root_cause}")
-            st.markdown(f"**Caused By:** `{report.caused_by.value}`")
-            st.markdown(f"**Confidence:** {report.confidence:.0%}")
+        if incident.anomalies:
+            import pandas as pd
+            st.markdown(f'<div class="sn-h">Signals ({len(incident.anomalies)})</div>',
+                        unsafe_allow_html=True)
+            st.dataframe(
+                pd.DataFrame([{
+                    "Stage": _STAGE_LABELS.get(a.stage, a.stage), "Check": a.check_type.value,
+                    "Metric": a.metric, "Observed": _fmt(a.observed), "Expected": _fmt(a.expected),
+                    "Deviation": round(a.deviation, 3), "Severity": a.severity_hint.value,
+                    "Detected": a.detected_at.strftime("%H:%M:%S"),
+                } for a in incident.anomalies]),
+                hide_index=True, use_container_width=True,
+                height=min(38 + 35 * len(incident.anomalies), 320),
+            )
 
-            # Differential — ranked candidate causes, each with its targeted fix.
-            if report.differential:
-                _lm = {"high": "🔴", "medium": "🟠", "low": "🟡"}
-                st.markdown("**Differential (ranked causes → fix):**")
-                for dc in report.differential:
-                    badge = _lm.get(dc.likelihood.value, "⚪")
-                    line = f"{badge} **{dc.cause}**"
-                    if dc.signal:
-                        line += f" — _{dc.signal}_"
-                    if dc.fix:
-                        line += f" → **fix:** {dc.fix}"
-                    st.markdown(f"- {line}")
-
-            if report.evidence:
-                st.markdown("**Evidence:**")
-                for e in report.evidence:
-                    st.markdown(f"  - {e}")
-
-            # Suggested action
-            action = report.suggested_action
-            st.markdown(f"**Suggested Action:** `{action.type.value}` → `{action.target}`")
-            st.markdown(f"**Rationale:** {action.rationale}")
-
-        # Resolution controls for every non-terminal incident.
         if incident.status in _DECIDABLE:
-            st.markdown("---")
-            st.markdown("### Resolution")
+            st.markdown('<div class="sn-h">Decision</div>', unsafe_allow_html=True)
             if incident.status == IncidentStatus.snoozed and incident.snoozed_until is not None:
                 st.caption(f"💤 Snoozed until {incident.snoozed_until:%Y-%m-%d %H:%M} UTC")
             _render_resolution_controls(incident, store, memory_store, executor, ns=ns)
 
-        # Outcome
         if incident.outcome:
-            st.markdown("---")
             o = incident.outcome
             ttr = (f"{o.time_to_resolution_minutes:.0f} min"
                    if o.time_to_resolution_minutes is not None else "n/a")
+            worked = {True: "yes", False: "no", None: "not credited"}[o.fix_worked]
+            st.markdown('<div class="sn-h">Outcome</div>', unsafe_allow_html=True)
             st.markdown(
-                f"**Outcome:** {'✅ Resolved' if o.resolved else '❌ Unresolved'} | "
-                f"Method: `{o.resolution_method.value}` | "
-                f"Fix worked: `{o.fix_worked}` | TTR: {ttr}"
-            )
+                '<div class="sn-meta">'
+                + _pill("Resolved" if o.resolved else "Unresolved", "#22c55e" if o.resolved else "#ef4444")
+                + f"<span>Method <b>{_e(o.resolution_method.value)}</b></span>"
+                + f"<span>Fix worked <b>{_e(worked)}</b></span>"
+                + f"<span>Time to resolve <b>{_e(ttr)}</b></span></div>",
+                unsafe_allow_html=True)
 
 
 _DECIDABLE = {
@@ -610,6 +783,8 @@ def _render_resolution_controls(
         _render_approval(incident, m_type, m_target, store, memory_store, executor,
                          key=f"{key_prefix}_mod", modified=True)
 
+    if op_missing:
+        st.caption("Enter your name under **Operator** (top right) to make a decision.")
     col1, col2, col3, col4 = st.columns(4)
     if col1.button("🔇 Not a Problem", key=f"{key_prefix}_not_problem", disabled=op_missing):
         _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.not_a_problem)
@@ -636,27 +811,51 @@ def _render_resolution_controls(
 
 # ── Audit Log ────────────────────────────────────────────────────────────
 
-def _render_audit_log(store: SentinelStore):
-    st.subheader("Audit Log")
-
+def _audit_detail(raw) -> str:
+    """The stored row is the whole hashed entry; show only its ``detail`` payload."""
+    import json
     try:
-        rows = store.get_audit_rows(100)
+        d = json.loads(raw) if isinstance(raw, str) else raw
+        d = d.get("detail", d) if isinstance(d, dict) else d
+        if isinstance(d, dict):
+            return " · ".join(f"{k}: {v}" for k, v in d.items() if v not in (None, "", [], {}))
+        return str(d)
+    except (ValueError, TypeError):
+        return str(raw)
+
+
+def _render_audit_log(store: SentinelStore):
+    try:
+        rows = store.get_audit_rows(300)
     except Exception:
         rows = []
 
     intact, broken_at = verify_audit_chain(store)
     if intact:
-        st.success("Audit hash chain intact ✅")
+        st.success("Hash chain intact: no entry has been edited or removed.", icon="🔒")
     else:
-        st.error(f"Audit hash chain BROKEN at entry #{broken_at} — the log was modified.")
+        st.error(f"Hash chain BROKEN at entry #{broken_at}: the log was modified.", icon="🚨")
 
     if not rows:
         st.info("No audit entries yet.")
         return
 
     import pandas as pd
-    df = pd.DataFrame(rows, columns=["Entry ID", "Timestamp", "Incident ID", "Event", "Actor", "Detail"])
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    df = pd.DataFrame(rows, columns=["Entry", "Time", "Incident", "Event", "Actor", "Detail"])
+    c1, c2 = st.columns([2, 1])
+    events = c1.multiselect("Events", sorted(df["Event"].unique()), key="audit_events",
+                            placeholder="All events")
+    actor = c2.segmented_control("Actor", ["system", "human"], key="audit_actor")
+    if events:
+        df = df[df["Event"].isin(events)]
+    if actor:
+        df = df[df["Actor"] == actor]
+    df["Incident"] = df["Incident"].map(lambda v: v[:8] if isinstance(v, str) else "")
+    df["Detail"] = df["Detail"].map(_audit_detail)
+    st.dataframe(df.drop(columns=["Entry"]), use_container_width=True, hide_index=True, height=520,
+                 column_config={"Time": st.column_config.DatetimeColumn(format="YYYY-MM-DD HH:mm:ss"),
+                                "Detail": st.column_config.TextColumn(width="large")})
+    st.caption(f"Newest first · {len(df)} of the latest {len(rows)} entries.")
 
 
 if __name__ == "__main__":
