@@ -15,6 +15,9 @@ _root = str(Path(__file__).resolve().parent.parent)
 if _root not in sys.path:
     sys.path.insert(0, _root)
 
+import hmac
+import os
+
 import streamlit as st
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -43,9 +46,9 @@ from observability.store import SentinelStore
 from action.registry import get_action, is_blocked, ACTION_REGISTRY
 from action.preview import preview_action
 from action.executor import ActionExecutor
-from governance.policy import evaluate_gate
+from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
 from governance.approval import process_resolution
-from governance.audit import log_event
+from governance.audit import log_event, verify_audit_chain
 from memory.store import MemoryStore
 from intent.parser import load_intent
 from pipeline.flows import run_pipeline
@@ -118,7 +121,30 @@ STATUS_COLORS = {
 }
 
 
+def _access_gate() -> bool:
+    """Optional shared-password gate (SENTINEL_DASHBOARD_PASSWORD) + required operator name."""
+    expected = os.getenv("SENTINEL_DASHBOARD_PASSWORD", "")
+    if expected and not st.session_state.get("auth_ok"):
+        pw = st.text_input("Dashboard password", type="password", key="auth_pw")
+        if not pw:
+            st.stop()
+        if not hmac.compare_digest(pw, expected):
+            st.error("Wrong password.")
+            st.stop()
+        st.session_state["auth_ok"] = True
+    name = st.sidebar.text_input("Operator name (recorded on every decision)", key="operator_name")
+    st.session_state["operator"] = name.strip()[:64]
+    return bool(st.session_state["operator"])
+
+
+def _operator() -> str:
+    return st.session_state.get("operator", "")
+
+
 def main():
+    can_decide = _access_gate()
+    if not can_decide:
+        st.sidebar.warning("Enter your operator name to approve or reject incidents.")
     store = _get_store()
     memory_store = _get_memory_store()
     executor = ActionExecutor(store)
@@ -350,15 +376,8 @@ def _render_incidents(store: SentinelStore, memory_store: MemoryStore, executor:
     st.subheader("Incident Feed")
 
     # Fetch every incident (all statuses), newest first by created_at.
-    all_incidents: list[Incident] = []
     try:
-        rows = store.conn.execute("SELECT data FROM incidents LIMIT 500").fetchall()
-        for row in rows:
-            try:
-                all_incidents.append(Incident.model_validate_json(row[0]))
-            except Exception:
-                continue
-        all_incidents.sort(key=lambda i: i.created_at, reverse=True)
+        all_incidents: list[Incident] = store.list_incidents(500)
     except Exception:
         all_incidents = []
 
@@ -546,10 +565,13 @@ def _render_resolution_controls(
         action_def = get_action(action.type)
 
         if action_def and not is_blocked(action.type):
-            preview = preview_action(action.type, action.target, incident.dataset)
+            preview = preview_action(action.type, action.target, incident.dataset,
+                                     run_id=incident.run_id, store=store)
+            rows_line = (f" | Rows that would move: **{preview.rows_affected}**"
+                         if preview.rows_affected is not None else "")
             st.info(
                 f"**Preview:** {preview.description}\n\n"
-                f"Risk: `{preview.risk_tier}` | Reversible: `{preview.reversible}` | "
+                f"Risk: `{preview.risk_tier.value}` | Reversible: `{preview.reversible}`{rows_line} | "
                 f"Effect: {preview.estimated_effect}"
             )
 
@@ -565,16 +587,21 @@ def _render_resolution_controls(
 
             # Approve button
             with col1:
-                if gate == GateType.one_click:
-                    approve_label = "✅ Approve (1-click)"
-                else:
-                    approve_label = "✅ Approve (confirm)"
-
-                if st.button(approve_label, key=f"{key_prefix}_approve"):
+                typed = ""
+                if gate == GateType.typed_confirmation:
+                    typed = st.text_input(
+                        f"Type `{confirmation_phrase(incident.incident_id)}` to confirm",
+                        key=f"{key_prefix}_confirm",
+                    )
+                nothing_to_move = preview.rows_affected == 0
+                approve_ok = (bool(_operator()) and not nothing_to_move
+                              and confirmation_ok(gate, incident.incident_id, typed))
+                if st.button("✅ Approve", key=f"{key_prefix}_approve", disabled=not approve_ok):
                     resolution = Resolution(
                         incident_id=incident.incident_id,
                         decision=DecisionType.approved,
                         reason=ReasonCode.none,
+                        decided_by=_operator(),
                     )
                     updated = process_resolution(resolution, incident, store, memory_store)
                     # Execute the action
@@ -587,10 +614,11 @@ def _render_resolution_controls(
 
             # Reject: Not a Problem
             with col2:
-                if st.button("🔇 Not a Problem", key=f"{key_prefix}_not_problem"):
+                if st.button("🔇 Not a Problem", key=f"{key_prefix}_not_problem", disabled=not _operator()):
                     resolution = Resolution(
                         incident_id=incident.incident_id,
                         decision=DecisionType.rejected,
+                        decided_by=_operator(),
                         reason=ReasonCode.not_a_problem,
                     )
                     process_resolution(resolution, incident, store, memory_store)
@@ -599,15 +627,16 @@ def _render_resolution_controls(
 
             # Reject: Will Fix Manually
             with col3:
-                if st.button("🔧 Fix Manually", key=f"{key_prefix}_fix_manual"):
+                if st.button("🔧 Fix Manually", key=f"{key_prefix}_fix_manual", disabled=not _operator()):
                     st.session_state[f"{key_prefix}_show_manual"] = True
 
             # Snooze
             with col4:
-                if st.button("💤 Snooze", key=f"{key_prefix}_snooze"):
+                if st.button("💤 Snooze", key=f"{key_prefix}_snooze", disabled=not _operator()):
                     resolution = Resolution(
                         incident_id=incident.incident_id,
                         decision=DecisionType.snoozed,
+                        decided_by=_operator(),
                         reason=ReasonCode.defer,
                     )
                     process_resolution(resolution, incident, store, memory_store)
@@ -617,10 +646,11 @@ def _render_resolution_controls(
             # Manual fix note input
             if st.session_state.get(f"{key_prefix}_show_manual"):
                 note = st.text_area("Describe how you'll fix this:", key=f"{key_prefix}_note")
-                if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note"):
+                if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note", disabled=not _operator()):
                     resolution = Resolution(
                         incident_id=incident.incident_id,
                         decision=DecisionType.rejected,
+                        decided_by=_operator(),
                         reason=ReasonCode.will_fix_manually,
                         manual_fix_note=note,
                     )
@@ -630,10 +660,11 @@ def _render_resolution_controls(
                     st.rerun()
 
             # Wrong diagnosis button
-            if st.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong"):
+            if st.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong", disabled=not _operator()):
                 resolution = Resolution(
                     incident_id=incident.incident_id,
                     decision=DecisionType.rejected,
+                    decided_by=_operator(),
                     reason=ReasonCode.wrong_diagnosis,
                 )
                 process_resolution(resolution, incident, store, memory_store)
@@ -645,28 +676,31 @@ def _render_resolution_controls(
         st.info("No automated action suggested. Manual resolution options below.")
         col1, col2, col3 = st.columns(3)
         with col1:
-            if st.button("🔇 Not a Problem", key=f"{key_prefix}_np2"):
+            if st.button("🔇 Not a Problem", key=f"{key_prefix}_np2", disabled=not _operator()):
                 resolution = Resolution(
                     incident_id=incident.incident_id,
                     decision=DecisionType.rejected,
+                    decided_by=_operator(),
                     reason=ReasonCode.not_a_problem,
                 )
                 process_resolution(resolution, incident, store, memory_store)
                 st.rerun()
         with col2:
-            if st.button("💤 Snooze", key=f"{key_prefix}_snooze2"):
+            if st.button("💤 Snooze", key=f"{key_prefix}_snooze2", disabled=not _operator()):
                 resolution = Resolution(
                     incident_id=incident.incident_id,
                     decision=DecisionType.snoozed,
+                    decided_by=_operator(),
                     reason=ReasonCode.defer,
                 )
                 process_resolution(resolution, incident, store, memory_store)
                 st.rerun()
         with col3:
-            if st.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong2"):
+            if st.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong2", disabled=not _operator()):
                 resolution = Resolution(
                     incident_id=incident.incident_id,
                     decision=DecisionType.rejected,
+                    decided_by=_operator(),
                     reason=ReasonCode.wrong_diagnosis,
                 )
                 process_resolution(resolution, incident, store, memory_store)
@@ -679,12 +713,15 @@ def _render_audit_log(store: SentinelStore):
     st.subheader("Audit Log")
 
     try:
-        rows = store.conn.execute(
-            "SELECT entry_id, ts, incident_id, event, actor, detail "
-            "FROM audit_log ORDER BY ts DESC LIMIT 100"
-        ).fetchall()
+        rows = store.get_audit_rows(100)
     except Exception:
         rows = []
+
+    intact, broken_at = verify_audit_chain(store)
+    if intact:
+        st.success("Audit hash chain intact ✅")
+    else:
+        st.error(f"Audit hash chain BROKEN at entry #{broken_at} — the log was modified.")
 
     if not rows:
         st.info("No audit entries yet.")

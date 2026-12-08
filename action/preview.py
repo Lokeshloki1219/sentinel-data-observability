@@ -14,6 +14,7 @@ Never approve a black box."
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 from schemas import ActionType, RiskTier
 from action.registry import get_action
@@ -45,6 +46,7 @@ class PreviewResult:
     estimated_effect: str
     reversible: bool
     risk_tier: RiskTier
+    rows_affected: Optional[int] = None   # real dry-run count (quarantine), when known
 
 
 # ── Preview generators (one per action type) ──────────────────────────────
@@ -55,16 +57,16 @@ def _preview_rerun_job(target: str, dataset: str) -> PreviewResult:
         action_type=ActionType.rerun_job,
         target=target,
         description=(
-            f"Re-trigger the orchestrator job '{target}' for dataset "
-            f"'{dataset}'.  The job will execute with the same configuration "
-            f"as the original run."
+            f"Re-run the pipeline for the same logical day as this run "
+            f"(dataset '{dataset}', failing stage '{target}').  The re-run is "
+            f"a new run and goes through detection like any other."
         ),
         estimated_effect=(
-            f"A new run of '{target}' will be queued.  If the original "
-            f"failure was transient (network, timeout), this should produce "
-            f"a successful batch and resolve the anomaly."
+            f"A new run is produced.  If the original failure was transient, "
+            f"its metrics return to baseline and the incident auto-resolves; "
+            f"the original run's rows are not removed (quarantine them separately)."
         ),
-        reversible=True,
+        reversible=False,
         risk_tier=RiskTier.safe,
     )
 
@@ -75,14 +77,13 @@ def _preview_quarantine_batch(target: str, dataset: str) -> PreviewResult:
         action_type=ActionType.quarantine_batch,
         target=target,
         description=(
-            f"Move the flagged batch rows identified by run '{target}' in "
-            f"dataset '{dataset}' from the main table to the "
-            f"'quarantine' table in the warehouse."
+            f"Move this run's rows of stage table '{target}' (dataset "
+            f"'{dataset}') to '{target}_quarantine' in one transaction."
         ),
         estimated_effect=(
-            f"Downstream consumers of '{dataset}' will no longer see the "
-            f"affected rows.  The quarantined rows are preserved and can "
-            f"be restored via the un-quarantine (undo) action."
+            f"Consumers of '{target}' no longer see the affected rows.  Rows "
+            f"already derived into downstream stage tables are NOT removed.  "
+            f"The rows are preserved and can be restored with Undo."
         ),
         reversible=True,
         risk_tier=RiskTier.safe,
@@ -122,6 +123,8 @@ def preview_action(
     action_type: ActionType,
     target: str,
     dataset: str,
+    run_id: Optional[str] = None,
+    store=None,
 ) -> PreviewResult:
     """Generate a human-readable preview of a proposed action.
 
@@ -164,4 +167,11 @@ def preview_action(
             reversible=action_def.reversible,
             risk_tier=action_def.risk_tier,
         )
-    return generator(target, dataset)
+    result = generator(target, dataset)
+    if action_type == ActionType.quarantine_batch and store is not None and run_id:
+        # Real dry-run: how many rows would move (0 → nothing to quarantine).
+        try:
+            result.rows_affected = store.count_batch_rows(target, run_id)
+        except ValueError:
+            result.rows_affected = 0  # unsafe/invalid table name
+    return result

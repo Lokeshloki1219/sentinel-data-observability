@@ -56,6 +56,9 @@ _STAGES: list[tuple[str, Any, list[str]]] = [
     ("fraud_scoring_features", stage_fraud_features, ["enriched"]),
 ]
 
+# Allow-list of stage (== warehouse table) names; actions may only target these.
+PIPELINE_STAGES: tuple[str, ...] = tuple(name for name, _, _ in _STAGES)
+
 
 # Faults that touch ONLY the operational stream (no data corruption).
 _OPERATIONAL_ONLY = {"oom", "timeout", "slow_job", "retry_storm"}

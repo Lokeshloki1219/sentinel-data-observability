@@ -152,7 +152,8 @@ def process_run(
     incidents: List[Incident] = []
     for group in group_related(all_anomalies):
         incident = _build_incident(
-            group, dataset, run_id, reference_now, store, intent, memory_store, reporter
+            group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
+            allowed_stages=list(manifest["batches"].keys()),
         )
         incidents.append(incident)
 
@@ -184,6 +185,7 @@ def _build_incident(
     intent: IntentConfig,
     memory_store,
     reporter: Optional[Reporter],
+    allowed_stages: Optional[List[str]] = None,
 ) -> Incident:
     """Assemble context, run reasoning, and persist one incident (spec §10)."""
     primary = group[0]
@@ -212,6 +214,7 @@ def _build_incident(
 
     report: Optional[ReasoningOutput] = None
     status = IncidentStatus.open
+    target_rewrite: Optional[Dict[str, str]] = None
 
     if reporter is not None:
         report, valid = reporter.generate_report(ctx)
@@ -219,6 +222,16 @@ def _build_incident(
             # Spec §7.6/§9: invalid LLM output → report_invalid + rules-only severity.
             status = IncidentStatus.report_invalid
             logger.warning("Incident for %s/%s marked report_invalid", dataset, stage)
+        elif report is not None:
+            # Trust boundary: the LLM's free-text target later names a warehouse
+            # table, so only a known pipeline stage may survive.
+            allowed = set(allowed_stages or [stage])
+            action = report.suggested_action
+            if action.type not in _NON_ACTIONABLE and action.target not in allowed:
+                target_rewrite = {"from": action.target[:200], "to": stage}
+                action.target = stage
+                logger.warning("LLM action target %r not a pipeline stage; using %r",
+                               target_rewrite["from"], stage)
 
     incident = Incident(
         incident_id=uuid.uuid4().hex[:12],
@@ -257,6 +270,7 @@ def _build_incident(
             "anomaly_count": len(group),
             "severity": (report.severity.value if report else _max_severity(group).value),
             "status": incident.status.value,
+            **({"llm_target_rewritten": target_rewrite} if target_rewrite else {}),
         },
     )
     if report is not None:

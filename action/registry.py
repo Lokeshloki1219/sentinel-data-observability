@@ -25,7 +25,7 @@ ACTION_REGISTRY: Dict[ActionType, ActionDefinition] = {
     ActionType.rerun_job: ActionDefinition(
         action_type=ActionType.rerun_job,
         risk_tier=RiskTier.safe,
-        reversible=True,
+        reversible=False,   # a re-run cannot be un-run; it only produces a new run
         gate=GateType.one_click,
     ),
     ActionType.quarantine_batch: ActionDefinition(

@@ -5,14 +5,21 @@ Provides :class:`SentinelStore`, the single read/write gateway for every
 persistent artefact in the Sentinel observability system.  All tables use a
 ``data`` JSON column that holds the full Pydantic-serialised model so that
 the schema can evolve without DDL migrations.
+
+All SQL goes through :meth:`SentinelStore._execute`, which holds a re-entrant
+lock: one connection is shared by every Streamlit session thread, and DuckDB
+connections are not safe for concurrent use from several threads.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import threading
+from contextlib import contextmanager
 from datetime import timezone
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import duckdb
 import pandas as pd
@@ -29,6 +36,14 @@ from schemas import (
 
 logger = logging.getLogger(__name__)
 
+# Seed for the first link of the audit hash chain.
+AUDIT_GENESIS_HASH = "0" * 64
+
+
+def audit_entry_hash(prev_hash: str, entry_json: str) -> str:
+    """Hash of one audit-log link: sha256(prev_hash + canonical entry JSON)."""
+    return hashlib.sha256((prev_hash + entry_json).encode("utf-8")).hexdigest()
+
 
 class SentinelStore:
     """DuckDB-backed store for all Sentinel observability data.
@@ -44,13 +59,44 @@ class SentinelStore:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
-        self.con = duckdb.connect(db_path)
+        self._lock = threading.RLock()
+        try:
+            self.con = duckdb.connect(db_path)
+        except duckdb.IOException as exc:
+            # DuckDB allows one writing process per file (e.g. the dashboard
+            # holds it while seed/eval scripts try to open it).
+            raise RuntimeError(
+                f"Cannot open Sentinel DB '{db_path}': it is locked by another "
+                f"process (stop the dashboard or the running script first). {exc}"
+            ) from exc
         self._init_tables()
 
     @property
     def conn(self) -> duckdb.DuckDBPyConnection:
-        """Alias for ``self.con`` used by external modules."""
+        """Raw connection — for tests/diagnostics only; app code uses store methods."""
         return self.con
+
+    def _execute(self, sql: str, params: Optional[Sequence[Any]] = None):
+        """Run one statement under the store lock (the only SQL entry point)."""
+        with self._lock:
+            return self.con.execute(sql, params) if params is not None else self.con.execute(sql)
+
+    def _fetchall(self, sql: str, params: Optional[Sequence[Any]] = None) -> list:
+        with self._lock:
+            return self._execute(sql, params).fetchall()
+
+    @contextmanager
+    def _transaction(self):
+        """BEGIN … COMMIT under the lock; ROLLBACK on any error."""
+        with self._lock:
+            self.con.execute("BEGIN TRANSACTION")
+            try:
+                yield
+            except BaseException:
+                self.con.execute("ROLLBACK")
+                raise
+            else:
+                self.con.execute("COMMIT")
 
     def _init_tables(self) -> None:
         """Create all required tables if they do not already exist."""
@@ -98,6 +144,10 @@ class SentinelStore:
                 detail      JSON NOT NULL
             )
             """,
+            # Hash chain columns (tamper evidence) — added to pre-existing DBs too.
+            "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS seq BIGINT",
+            "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS prev_hash VARCHAR",
+            "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS hash VARCHAR",
             # 5. suppression_rules
             """
             CREATE TABLE IF NOT EXISTS suppression_rules (
@@ -139,7 +189,7 @@ class SentinelStore:
             """,
         ]
         for ddl in ddl_statements:
-            self.con.execute(ddl)
+            self._execute(ddl)
         logger.info("SentinelStore tables initialised at %s", self.db_path)
 
     # ── Batch data (warehouse tables) ──────────────────────────────────────
@@ -148,10 +198,10 @@ class SentinelStore:
     def _safe_table(name: str) -> str:
         """Whitelist a stage name to a safe DuckDB identifier.
 
-        Stage names come from our own pipeline config, but we sanitise anyway
-        so the dynamic ``CREATE TABLE`` can never be an injection vector.
+        Callers additionally restrict names to the pipeline's stage list; this
+        regex guarantees a dynamic identifier can never be an injection vector.
         """
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError(f"Unsafe table name: {name!r}")
         return name
 
@@ -166,30 +216,60 @@ class SentinelStore:
         df = batch.copy()
         df["run_id"] = run_id
 
-        # Register the DataFrame and create/append using DuckDB's pandas bridge.
-        self.con.register("_incoming_batch", df)
-        self.con.execute(
-            f"CREATE TABLE IF NOT EXISTS {table} AS SELECT * FROM _incoming_batch WHERE 1=0"
-        )
-        self.con.execute(f"INSERT INTO {table} SELECT * FROM _incoming_batch")
-        self.con.unregister("_incoming_batch")
+        with self._lock:
+            self.con.register("_incoming_batch", df)
+            try:
+                self.con.execute(
+                    f"CREATE TABLE IF NOT EXISTS {table} AS SELECT * FROM _incoming_batch WHERE 1=0"
+                )
+                self.con.execute(f"INSERT INTO {table} SELECT * FROM _incoming_batch")
+            finally:
+                self.con.unregister("_incoming_batch")
         logger.debug("Saved %d rows to warehouse table '%s' (run=%s)", len(df), table, run_id)
 
     def get_batch(self, stage: str, run_id: str) -> "pd.DataFrame":
         """Return the rows of *stage* produced by *run_id* (empty if none)."""
         table = self._safe_table(stage)
         try:
-            return self.con.execute(
-                f"SELECT * FROM {table} WHERE run_id = ?", [run_id]
-            ).fetchdf()
+            with self._lock:
+                return self._execute(f"SELECT * FROM {table} WHERE run_id = ?", [run_id]).fetchdf()
         except duckdb.CatalogException:
             return pd.DataFrame()
+
+    def count_batch_rows(self, stage: str, run_id: str, quarantined: bool = False) -> int:
+        """Rows of *run_id* in the stage table (or its quarantine table); 0 if absent."""
+        table = self._safe_table(stage) + ("_quarantine" if quarantined else "")
+        try:
+            return int(self._fetchall(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", [run_id])[0][0])
+        except duckdb.CatalogException:
+            return 0
+
+    def quarantine_rows(self, stage: str, run_id: str) -> int:
+        """Atomically move one run's rows from *stage* to ``<stage>_quarantine``."""
+        table = self._safe_table(stage)
+        qtable = f"{table}_quarantine"
+        with self._transaction():
+            self.con.execute(f"CREATE TABLE IF NOT EXISTS {qtable} AS SELECT * FROM {table} WHERE 1=0")
+            n = int(self.con.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", [run_id]).fetchone()[0])
+            self.con.execute(f"INSERT INTO {qtable} SELECT * FROM {table} WHERE run_id = ?", [run_id])
+            self.con.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
+        return n
+
+    def restore_rows(self, stage: str, run_id: str) -> int:
+        """Atomically move one run's rows back from ``<stage>_quarantine``."""
+        table = self._safe_table(stage)
+        qtable = f"{table}_quarantine"
+        with self._transaction():
+            n = int(self.con.execute(f"SELECT COUNT(*) FROM {qtable} WHERE run_id = ?", [run_id]).fetchone()[0])
+            self.con.execute(f"INSERT INTO {table} SELECT * FROM {qtable} WHERE run_id = ?", [run_id])
+            self.con.execute(f"DELETE FROM {qtable} WHERE run_id = ?", [run_id])
+        return n
 
     # ── RunMetrics ─────────────────────────────────────────────────────────
 
     def save_metrics(self, m: RunMetrics) -> None:
         """Insert a new RunMetrics snapshot."""
-        self.con.execute(
+        self._execute(
             """
             INSERT INTO run_metrics (run_id, dataset, stage, ts_run, data)
             VALUES (?, ?, ?, ?, ?)
@@ -205,7 +285,7 @@ class SentinelStore:
         Results are ordered newest-first so ``history[0]`` is the latest
         previous run.
         """
-        rows = self.con.execute(
+        rows = self._fetchall(
             """
             SELECT data FROM run_metrics
             WHERE dataset = ? AND stage = ?
@@ -213,14 +293,14 @@ class SentinelStore:
             LIMIT ?
             """,
             [dataset, stage, n],
-        ).fetchall()
+        )
         return [RunMetrics.model_validate_json(row[0]) for row in rows]
 
     # ── OperationalSignals ─────────────────────────────────────────────────
 
     def save_ops_signals(self, s: OperationalSignals) -> None:
         """Persist an OperationalSignals record."""
-        self.con.execute(
+        self._execute(
             """
             INSERT INTO ops_signals (run_id, job_name, status, data)
             VALUES (?, ?, ?, ?)
@@ -230,9 +310,7 @@ class SentinelStore:
 
     def get_ops_signals(self, run_id: str) -> List[OperationalSignals]:
         """Return all operational signals for a given run."""
-        rows = self.con.execute(
-            "SELECT data FROM ops_signals WHERE run_id = ?", [run_id]
-        ).fetchall()
+        rows = self._fetchall("SELECT data FROM ops_signals WHERE run_id = ?", [run_id])
         return [OperationalSignals.model_validate_json(row[0]) for row in rows]
 
     def get_recent_ops(self, job_name: str, n: int = 30) -> List[OperationalSignals]:
@@ -241,9 +319,7 @@ class SentinelStore:
         Used as the rolling baseline for operational anomaly detection
         (duration spikes, etc.).  Ordered by ``started_at`` descending.
         """
-        rows = self.con.execute(
-            "SELECT data FROM ops_signals WHERE job_name = ?", [job_name]
-        ).fetchall()
+        rows = self._fetchall("SELECT data FROM ops_signals WHERE job_name = ?", [job_name])
         sigs = [OperationalSignals.model_validate_json(r[0]) for r in rows]
 
         def _key(s):  # coerce to tz-aware so naive/aware never crash the sort
@@ -257,66 +333,65 @@ class SentinelStore:
 
     def save_incident(self, i: Incident) -> None:
         """Insert a new Incident."""
-        self.con.execute(
+        self._execute(
             """
             INSERT INTO incidents (incident_id, dataset, stage, run_id, status, data)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            [
-                i.incident_id,
-                i.dataset,
-                i.stage,
-                i.run_id,
-                i.status.value,
-                i.model_dump_json(by_alias=True),
-            ],
+            [i.incident_id, i.dataset, i.stage, i.run_id, i.status.value, i.model_dump_json(by_alias=True)],
         )
 
     def update_incident(self, i: Incident) -> None:
         """Update an existing Incident (status changes, added report, etc.)."""
-        self.con.execute(
-            """
-            UPDATE incidents
-            SET status = ?, data = ?
-            WHERE incident_id = ?
-            """,
+        self._execute(
+            "UPDATE incidents SET status = ?, data = ? WHERE incident_id = ?",
             [i.status.value, i.model_dump_json(by_alias=True), i.incident_id],
         )
 
     def get_open_incidents(self) -> List[Incident]:
         """Return all incidents that are not yet resolved or suppressed."""
-        rows = self.con.execute(
+        rows = self._fetchall(
             """
             SELECT data FROM incidents
             WHERE status NOT IN ('resolved', 'suppressed', 'report_invalid')
             ORDER BY incident_id
             """
-        ).fetchall()
+        )
         return [Incident.model_validate_json(row[0]) for row in rows]
 
     def get_incident(self, incident_id: str) -> Optional[Incident]:
         """Fetch a single incident by ID, or ``None`` if not found."""
-        rows = self.con.execute(
-            "SELECT data FROM incidents WHERE incident_id = ?", [incident_id]
-        ).fetchall()
+        rows = self._fetchall("SELECT data FROM incidents WHERE incident_id = ?", [incident_id])
         if not rows:
             return None
         return Incident.model_validate_json(rows[0][0])
 
     def get_incidents_for_run(self, run_id: str) -> List[Incident]:
         """Return all incidents created from a given pipeline run."""
-        rows = self.con.execute(
-            "SELECT data FROM incidents WHERE run_id = ?", [run_id]
-        ).fetchall()
+        rows = self._fetchall("SELECT data FROM incidents WHERE run_id = ?", [run_id])
         return [Incident.model_validate_json(r[0]) for r in rows]
 
-    def get_recent_run_ids(self, dataset: str, n: int = 25) -> List[str]:
-        """Return recent distinct run_ids for a dataset, newest-first.
+    def list_incidents(self, limit: int = 500) -> List[Incident]:
+        """Return the newest *limit* incidents (by ``created_at``), newest first."""
+        rows = self._fetchall(
+            """
+            SELECT data FROM incidents
+            ORDER BY CAST(json_extract_string(data, '$.created_at') AS TIMESTAMPTZ) DESC
+            LIMIT ?
+            """,
+            [limit],
+        )
+        out: List[Incident] = []
+        for (data,) in rows:
+            try:
+                out.append(Incident.model_validate_json(data))
+            except Exception:
+                logger.warning("Skipping unreadable incident row")
+        return out
 
-        Ordered by the latest ``ts_run`` seen for each run so the dashboard's
-        run picker lists the most recent pipeline executions first.
-        """
-        rows = self.con.execute(
+    def get_recent_run_ids(self, dataset: str, n: int = 25) -> List[str]:
+        """Return recent distinct run_ids for a dataset, newest-first."""
+        rows = self._fetchall(
             """
             SELECT run_id, MAX(ts_run) AS last_ts
             FROM run_metrics
@@ -326,78 +401,80 @@ class SentinelStore:
             LIMIT ?
             """,
             [dataset, n],
-        ).fetchall()
+        )
         return [r[0] for r in rows]
 
-    # ── AuditEntry ─────────────────────────────────────────────────────────
+    # ── AuditEntry (hash-chained, append-only) ─────────────────────────────
 
-    def save_audit(self, e: AuditEntry) -> None:
-        """Append an entry to the immutable audit log."""
-        self.con.execute(
-            """
-            INSERT INTO audit_log (entry_id, ts, incident_id, event, actor, detail)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            [
-                e.entry_id,
-                e.ts,
-                e.incident_id,
-                e.event.value,
-                e.actor.value,
-                e.model_dump_json(by_alias=True),
-            ],
+    def save_audit(self, e: AuditEntry) -> str:
+        """Append an entry to the audit log, linking it into the hash chain.
+
+        Returns the entry's hash.  Read-last-link and insert happen under the
+        lock so concurrent writers can never fork the chain.
+        """
+        entry_json = e.model_dump_json(by_alias=True)
+        with self._lock:
+            last = self.con.execute(
+                "SELECT seq, hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            seq = (last[0] + 1) if last else 1
+            prev_hash = last[1] if last else AUDIT_GENESIS_HASH
+            h = audit_entry_hash(prev_hash, entry_json)
+            self.con.execute(
+                """
+                INSERT INTO audit_log (entry_id, ts, incident_id, event, actor, detail, seq, prev_hash, hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [e.entry_id, e.ts, e.incident_id, e.event.value, e.actor.value, entry_json, seq, prev_hash, h],
+            )
+        return h
+
+    def get_audit_chain(self) -> List[Dict[str, Any]]:
+        """All hash-chained audit rows in sequence order (for verification)."""
+        rows = self._fetchall(
+            "SELECT seq, detail, prev_hash, hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq"
+        )
+        return [{"seq": s, "detail": d, "prev_hash": p, "hash": h} for s, d, p, h in rows]
+
+    def get_audit_rows(self, limit: int = 100) -> list:
+        """Newest audit rows for display: (entry_id, ts, incident_id, event, actor, detail)."""
+        return self._fetchall(
+            "SELECT entry_id, ts, incident_id, event, actor, detail "
+            "FROM audit_log ORDER BY seq DESC NULLS LAST, ts DESC LIMIT ?",
+            [limit],
         )
 
     # ── SuppressionRules ───────────────────────────────────────────────────
 
     def save_suppression_rule(self, r: SuppressionRule) -> None:
         """Persist a new suppression rule."""
-        self.con.execute(
+        self._execute(
             """
             INSERT INTO suppression_rules (rule_id, dataset, metric, check_type, effect, data)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            [
-                r.rule_id,
-                r.dataset,
-                r.match.metric,
-                r.match.check_type,
-                r.effect.value,
-                r.model_dump_json(by_alias=True),
-            ],
+            [r.rule_id, r.dataset, r.match.metric, r.match.check_type, r.effect.value,
+             r.model_dump_json(by_alias=True)],
         )
 
     def get_active_suppressions(self, dataset: str) -> List[SuppressionRule]:
         """Return all suppression rules that apply to *dataset*."""
-        rows = self.con.execute(
-            "SELECT data FROM suppression_rules WHERE dataset = ?", [dataset]
-        ).fetchall()
+        rows = self._fetchall("SELECT data FROM suppression_rules WHERE dataset = ?", [dataset])
         return [SuppressionRule.model_validate_json(row[0]) for row in rows]
 
     # ── Resolution / Outcome ───────────────────────────────────────────────
 
     def save_resolution(self, r: Resolution) -> None:
         """Persist a Resolution decision."""
-        self.con.execute(
-            """
-            INSERT INTO resolutions (incident_id, decision, reason, data)
-            VALUES (?, ?, ?, ?)
-            """,
-            [
-                r.incident_id,
-                r.decision.value,
-                r.reason.value,
-                r.model_dump_json(by_alias=True),
-            ],
+        self._execute(
+            "INSERT INTO resolutions (incident_id, decision, reason, data) VALUES (?, ?, ?, ?)",
+            [r.incident_id, r.decision.value, r.reason.value, r.model_dump_json(by_alias=True)],
         )
 
     def save_outcome(self, o: Outcome) -> None:
         """Persist an Outcome record."""
-        self.con.execute(
-            """
-            INSERT INTO outcomes (incident_id, resolved, data)
-            VALUES (?, ?, ?)
-            """,
+        self._execute(
+            "INSERT INTO outcomes (incident_id, resolved, data) VALUES (?, ?, ?)",
             [o.incident_id, o.resolved, o.model_dump_json(by_alias=True)],
         )
 
@@ -405,17 +482,17 @@ class SentinelStore:
 
     def get_anomaly_streaks(self, dataset: str, stage: str) -> dict[str, int]:
         """Return ``{metric: streak}`` for a (dataset, stage) pair."""
-        rows = self.con.execute(
+        rows = self._fetchall(
             "SELECT metric, streak FROM anomaly_streaks WHERE dataset = ? AND stage = ?",
             [dataset, stage],
-        ).fetchall()
+        )
         return {metric: streak for metric, streak in rows}
 
     def set_anomaly_streak(
         self, dataset: str, stage: str, metric: str, streak: int, run_id: str
     ) -> None:
         """Upsert the consecutive-anomaly streak for a metric."""
-        self.con.execute(
+        self._execute(
             """
             INSERT INTO anomaly_streaks (dataset, stage, metric, streak, last_run_id)
             VALUES (?, ?, ?, ?, ?)
@@ -433,13 +510,13 @@ class SentinelStore:
         their consecutive streak is broken."""
         if keep_metrics:
             placeholders = ", ".join("?" for _ in keep_metrics)
-            self.con.execute(
+            self._execute(
                 f"DELETE FROM anomaly_streaks WHERE dataset = ? AND stage = ? "
                 f"AND metric NOT IN ({placeholders})",
                 [dataset, stage, *keep_metrics],
             )
         else:
-            self.con.execute(
+            self._execute(
                 "DELETE FROM anomaly_streaks WHERE dataset = ? AND stage = ?",
                 [dataset, stage],
             )
