@@ -129,6 +129,7 @@ class SuppressionEffect(str, Enum):
 class AuditEvent(str, Enum):
     anomaly_detected = "anomaly_detected"
     incident_created = "incident_created"
+    anomaly_attached = "anomaly_attached"
     report_generated = "report_generated"
     gate_evaluated = "gate_evaluated"
     action_proposed = "action_proposed"
@@ -196,9 +197,9 @@ class RunMetrics(BaseModel):
     dataset: str
     stage: str
     ts_run: datetime
-    event_time_max: datetime
+    event_time_max: Optional[datetime] = None
     row_count: int
-    freshness_minutes: float
+    freshness_minutes: Optional[float] = None
     schema_hash: str
     schema_: List[ColumnSchema] = Field(alias="schema")
     null_rate: Dict[str, float] = Field(default_factory=dict)

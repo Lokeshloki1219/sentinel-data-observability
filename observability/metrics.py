@@ -63,8 +63,12 @@ def compute_metrics(
     row_count: int = len(batch)
 
     # ── Event-time freshness ───────────────────────────────────────────
-    event_time_max = _compute_event_time_max(batch, now)
-    freshness_minutes = (now - event_time_max).total_seconds() / 60.0
+    # None when the batch carries no event-time at all: freshness is then
+    # unknown (the check is skipped), never silently "0 minutes old".
+    event_time_max = _compute_event_time_max(batch)
+    freshness_minutes = (
+        (now - event_time_max).total_seconds() / 60.0 if event_time_max else None
+    )
 
     # ── Schema fingerprint ─────────────────────────────────────────────
     schema_cols: List[ColumnSchema] = [
@@ -133,7 +137,7 @@ def compute_metrics(
     )
 
 
-def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime:
+def _compute_event_time_max(batch: pd.DataFrame) -> Optional[datetime]:
     """Determine the maximum business event-time in *batch*.
 
     Resolution order:
@@ -144,7 +148,7 @@ def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime
        ``step`` backwards) observable.
     2. **Datetime columns** — any column whose name contains ``time``/``date``/
        ``ts``/``_at`` is parsed and its max taken.
-    3. **Fallback** — *fallback* (the reference "now") when neither applies.
+    3. ``None`` when neither applies (freshness unknown).
     """
     # 1. PaySim step axis (preferred for this pipeline).
     if "step" in batch.columns:
@@ -168,5 +172,4 @@ def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime
         except Exception:
             continue
 
-    # 3. Fallback.
-    return fallback
+    return None

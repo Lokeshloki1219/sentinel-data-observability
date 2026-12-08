@@ -29,15 +29,13 @@ The ground-truth label dict conforms to the spec contract::
 from __future__ import annotations
 
 import logging
-import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
-from schemas import CausedBy, JobStatus, OperationalSignals
+from schemas import CausedBy, JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -210,29 +208,17 @@ def _inject_operational_cause(
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """Simulate an upstream job failure that causes a downstream data fault.
 
-    Returns the corrupted batch with an embedded ``OperationalSignals``
-    object stored in the label under ``"operational_signal"``.
+    Applied by :func:`pipeline.flows.run_pipeline` to the *output of the
+    failed target stage*, so stages upstream of it stay clean.  The job
+    failure itself is written onto that stage's real OperationalSignals in
+    the same run (see ``flows._apply_operational_fault``).
     """
     job_status_str = spec.params.get("job_status", "failed")
-    job_status = JobStatus(job_status_str)
+    JobStatus(job_status_str)  # validate
 
     downstream_fault_type = spec.params.get("downstream_fault_type", "row_drop")
     downstream_target = spec.params.get("downstream_target", "rows")
     downstream_params = spec.params.get("downstream_params", {"drop_pct": 0.5})
-
-    # Create the operational signal for the upstream job
-    now = datetime.now(timezone.utc)
-    op_signal = OperationalSignals(
-        run_id=str(uuid.uuid4())[:8],
-        job_name=spec.target,
-        status=job_status,
-        started_at=now - timedelta(minutes=5),
-        ended_at=now,
-        duration_seconds=300.0,
-        retries=2 if job_status == JobStatus.failed else 0,
-        exit_code=1 if job_status == JobStatus.failed else None,
-        upstream_jobs=[],
-    )
 
     # Also inject the downstream data fault
     downstream_spec = FaultSpec(
@@ -251,7 +237,6 @@ def _inject_operational_cause(
             "downstream_fault": downstream_label,
         },
         "caused_by": CausedBy.upstream_job.value,
-        "operational_signal": op_signal,
     }
     logger.info(
         "Injected operational_cause: upstream '%s' %s → downstream %s",

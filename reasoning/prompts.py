@@ -137,8 +137,9 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
         base = round(sum(counts) / len(counts)) if counts else None
         z = round(compute_zscore(float(cur.row_count), counts), 2) if len(counts) >= 2 else None
         digest["volume"] = f"row_count={cur.row_count}, baseline≈{base}, z={z}"
-        digest["freshness"] = (f"{round(cur.freshness_minutes)}min vs SLA "
-                               f"{ctx.intent.freshness_sla_minutes}min")
+        fresh = ("unknown (no event-time)" if cur.freshness_minutes is None
+                 else f"{round(cur.freshness_minutes)}min")
+        digest["freshness"] = f"{fresh} vs SLA {ctx.intent.freshness_sla_minutes}min"
         prev = hist[0] if hist else None
         digest["schema_changed_vs_prev"] = bool(prev and prev.schema_hash != cur.schema_hash)
 

@@ -153,9 +153,8 @@ def _route_rejection(
     if reason == ReasonCode.not_a_problem:
         rules = create_suppression_from_incident(incident, store)
         # The pattern is accepted as normal: let these runs back into the baseline.
-        if hasattr(store, "set_baseline_ok"):
-            for stage in {a.stage for a in incident.anomalies}:
-                store.set_baseline_ok(incident.run_id, stage, True)
+        for run_id, stage in {(a.run_id, a.stage) for a in incident.anomalies}:
+            store.set_baseline_ok(run_id, stage, True)
         incident.status = IncidentStatus.suppressed
         logger.info("Incident %s: not_a_problem — %d scoped rule(s).", incident.incident_id, len(rules))
 

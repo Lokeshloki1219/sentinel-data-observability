@@ -264,7 +264,10 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
 
     # ── Build per-stage state from ops signals + incidents ─────────────
     ops = {s.job_name: s for s in store.get_ops_signals(active_run)}
-    incidents = store.get_incidents_for_run(active_run)
+    # An incident may carry anomalies from later runs (sustained fault attached
+    # to it), so select by the anomalies' run, not the incident's first run.
+    incidents = [inc for inc in store.list_incidents(500)
+                 if any(a.run_id == active_run for a in inc.anomalies)]
 
     # Incidents that are handled no longer represent a live error on the graph.
     _CLEARED = {
@@ -278,9 +281,12 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
         sig = ops.get(stage)
         ops_failed = sig is not None and sig.status.value in {"failed", "skipped"}
 
-        stage_incs = [inc for inc in incidents if inc.stage == stage]
+        # One incident spans every stage a fault touched: colour by anomaly stage.
+        def _here(inc):
+            return [a for a in inc.anomalies if a.stage == stage and a.run_id == active_run]
+        stage_incs = [inc for inc in incidents if _here(inc)]
         active_incs = [inc for inc in stage_incs if inc.status not in _CLEARED]
-        active_anoms = [a for inc in active_incs for a in inc.anomalies]
+        active_anoms = [a for inc in active_incs for a in _here(inc)]
 
         data_badges = [
             f"{a.check_type.value}: {a.metric.split('.')[-1]}"
@@ -457,7 +463,7 @@ def _render_incident_card(
             st.markdown("**Issues found:**")
             for a in incident.anomalies:
                 st.markdown(
-                    f"- `{a.metric}` ({a.check_type.value}) @ **{incident.stage}** · "
+                    f"- `{a.metric}` ({a.check_type.value}) @ **{a.stage}** · "
                     f"{a.detected_at.strftime('%H:%M:%S')} — "
                     f"observed=`{a.observed}` expected=`{a.expected}` "
                     f"deviation=`{a.deviation:.2f}` severity=`{a.severity_hint.value}`"

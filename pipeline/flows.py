@@ -5,7 +5,7 @@ Runs the end-to-end PaySim pipeline for a single "day":
 
     ingest → (optional fault injection) → raw → cleaned → enriched → fraud_features
 
-Each stage is timed and emits an :class:`~schemas.OperationalSignals` object.
+Each stage is really timed (``time.perf_counter``) and emits an :class:`~schemas.OperationalSignals` object.
 The complete run manifest is returned as a dict for downstream observability.
 
 Stage names (per spec §16)::
@@ -16,6 +16,7 @@ Stage names (per spec §16)::
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -176,8 +177,6 @@ def run_pipeline(
         * ``operational_signals`` — ``Dict[str, OperationalSignals]`` per stage.
         * ``fault_injected`` — ``bool`` indicating whether faults were applied.
         * ``fault_label`` — ground-truth label dict (or ``None``).
-        * ``fault_operational_signal`` — ``OperationalSignals`` from an
-          operational-cause fault (or ``None``).
     """
     run_id = str(uuid.uuid4())[:12]
     logger.info("Starting pipeline run %s for day %d", run_id, day)
@@ -187,9 +186,16 @@ def run_pipeline(
 
     # ── 2. Fault injection (optional) ──────────────────────────────────
     fault_label: Optional[Dict[str, Any]] = None
-    fault_op_signal: Optional[OperationalSignals] = None
+    # operational_cause corrupts the failed stage's OUTPUT (applied in the loop)
+    deferred_to_stage = (
+        fault_spec.target
+        if fault_spec is not None and fault_spec.fault_type == "operational_cause"
+        else None
+    )
+    if deferred_to_stage is not None and deferred_to_stage not in PIPELINE_STAGES:
+        raise ValueError(f"operational_cause target must be a stage, got {deferred_to_stage!r}")
 
-    if fault_spec is not None:
+    if fault_spec is not None and deferred_to_stage is None:
         if fault_spec.fault_type in _OPERATIONAL_ONLY:
             # Pure operational faults (OOM/timeout/slow/retry) don't corrupt data;
             # they only mutate the target stage's operational signal (below).
@@ -201,13 +207,6 @@ def run_pipeline(
             }
         else:
             batch, fault_label = inject_fault(batch, fault_spec)
-            # Extract operational signal if this was an operational-cause fault
-            if (
-                fault_label
-                and fault_label.get("fault_type") == "operational_cause"
-                and "operational_signal" in fault_label
-            ):
-                fault_op_signal = fault_label.pop("operational_signal")
         logger.info("Fault injected: %s", fault_label)
 
     # ── 3. Transform stages ────────────────────────────────────────────
@@ -215,12 +214,9 @@ def run_pipeline(
     op_signals: Dict[str, OperationalSignals] = {}
     current_batch = batch
 
-    # Base time for realistic stage timing
-    pipeline_start = datetime.now(timezone.utc)
-    stage_clock = pipeline_start
-
     for stage_name, stage_fn, upstream_jobs in _STAGES:
-        started_at = stage_clock
+        started_at = datetime.now(timezone.utc)
+        t0 = time.perf_counter()
 
         try:
             current_batch = stage_fn(current_batch)
@@ -235,12 +231,11 @@ def run_pipeline(
             # On failure, keep whatever batch we had from the previous stage
             current_batch = current_batch
 
-        # Simulate realistic stage duration (1–5 seconds spread)
-        stage_duration = timedelta(
-            seconds=1.0 + hash(stage_name) % 4  # deterministic but varied
-        )
-        ended_at = started_at + stage_duration
-        stage_clock = ended_at + timedelta(milliseconds=100)  # small gap
+        ended_at = started_at + timedelta(seconds=time.perf_counter() - t0)
+
+        if stage_name == deferred_to_stage:
+            current_batch, fault_label = inject_fault(current_batch, fault_spec)
+            logger.info("Fault injected at %s output: %s", stage_name, fault_label)
 
         batches[stage_name] = current_batch.copy()
         op_signals[stage_name] = _make_op_signal(
@@ -268,7 +263,6 @@ def run_pipeline(
         "operational_signals": op_signals,
         "fault_injected": fault_spec is not None,
         "fault_label": fault_label,
-        "fault_operational_signal": fault_op_signal,
     }
 
     logger.info(

@@ -54,6 +54,7 @@ def run_detection(
     store: SentinelStore,
     intent: IntentConfig,
     op: Optional[OperationalSignals] = None,
+    raw_out: Optional[List[Anomaly]] = None,
 ) -> List[Anomaly]:
     """Execute the full detection pipeline for one run.
 
@@ -69,6 +70,9 @@ def run_detection(
         The stage's operational signal.  When provided, operational checks
         (OOM/timeout/slow/retry) run in the *same* pass so all anomalies for
         the (dataset, stage) share one debounce/suppress/dedup cycle.
+    raw_out : list, optional
+        Receives the non-suppressed *raw* anomalies (before debounce).  A run
+        with any is kept out of future baselines by the caller.
 
     Returns
     -------
@@ -76,8 +80,10 @@ def run_detection(
         Escalated, de-duplicated anomalies ready for incident creation.
     """
     n = config.BASELINE_WINDOW  # default 30
+    # Baselines use only runs that raised no anomalies (no baseline poisoning);
+    # this also makes the schema "prev" the last known-good schema.
     history: List[RunMetrics] = store.get_recent_metrics(
-        metrics.dataset, metrics.stage, n
+        metrics.dataset, metrics.stage, n, baseline_only=True
     )
     prev_metrics = history[0] if history else None
 
@@ -141,6 +147,8 @@ def run_detection(
     # ── 3. Suppress ────────────────────────────────────────────────────
     rules = store.get_active_suppressions(metrics.dataset)
     escalated = drop_suppressed(escalated, rules)
+    if raw_out is not None:
+        raw_out.extend(drop_suppressed(raw_anomalies, rules))
 
     # ── 4. Cost-control dedup ──────────────────────────────────────────
     escalated = _dedup(escalated)
@@ -279,12 +287,15 @@ def _dedup(anomalies: List[Anomaly]) -> List[Anomaly]:
 # ── Grouping ───────────────────────────────────────────────────────────────
 
 
-def group_related(anomalies: List[Anomaly]) -> List[List[Anomaly]]:
-    """Group anomalies by ``(dataset, stage, run_id)``.
+def group_related(
+    anomalies: List[Anomaly], stage_order: Optional[List[str]] = None
+) -> List[List[Anomaly]]:
+    """Group anomalies by ``(dataset, run_id)`` — one incident per run.
 
-    Multiple metric deviations from the same dataset / stage / run are
-    bundled into a single group so the downstream incident-creation step
-    can treat them as one logical event.
+    A single fault surfaces at every stage it flows through; splitting it per
+    stage produced N incidents and N LLM calls for one root cause.  Within a
+    group anomalies are ordered by *stage_order* (pipeline order), so
+    ``group[0]`` is the most upstream symptom and names the incident's stage.
 
     Returns
     -------
@@ -292,7 +303,8 @@ def group_related(anomalies: List[Anomaly]) -> List[List[Anomaly]]:
         Each inner list is a group that will become one
         :class:`~schemas.Incident`.
     """
-    groups: Dict[Tuple[str, str, str], List[Anomaly]] = defaultdict(list)
+    groups: Dict[Tuple[str, str], List[Anomaly]] = defaultdict(list)
     for a in anomalies:
-        groups[(a.dataset, a.stage, a.run_id)].append(a)
-    return list(groups.values())
+        groups[(a.dataset, a.run_id)].append(a)
+    order = {s: i for i, s in enumerate(stage_order or [])}
+    return [sorted(g, key=lambda a: order.get(a.stage, len(order))) for g in groups.values()]

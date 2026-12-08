@@ -331,3 +331,81 @@ def test_rerun_job_executes_a_real_new_run():
 
     res = ActionExecutor(s, rerun_fn=rerun).execute(ActionType.rerun_job, "enriched", run_id)
     assert res["success"] and s.get_run(res["new_run_id"])["rerun_of"] == run_id
+
+
+# ── Phase 3: detection ───────────────────────────────────────────────────
+
+def test_clean_runs_raise_nothing_with_real_stage_timing():
+    from pipeline.flows import run_pipeline
+
+    ops = run_pipeline(1, num_rows=500)["operational_signals"]
+    assert all(0 <= o.duration_seconds < 30 for o in ops.values())  # measured, not hash()
+    _, out = _loop(range(14), rows=1000)
+    assert {d: [a.metric for i in incs for a in i.anomalies] for d, incs in out.items() if incs} == {}
+
+
+def test_operational_cause_leaves_upstream_stages_clean():
+    from pipeline.faults import FaultSpec
+    from pipeline.flows import run_pipeline
+
+    spec = FaultSpec("operational_cause", "enriched",
+                     {"job_status": "failed", "downstream_fault_type": "row_drop",
+                      "downstream_target": "rows", "downstream_params": {"drop_pct": 0.8}}, seed=1)
+    clean, bad = run_pipeline(4, num_rows=1000), run_pipeline(4, spec, num_rows=1000)
+    for st in ("raw_transactions", "cleaned_typed"):
+        assert len(bad["batches"][st]) == len(clean["batches"][st])
+    assert len(bad["batches"]["enriched"]) < 0.5 * len(clean["batches"]["enriched"])
+    assert bad["operational_signals"]["enriched"].status.value == "failed"
+    assert "fault_operational_signal" not in bad   # no orphan signal with a foreign run_id
+
+
+def test_empty_batch_is_flagged_and_missing_timestamp_is_not_zero():
+    from intent.parser import load_intent
+    from observability.detection.rules import check_freshness
+    from observability.metrics import compute_metrics
+
+    intent = load_intent("transactions")
+    empty = compute_metrics("r", "transactions", "raw_transactions",
+                            pd.DataFrame({"step": pd.Series([], dtype="int64")}), [])
+    assert check_freshness(empty, intent) is not None
+    no_ts = compute_metrics("r", "transactions", "raw_transactions", pd.DataFrame({"x": [1, 2]}), [])
+    assert no_ts.freshness_minutes is None and check_freshness(no_ts, intent) is None
+
+
+def test_save_batch_matches_columns_by_name():
+    s = SentinelStore(":memory:")
+    s.save_batch("raw_transactions", "r1", pd.DataFrame({"a": [1], "b": [2]}))
+    s.save_batch("raw_transactions", "r2", pd.DataFrame({"b": [20], "a": [10]}))
+    row = s.get_batch("raw_transactions", "r2").iloc[0]
+    assert (row["a"], row["b"]) == (10, 20)
+
+
+def test_one_fault_is_one_incident_and_sustained_fault_stays_one():
+    from pipeline.faults import FaultSpec
+    drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
+    s, out = _loop(range(10), fault_days={6, 7, 8}, fault=drop)
+    assert len(out[6]) == 1                          # one root cause → one incident
+    inc = out[6][0]
+    assert inc.stage == "raw_transactions"           # most upstream symptom
+    assert out[7] == [] and out[8] == []             # attached, not re-opened
+    assert {a.run_id for a in s.get_incident(inc.incident_id).anomalies} >= {inc.run_id}
+    assert len({a.run_id for a in s.get_incident(inc.incident_id).anomalies}) == 3
+
+
+def test_schema_change_is_not_re_alerted_after_recovery():
+    from pipeline.faults import FaultSpec
+    spec = FaultSpec("schema_change", "oldbalanceOrg", {"action": "drop"}, seed=3)
+    _, out = _loop(range(9), fault_days={6}, fault=spec)
+    assert out[6] and out[7] == [] and out[8] == []
+
+
+def test_not_a_problem_readmits_runs_to_baseline():
+    from pipeline.faults import FaultSpec
+    drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
+    s, out = _loop(range(8), fault_days={6}, fault=drop)
+    inc = out[6][0]
+    before = len(s.get_recent_metrics("transactions", "raw_transactions", 50, baseline_only=True))
+    process_resolution(Resolution(incident_id=inc.incident_id, decision=DecisionType.rejected,
+                                  reason=ReasonCode.not_a_problem, decided_by="a"), inc, s, None)
+    after = len(s.get_recent_metrics("transactions", "raw_transactions", 50, baseline_only=True))
+    assert after == before + 1

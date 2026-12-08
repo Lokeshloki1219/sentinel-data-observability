@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, ".")
 
 from schemas import ColumnSchema, Criticality, RunMetrics
-from observability.detection.statistical import compute_zscore, compute_psi, _DEGENERATE_Z
+from observability.detection.statistical import compute_zscore, compute_psi
 from observability.detection.rules import _severity_from_deviation
 from schemas import SeverityLevel, ActionType, GateType, RiskTier
 from governance.policy import evaluate_gate
@@ -37,11 +37,12 @@ def test_zscore_normal_case():
     assert z > 3.0  # 10 is far above a low-mean, low-variance history
 
 
-def test_zscore_zero_variance_degenerate():
-    # Constant history but a different current value → maximal (finite) deviation.
+def test_zscore_zero_variance_uses_sigma_floor():
+    # Constant history: sigma floored at 1% of the mean → proportionate, finite z.
     z = compute_zscore(2000.0, [5000.0] * 6)
-    assert abs(z) == _DEGENERATE_Z
-    assert z < 0  # current is below the constant baseline
+    assert z == -60.0
+    # a 0.1% wobble on a constant series is not an anomaly
+    assert abs(compute_zscore(5005.0, [5000.0] * 6)) < 3
 
 
 def test_zscore_zero_variance_no_change():
@@ -68,10 +69,13 @@ def test_psi_identical_is_near_zero():
 # ── severity mapping (rules.py) ────────────────────────────────────────────
 
 def test_severity_scales_with_criticality():
-    # deviation 4 on a low-criticality dataset (mult 0.5) → score 2.0 → medium
-    assert _severity_from_deviation(4.0, Criticality.low) == SeverityLevel.medium
-    # same deviation on a critical dataset (mult 2.0) → score 8.0 → critical
-    assert _severity_from_deviation(4.0, Criticality.critical) == SeverityLevel.critical
+    # ratio = |deviation| / threshold; 1.2× threshold:
+    #   low (×0.75 → 0.9) → low, critical (×1.5 → 1.8) → high
+    assert _severity_from_deviation(1.2, Criticality.low) == SeverityLevel.low
+    assert _severity_from_deviation(1.2, Criticality.critical) == SeverityLevel.high
+    # a marginal z=3 breach (ratio 1.0) on a high dataset is not escalated
+    assert _severity_from_deviation(1.0, Criticality.high) == SeverityLevel.medium
+    assert _severity_from_deviation(3.0, Criticality.medium) == SeverityLevel.critical
 
 
 # ── gate policy (policy.py + registry.py) ──────────────────────────────────

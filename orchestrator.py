@@ -31,7 +31,6 @@ from schemas import (
     IncidentStatus,
     IntentConfig,
     ReasoningOutput,
-    SeverityLevel,
 )
 from observability.metrics import compute_metrics
 from observability.detection.engine import group_related, max_severity, run_detection
@@ -110,10 +109,12 @@ def process_run(
         # rolling baseline (and schema diff compares against the true prev run).
         # The stage's operational signal feeds OOM/timeout/slow/retry detection.
         op_sig = manifest.get("operational_signals", {}).get(stage_name)
-        anomalies = run_detection(metrics, store, intent, op=op_sig)
+        raw: List[Anomaly] = []
+        anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw)
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
-        store.save_metrics(metrics)
+        # Anomalous runs stay out of future baselines (no baseline poisoning).
+        store.save_metrics(metrics, baseline_ok=not raw)
         try:
             store.save_batch(stage_name, run_id, batch)
         except Exception as exc:
@@ -132,12 +133,17 @@ def process_run(
     # ── 2. Persist operational signals ──────────────────────────────────────
     for op_sig in manifest.get("operational_signals", {}).values():
         store.save_ops_signals(op_sig)
-    if manifest.get("fault_operational_signal"):
-        store.save_ops_signals(manifest["fault_operational_signal"])
 
-    # ── 3. Reason + create incidents (per anomaly group) ────────────────────
+    # ── 3. Reason + create incidents (one per run) ──────────────────────────
+    stage_order = list(manifest["batches"].keys())
+    open_by_key = _open_incident_index(store, dataset)
     incidents: List[Incident] = []
-    for group in group_related(all_anomalies):
+    for group in group_related(all_anomalies, stage_order):
+        # A symptom already tracked by an open incident is attached to it —
+        # a sustained fault must not open a new incident (and LLM call) per run.
+        group = _attach_to_open(group, open_by_key, store)
+        if not group:
+            continue
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
             allowed_stages=list(manifest["batches"].keys()),
@@ -161,6 +167,31 @@ def process_run(
             logger.exception("Auto-resolution sweep failed")
 
     return incidents
+
+
+def _open_incident_index(store, dataset: str) -> Dict[tuple, Incident]:
+    """(stage, metric) → open incident already tracking that symptom."""
+    index: Dict[tuple, Incident] = {}
+    for inc in store.get_open_incidents():
+        if inc.dataset == dataset:
+            for a in inc.anomalies:
+                index.setdefault((a.stage, a.metric), inc)
+    return index
+
+
+def _attach_to_open(group: List[Anomaly], index: Dict[tuple, Incident], store) -> List[Anomaly]:
+    """Attach already-tracked anomalies to their open incident; return the rest."""
+    fresh: List[Anomaly] = []
+    for a in group:
+        inc = index.get((a.stage, a.metric))
+        if inc is None:
+            fresh.append(a)
+            continue
+        inc.anomalies.append(a)
+        store.update_incident(inc)
+        log_event(store, event=AuditEvent.anomaly_attached, incident_id=inc.incident_id,
+                  detail={"metric": a.metric, "stage": a.stage, "run_id": a.run_id})
+    return fresh
 
 
 def _build_incident(

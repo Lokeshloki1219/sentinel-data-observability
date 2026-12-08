@@ -121,7 +121,8 @@ def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, sto
     post = store.get_metrics_after(a.dataset, a.stage, created_at)
     if len(post) < k:
         return None
-    before = store.get_metrics_before(a.dataset, a.stage, created_at, config.BASELINE_WINDOW)
+    before = store.get_metrics_before(a.dataset, a.stage, created_at, config.BASELINE_WINDOW,
+                                      baseline_only=True)
     return not any(_still_anomalous(a, m, before, intent, store) for m in post[:k])
 
 

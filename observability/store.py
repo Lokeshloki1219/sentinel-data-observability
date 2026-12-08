@@ -18,7 +18,6 @@ import logging
 import re
 import threading
 from contextlib import contextmanager
-from datetime import timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 import duckdb
@@ -112,6 +111,8 @@ class SentinelStore:
                 PRIMARY KEY (run_id, stage)
             )
             """,
+            # Runs that raised anomalies are excluded from baselines (no poisoning).
+            "ALTER TABLE run_metrics ADD COLUMN IF NOT EXISTS baseline_ok BOOLEAN DEFAULT TRUE",
             # 2. ops_signals
             """
             CREATE TABLE IF NOT EXISTS ops_signals (
@@ -243,7 +244,9 @@ class SentinelStore:
                 self.con.execute(
                     f"CREATE TABLE IF NOT EXISTS {table} AS SELECT * FROM _incoming_batch WHERE 1=0"
                 )
-                self.con.execute(f"INSERT INTO {table} SELECT * FROM _incoming_batch")
+                # BY NAME: columns match on name, not position (a reordered
+                # batch can't silently land values in the wrong columns).
+                self.con.execute(f"INSERT INTO {table} BY NAME SELECT * FROM _incoming_batch")
             finally:
                 self.con.unregister("_incoming_batch")
         logger.debug("Saved %d rows to warehouse table '%s' (run=%s)", len(df), table, run_id)
@@ -288,40 +291,52 @@ class SentinelStore:
 
     # ── RunMetrics ─────────────────────────────────────────────────────────
 
-    def save_metrics(self, m: RunMetrics) -> None:
-        """Insert a new RunMetrics snapshot."""
+    def save_metrics(self, m: RunMetrics, baseline_ok: bool = True) -> None:
+        """Insert a new RunMetrics snapshot.
+
+        ``baseline_ok=False`` marks a run that raised anomalies: it is kept for
+        display but excluded from the baselines future runs are judged against.
+        """
         self._execute(
             """
-            INSERT INTO run_metrics (run_id, dataset, stage, ts_run, data)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO run_metrics (run_id, dataset, stage, ts_run, data, baseline_ok)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            [m.run_id, m.dataset, m.stage, m.ts_run, m.model_dump_json(by_alias=True)],
+            [m.run_id, m.dataset, m.stage, m.ts_run, m.model_dump_json(by_alias=True),
+             baseline_ok],
         )
 
+    def set_baseline_ok(self, run_id: str, stage: Optional[str], ok: bool) -> None:
+        """Re-admit (or exclude) a run's metrics in baselines; all stages if *stage* is None."""
+        if stage is None:
+            self._execute("UPDATE run_metrics SET baseline_ok = ? WHERE run_id = ?", [ok, run_id])
+        else:
+            self._execute("UPDATE run_metrics SET baseline_ok = ? WHERE run_id = ? AND stage = ?",
+                          [ok, run_id, stage])
+
     def get_recent_metrics(
-        self, dataset: str, stage: str, n: int = 30
+        self, dataset: str, stage: str, n: int = 30, baseline_only: bool = False
     ) -> List[RunMetrics]:
         """Return the *n* most recent RunMetrics for a (dataset, stage) pair.
 
         Results are ordered newest-first so ``history[0]`` is the latest
-        previous run.
+        previous run.  ``baseline_only`` skips runs that raised anomalies.
         """
         rows = self._fetchall(
-            """
-            SELECT data FROM run_metrics
-            WHERE dataset = ? AND stage = ?
-            ORDER BY ts_run DESC
-            LIMIT ?
-            """,
+            "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? "
+            + ("AND baseline_ok IS NOT FALSE " if baseline_only else "")
+            + "ORDER BY ts_run DESC LIMIT ?",
             [dataset, stage, n],
         )
         return [RunMetrics.model_validate_json(row[0]) for row in rows]
 
-    def get_metrics_before(self, dataset: str, stage: str, ts, n: int = 30) -> List[RunMetrics]:
+    def get_metrics_before(self, dataset: str, stage: str, ts, n: int = 30,
+                           baseline_only: bool = False) -> List[RunMetrics]:
         """Up to *n* runs strictly before *ts* (synthetic run clock), newest first."""
         rows = self._fetchall(
             "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? AND ts_run < ? "
-            "ORDER BY ts_run DESC LIMIT ?",
+            + ("AND baseline_ok IS NOT FALSE " if baseline_only else "")
+            + "ORDER BY ts_run DESC LIMIT ?",
             [dataset, stage, ts, n],
         )
         return [RunMetrics.model_validate_json(r[0]) for r in rows]
@@ -358,15 +373,12 @@ class SentinelStore:
         Used as the rolling baseline for operational anomaly detection
         (duration spikes, etc.).  Ordered by ``started_at`` descending.
         """
-        rows = self._fetchall("SELECT data FROM ops_signals WHERE job_name = ?", [job_name])
-        sigs = [OperationalSignals.model_validate_json(r[0]) for r in rows]
-
-        def _key(s):  # coerce to tz-aware so naive/aware never crash the sort
-            t = s.started_at
-            return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t
-
-        sigs.sort(key=_key, reverse=True)
-        return sigs[:n]
+        rows = self._fetchall(
+            "SELECT data FROM ops_signals WHERE job_name = ? "
+            "ORDER BY CAST(json_extract_string(data, '$.started_at') AS TIMESTAMPTZ) DESC LIMIT ?",
+            [job_name, n],
+        )
+        return [OperationalSignals.model_validate_json(r[0]) for r in rows]
 
     # ── Incidents ──────────────────────────────────────────────────────────
 
