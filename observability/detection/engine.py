@@ -23,15 +23,7 @@ from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 from config import config
-from schemas import (
-    Anomaly,
-    IntentConfig,
-    OperationalSignals,
-    RunMetrics,
-    SeverityLevel,
-    SuppressionRule,
-)
-from observability.store import SentinelStore
+from observability.detection.operational import check_operational
 from observability.detection.rules import (
     check_distribution,
     check_freshness,
@@ -41,7 +33,15 @@ from observability.detection.rules import (
     check_validity,
     check_volume,
 )
-from observability.detection.operational import check_operational
+from observability.store import SentinelStore
+from schemas import (
+    Anomaly,
+    IntentConfig,
+    OperationalSignals,
+    RunMetrics,
+    SeverityLevel,
+    SuppressionRule,
+)
 
 logger = logging.getLogger(__name__)
 

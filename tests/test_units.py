@@ -5,15 +5,14 @@ suite stays quick and deterministic.  Run with:  pytest tests/test_units.py
 """
 
 import sys
+
 sys.path.insert(0, ".")
 
-from schemas import ColumnSchema, Criticality, RunMetrics
-from observability.detection.statistical import compute_zscore, compute_psi
-from observability.detection.rules import _severity_from_deviation
-from schemas import SeverityLevel, ActionType, GateType, RiskTier
-from governance.policy import evaluate_gate
 from action.registry import BACKFILL_DEFINITION, get_action, is_blocked
-
+from governance.policy import evaluate_gate
+from observability.detection.rules import _severity_from_deviation
+from observability.detection.statistical import compute_psi, compute_zscore
+from schemas import ActionType, ColumnSchema, Criticality, GateType, RiskTier, RunMetrics, SeverityLevel
 
 # ── schema hash (schemas.py) ───────────────────────────────────────────────
 
@@ -109,12 +108,16 @@ def test_destructive_actions_are_not_registered():
 # ── extended coverage: validity / uniqueness / operational ─────────────────
 
 from datetime import datetime, timezone
-from schemas import (
-    IntentConfig, ColumnRange, NumericStats, RunMetrics, ColumnSchema,
-    OperationalSignals, JobStatus,
-)
-from observability.detection.rules import check_validity, check_uniqueness
+
 from observability.detection.operational import check_operational
+from observability.detection.rules import check_uniqueness, check_validity
+from schemas import (
+    ColumnRange,
+    IntentConfig,
+    JobStatus,
+    NumericStats,
+    OperationalSignals,
+)
 
 
 def _metrics(numeric_stats=None, duplicate_rate=0.0):
@@ -210,8 +213,11 @@ def test_evaluate_detection_units_are_per_run():
 # ── LLM contract failure path (no API tokens: client is mocked) ────────────
 
 from types import SimpleNamespace
+
 from reasoning.reporter import Reporter
-from schemas import Anomaly, CheckType as _CT, SeverityLevel as _SV, ReasoningContext
+from schemas import Anomaly, ReasoningContext
+from schemas import CheckType as _CT
+from schemas import SeverityLevel as _SV
 
 
 class _FakeMessages:

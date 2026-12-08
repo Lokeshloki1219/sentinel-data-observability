@@ -23,8 +23,18 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from schemas import JobStatus, OperationalSignals
 from config import config
+from pipeline.faults import FaultSpec, inject_fault
+from pipeline.ingest import generate_batch
+from pipeline.transform.transform import (
+    stage_cleaned,
+    stage_enriched,
+    stage_fraud_features,
+    stage_raw,
+)
+from schemas import JobStatus, OperationalSignals
+
+logger = logging.getLogger(__name__)
 
 
 def reference_now_for_day(day: int) -> datetime:
@@ -35,17 +45,6 @@ def reference_now_for_day(day: int) -> datetime:
     large freshness once the ``stale_data`` fault shifts ``step`` backwards.
     """
     return config.STEP_EPOCH + timedelta(hours=day * 24 + 24)
-
-from pipeline.ingest import generate_batch
-from pipeline.faults import FaultSpec, inject_fault
-from pipeline.transform.transform import (
-    stage_raw,
-    stage_cleaned,
-    stage_enriched,
-    stage_fraud_features,
-)
-
-logger = logging.getLogger(__name__)
 
 # ── Stage metadata ─────────────────────────────────────────────────────────
 

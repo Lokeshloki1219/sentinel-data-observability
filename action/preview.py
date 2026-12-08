@@ -16,8 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from schemas import ActionType, RiskTier
 from action.registry import get_action
+from schemas import ActionType, RiskTier
 
 
 @dataclass
@@ -62,9 +62,9 @@ def _preview_rerun_job(target: str, dataset: str) -> PreviewResult:
             f"a new run and goes through detection like any other."
         ),
         estimated_effect=(
-            f"A new run is produced.  If the original failure was transient, "
-            f"its metrics return to baseline and the incident auto-resolves; "
-            f"the original run's rows are not removed (quarantine them separately)."
+            "A new run is produced.  If the original failure was transient, "
+            "its metrics return to baseline and the incident auto-resolves; "
+            "the original run's rows are not removed (quarantine them separately)."
         ),
         reversible=False,
         risk_tier=RiskTier.safe,
@@ -101,9 +101,9 @@ def _preview_backfill(target: str, dataset: str) -> PreviewResult:
             f"existing batch for the specified window."
         ),
         estimated_effect=(
-            f"Data for the backfill window will be re-fetched and "
-            f"re-processed.  If the source data has been corrected, the "
-            f"anomaly should resolve after the backfill completes."
+            "Data for the backfill window will be re-fetched and "
+            "re-processed.  If the source data has been corrected, the "
+            "anomaly should resolve after the backfill completes."
         ),
         reversible=True,
         risk_tier=RiskTier.medium,

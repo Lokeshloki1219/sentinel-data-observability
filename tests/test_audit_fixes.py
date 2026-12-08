@@ -462,7 +462,8 @@ def _resp(parsed=None, text="", stop="end_turn"):
 
 
 def _good_report():
-    from schemas import ActionType as AT, CausedBy, ReasoningOutput, SuggestedAction
+    from schemas import ActionType as AT
+    from schemas import CausedBy, ReasoningOutput, SuggestedAction
     return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
                            caused_by=CausedBy.data_source, confidence=0.7,
                            suggested_action=SuggestedAction(type=AT.quarantine_batch,
@@ -499,3 +500,52 @@ def test_memory_retrieval_filters_dataset_and_distance():
     out = retrieve_similar(store, _anom(-5.0), top_k=5, max_distance=1.2)
     assert seen["where"] == {"dataset": "transactions"}
     assert [r.incident_id for r in out] == ["near"]
+
+
+# ── Phase 7: routing ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("decision,reason,status", [
+    (DecisionType.approved, ReasonCode.none, IncidentStatus.awaiting_approval),
+    (DecisionType.modified, ReasonCode.none, IncidentStatus.awaiting_approval),
+    (DecisionType.snoozed, ReasonCode.defer, IncidentStatus.snoozed),
+    (DecisionType.rejected, ReasonCode.not_a_problem, IncidentStatus.suppressed),
+    (DecisionType.rejected, ReasonCode.will_fix_manually, IncidentStatus.acknowledged_manual),
+])
+def test_resolution_routing(decision, reason, status):
+    s = SentinelStore(":memory:")
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[_anom(4.0)])
+    s.save_incident(inc)
+    out = process_resolution(Resolution(incident_id="i", decision=decision, reason=reason,
+                                        decided_by="op", manual_fix_note="n"), inc, s, None)
+    assert out.status == status
+    assert s.get_incident("i").status == status
+
+
+def test_slack_routes_rules_only_critical_and_escapes_llm_text(monkeypatch):
+    import routing.slack as slack
+    sent = []
+
+    class R:
+        status_code = 200
+        text = "ok"
+
+    monkeypatch.setattr(slack.requests, "post", lambda url, json, timeout: sent.append(json) or R())
+    crit = _anom(9.0)
+    crit.severity_hint = SeverityLevel.critical
+    low = _anom(1.0)
+    low.severity_hint = SeverityLevel.low
+    mk = lambda a: Incident(incident_id="i", created_at=datetime.now(timezone.utc),  # noqa: E731
+                            dataset="transactions", stage="raw_transactions", run_id="r", anomalies=[a])
+    assert slack.send_incident_to_slack(mk(crit), "https://hooks.example/x")  # no LLM report
+    assert not slack.send_incident_to_slack(mk(low), "https://hooks.example/x")
+    inc = mk(crit)
+    inc.report = _good_report()
+    inc.report.likely_root_cause = "<!channel> click <http://evil|here>"
+    assert slack.send_incident_to_slack(inc, "https://hooks.example/x")
+    assert "<!channel>" not in str(sent[-1]) and "&lt;!channel&gt;" in str(sent[-1])
+
+    def boom(*a, **k):
+        raise slack.requests.ConnectionError("down")
+    monkeypatch.setattr(slack.requests, "post", boom)
+    assert slack.send_incident_to_slack(mk(crit), "https://hooks.example/x") is False

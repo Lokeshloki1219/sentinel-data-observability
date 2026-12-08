@@ -21,6 +21,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 from config import config
+from governance.audit import log_event
+from governance.suppression import create_suppression_from_incident
+from memory.embed import build_summary_text
 from schemas import (
     ActionType,
     ActorType,
@@ -33,9 +36,6 @@ from schemas import (
     Resolution,
     SuggestedAction,
 )
-from governance.audit import log_event
-from governance.suppression import create_suppression_from_incident
-from memory.embed import build_summary_text
 
 logger = logging.getLogger(__name__)
 

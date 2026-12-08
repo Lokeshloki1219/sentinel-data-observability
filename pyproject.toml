@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Agentic data-pipeline observability system"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.11,<3.12"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     # --- Core ---
     "pydantic>=2.7,<3",
@@ -16,15 +16,10 @@ dependencies = [
     "duckdb>=1.1,<2",
     "numpy>=1.26,<2",
 
-    # --- Anomaly Detection / Statistics ---
-    "scipy>=1.13,<2",
-    "statsmodels>=0.14,<1",
-
     # --- LLM ---
-    "anthropic>=0.52,<1",
+    "anthropic>=0.111,<1",  # messages.parse + output_format (tested on 0.111)
 
-    # --- Embeddings (GPU-accelerated) ---
-    "sentence-transformers>=3.0,<4",
+    # --- Memory (Chroma's default all-MiniLM-L6-v2 embedder runs on ONNX Runtime) ---
     "chromadb>=1.0,<2",
 
     # --- Dashboard ---
@@ -33,15 +28,12 @@ dependencies = [
 
     # --- Routing ---
     "requests>=2.32,<3",
-
-    # --- Dev / Testing ---
-    "pytest>=8.2,<9",
-    "ruff>=0.5,<1",
 ]
 
 [project.optional-dependencies]
-gpu = [
-    "torch>=2.3,<3",
+dev = [
+    "pytest>=8.2,<9",
+    "ruff>=0.5,<1",
 ]
 viz = [
     "matplotlib>=3.8,<4",   # regenerate docs/*.png via `python -m evaluation.plots`
@@ -63,8 +55,13 @@ packages = [
     "routing",
     "dashboard",
     "evaluation",
-    "tests",
 ]
+
+# Top-level modules that live at the repo root (not inside a package).
+[tool.hatch.build.targets.wheel.force-include]
+"config.py" = "config.py"
+"schemas.py" = "schemas.py"
+"orchestrator.py" = "orchestrator.py"
 
 [tool.ruff]
 line-length = 120
@@ -72,6 +69,15 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+# Entry-point scripts put the repo root on sys.path before importing project modules.
+"dashboard/app.py" = ["E402"]
+"evaluation/*.py" = ["E402"]
+"scripts/*.py" = ["E402"]
+"tests/*.py" = ["E402"]
+# Dense matplotlib styling one-liners.
+"evaluation/plots.py" = ["E702"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

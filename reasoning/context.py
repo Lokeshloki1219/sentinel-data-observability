@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from config import config
 from schemas import (
     Anomaly,
     ColumnSchema,
@@ -19,7 +20,6 @@ from schemas import (
     ReasoningContext,
     RunMetrics,
 )
-from config import config
 
 
 def assemble_context(

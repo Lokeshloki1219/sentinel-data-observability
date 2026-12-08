@@ -18,45 +18,35 @@ if _root not in sys.path:
 import hmac
 import os
 
-import streamlit as st
 import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
-from datetime import datetime, timezone
 
+from action.executor import ActionExecutor
+from action.preview import preview_action
+from action.registry import ACTION_REGISTRY, get_action, is_blocked
 from config import config
+from dashboard.flow_graph import render_flow
+from governance.approval import execute_approved_action, process_resolution, snooze_expired, undo_action
+from governance.audit import verify_audit_chain
+from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
+from intent.parser import load_intent
+from memory.store import MemoryStore
+from observability.detection.engine import max_severity
+from observability.store import SentinelStore
+from orchestrator import process_run
+from pipeline.faults import FaultSpec
+from pipeline.flows import PIPELINE_STAGES, run_pipeline
 from schemas import (
     ActionType,
-    ActorType,
-    AuditEvent,
-    Criticality,
     DecisionType,
     GateType,
     Incident,
     IncidentStatus,
-    MemoryRecord,
-    Outcome,
     ReasonCode,
     Resolution,
-    ResolutionMethod,
-    RunMetrics,
-    SeverityLevel,
 )
-from memory.embed import build_summary_text
-from observability.store import SentinelStore
-from action.registry import get_action, is_blocked, ACTION_REGISTRY
-from action.preview import preview_action
-from action.executor import ActionExecutor
-from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from governance.approval import execute_approved_action, process_resolution, snooze_expired, undo_action
-from governance.audit import log_event, verify_audit_chain
-from memory.store import MemoryStore
-from intent.parser import load_intent
-from pipeline.flows import PIPELINE_STAGES, run_pipeline
-from pipeline.faults import FaultSpec
-from orchestrator import process_run
-from observability.detection.engine import max_severity
-from dashboard.flow_graph import render_flow
-import streamlit.components.v1 as components
 
 # Pipeline lineage (stage order + display labels) for the flow graph.
 _STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
@@ -224,7 +214,8 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     c1, c2, c3 = st.columns([3, 1, 1])
     fault_label = c1.selectbox("Inject fault", list(_FAULT_PRESETS.keys()), key="flow_fault")
     use_llm = c2.checkbox("LLM report", value=False, key="flow_use_llm",
-                          help="Generate an LLM root-cause report (needs ANTHROPIC_API_KEY + credits). Off = fast, rules-only runs.")
+                          help="Generate an LLM root-cause report (needs ANTHROPIC_API_KEY + credits). "
+                               "Off = fast, rules-only runs.")
     run_clicked = c3.button("▶ Run a batch", key="flow_run", use_container_width=True)
 
     if run_clicked:
@@ -392,7 +383,6 @@ def _render_health_timeline(store: SentinelStore):
             cols = st.columns(min(len(latest.null_rate), 4))
             for i, (col_name, rate) in enumerate(latest.null_rate.items()):
                 with cols[i % len(cols)]:
-                    color = "normal" if rate < 0.05 else "inverse"
                     st.metric(col_name, f"{rate:.2%}", delta=None)
 
 

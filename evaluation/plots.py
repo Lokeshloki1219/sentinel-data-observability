@@ -22,6 +22,7 @@ if _root not in sys.path:
     sys.path.insert(0, _root)
 
 import matplotlib
+
 matplotlib.use("Agg")  # headless / CI-safe
 import matplotlib.pyplot as plt
 
@@ -71,7 +72,7 @@ def _degradation_curve(d: dict, out: Path) -> None:
 
 def _flow_preview(out: Path) -> None:
     """Static preview of the animated Pipeline Flow tab (stand-in for a GIF)."""
-    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
     fig, ax = plt.subplots(figsize=(11, 3.4))
     ax.set_xlim(0, 12); ax.set_ylim(0, 4); ax.axis("off")
 
@@ -119,7 +120,7 @@ def make_demo_gif(out: str = "docs/demo.gif", frames: int = 48, fps: int = 16) -
     """
     import numpy as np
     from matplotlib import animation
-    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+    from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
     nodes = [("PaySim", 0.6, _GREEN), ("raw", 2.6, _GREEN), ("cleaned", 4.6, _GREEN),
              ("enriched", 6.6, _RED), ("fraud_features", 8.7, _AMBER),

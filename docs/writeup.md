@@ -15,7 +15,7 @@ diagnose and fix everything from scratch, every time.
 
 Sentinel learns the normal behaviour of each pipeline run and watches **two signal streams
 together** — the *data* itself and the pipeline's *operational state* (job status,
-duration, retries) — detects statistical anomalies without hand-written rules, and uses an
+duration, retries) — detects anomalies with rule-based and statistical checks driven by a declarative intent file, and uses an
 LLM to **correlate symptoms with causes** into a structured incident report. For a small
 set of safe, reversible actions it can carry out the fix **once a human approves**, then
 records the outcome to improve future responses.
@@ -119,8 +119,10 @@ suppression demo is where the loop is exercised.)
 (the 6 original + validity, uniqueness, oom, timeout, retry_storm) score **1.00 / 1.00 / 1.00**
 with **0** false positives — but these are *deliberately obvious*, and a run counts as a true
 positive only when the **matching check-type** fires (not just any anomaly), so this confirms
-correctness rather than proving sensitivity. Latency ≤ 1 run for high/critical (2 for
-low/medium by debounce).
+correctness rather than proving sensitivity. Detection latency is measured by re-injecting a
+fault on consecutive runs until it escalates: every scenario escalated on its first faulty run
+(latency 0), as expected for faults this large; low/medium anomalies need 2 consecutive runs
+by debounce.
 
 **LLM reasoning** (`--use-llm`, Sonnet — `data/eval_results_llm.json`): root-cause **attribution
 0.82 overall / 1.00 on operational-cause faults** (the cross-signal RCA correctly blames the

@@ -5,21 +5,27 @@ Run with:  python tests/smoke_test_extended.py  (or pytest)
 """
 
 import sys
+
 sys.path.insert(0, ".")
 
-from pipeline.flows import run_pipeline
-from pipeline.faults import FaultSpec
-from observability.store import SentinelStore
+from action.executor import ActionExecutor
+from action.registry import get_action
+from governance.approval import process_resolution
+from governance.policy import evaluate_gate
 from intent.parser import load_intent
 from memory.store import MemoryStore
+from observability.store import SentinelStore
 from orchestrator import process_run
+from pipeline.faults import FaultSpec
+from pipeline.flows import run_pipeline
 from schemas import (
-    ActionType, DecisionType, GateType, IncidentStatus, ReasonCode, Resolution,
+    ActionType,
+    DecisionType,
+    GateType,
+    IncidentStatus,
+    ReasonCode,
+    Resolution,
 )
-from action.registry import get_action
-from action.executor import ActionExecutor
-from governance.policy import evaluate_gate
-from governance.approval import process_resolution
 
 
 def _seed_incident(store, memory, intent):

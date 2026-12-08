@@ -51,8 +51,14 @@ flowchart TD
 ```
 
 `orchestrator.py::process_run` is the glue that runs this whole cycle for one completed
-pipeline run (Spec §10): detect-before-persist → group → retrieve → reason → create
-incident → audit → gate → route → auto-resolve.
+pipeline run (Spec §10): detect-before-persist (anomalous runs are stored with
+`baseline_ok = false` so they never become baseline) → group into **one incident per run**
+(most upstream stage first; a symptom already tracked by an open incident is attached to it
+instead) → retrieve → reason → create incident → audit → gate → route → auto-resolve.
+
+Trust boundaries: LLM output is untrusted (action targets must be a pipeline stage, enforced
+in the orchestrator and again in the executor and store); every human decision carries an
+operator name; the audit log is hash-chained.
 
 ## The operating loop
 
@@ -61,11 +67,11 @@ flowchart LR
     O["Observe<br/>(2 signal streams + debounce)"] --> R["Reason<br/>(LLM + memory + ops context)"]
     R --> P["Propose<br/>(incident report + suggested action)"]
     P --> A{"Resolve?<br/>(human, gated by risk tier)"}
-    A -->|approve / modify| ACT["Act<br/>(reversible action)"]
+    A -->|"approve / modify<br/>(+ typed confirmation)"| ACT["Act → status acted<br/>(quarantine: undoable · rerun)"]
     A -->|"reject (reason-coded)"| MEM["Remember<br/>(suppression / manual note / negative signal)"]
     ACT --> MEM
     MEM --> W["Watch next runs"]
-    W -->|metric back to baseline| AUTO["Auto-resolve<br/>(Outcome + MemoryRecord)"]
+    W -->|"every anomaly clears<br/>(same detection rules)"| AUTO["Auto-resolve<br/>(Outcome + MemoryRecord)"]
     AUTO --> O
     W --> O
 ```

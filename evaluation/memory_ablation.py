@@ -8,6 +8,7 @@ incidents (memory ablation study).
 from __future__ import annotations
 
 from typing import Dict, List, Optional
+
 from evaluation.report_rubric import evaluate_report_quality
 
 

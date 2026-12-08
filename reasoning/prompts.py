@@ -13,7 +13,6 @@ from typing import Any, Dict, List
 
 from schemas import ReasoningContext
 
-
 # ── System Prompt ──────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT: str = """\

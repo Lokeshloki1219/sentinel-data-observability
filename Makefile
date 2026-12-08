@@ -5,8 +5,8 @@ PY ?= python
 
 .PHONY: install test eval plots demo seed lint
 
-install:            ## editable install with plotting extra
-	pip install -e ".[viz]"
+install:            ## editable install with dev + plotting extras
+	pip install -e ".[dev,viz]"
 
 test:               ## run the test suite
 	pytest -q

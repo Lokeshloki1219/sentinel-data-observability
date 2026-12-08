@@ -26,6 +26,7 @@ from typing import List
 import numpy as np
 
 from config import config
+from observability.detection.statistical import compute_zscore
 from schemas import (
     Anomaly,
     CheckType,
@@ -34,7 +35,6 @@ from schemas import (
     OperationalSignals,
     SeverityLevel,
 )
-from observability.detection.statistical import compute_zscore
 
 logger = logging.getLogger(__name__)
 

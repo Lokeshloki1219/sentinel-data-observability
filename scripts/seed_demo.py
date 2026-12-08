@@ -31,12 +31,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from config import config
-from pipeline.flows import run_pipeline
-from intent.parser import load_intent
-from observability.store import SentinelStore
-from memory.store import MemoryStore
-from orchestrator import process_run
 from evaluation.run_experiments import FAULT_SCENARIOS
+from intent.parser import load_intent
+from memory.store import MemoryStore
+from observability.store import SentinelStore
+from orchestrator import process_run
+from pipeline.flows import run_pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("seed_demo")

@@ -104,7 +104,8 @@ _TEMPLATE = r"""
   window.addEventListener('resize', resize);
 
   // worst severity across stages -> taints downstream pipe + detection
-  function worstUpTo(stageNo){ let w=0; for(let i=0;i<=stageNo && i<STAGES.length;i++) w=Math.max(w,sev(STAGES[i].status)); return w; }
+  function worstUpTo(stageNo){
+    let w=0; for(let i=0;i<=stageNo && i<STAGES.length;i++) w=Math.max(w,sev(STAGES[i].status)); return w; }
   const colorForRank = r => r===2?C.red : r===1?C.amber : C.flow;
 
   // ── particles ─────────────────────────────────────────────────────────

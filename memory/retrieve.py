@@ -12,8 +12,8 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from config import config
-from schemas import Anomaly, MemoryRecord
 from memory.store import MemoryStore
+from schemas import Anomaly, MemoryRecord
 
 logger = logging.getLogger(__name__)
 

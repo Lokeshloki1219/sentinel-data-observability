@@ -22,7 +22,17 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from action.registry import get_action, is_blocked
 from config import config
+from governance.audit import log_event
+from governance.policy import evaluate_gate
+from governance.resolution import check_auto_resolution
+from memory.retrieve import retrieve_similar
+from observability.detection.engine import group_related, max_severity, run_detection
+from observability.metrics import compute_metrics
+from reasoning.context import assemble_context
+from reasoning.reporter import Reporter
+from routing.slack import send_incident_to_slack
 from schemas import (
     ActionType,
     Anomaly,
@@ -32,16 +42,6 @@ from schemas import (
     IntentConfig,
     ReasoningOutput,
 )
-from observability.metrics import compute_metrics
-from observability.detection.engine import group_related, max_severity, run_detection
-from memory.retrieve import retrieve_similar
-from reasoning.context import assemble_context
-from reasoning.reporter import Reporter
-from action.registry import get_action, is_blocked
-from governance.policy import evaluate_gate
-from governance.audit import log_event
-from governance.resolution import check_auto_resolution
-from routing.slack import send_incident_to_slack
 
 logger = logging.getLogger(__name__)
 

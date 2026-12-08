@@ -21,6 +21,10 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from config import config
+from observability.detection.statistical import (
+    compute_psi,
+    compute_zscore,
+)
 from schemas import (
     Anomaly,
     CheckType,
@@ -28,10 +32,6 @@ from schemas import (
     IntentConfig,
     RunMetrics,
     SeverityLevel,
-)
-from observability.detection.statistical import (
-    compute_psi,
-    compute_zscore,
 )
 
 logger = logging.getLogger(__name__)

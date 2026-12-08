@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import hmac
 
+from action.registry import is_blocked
 from schemas import (
     ActionDefinition,
     Criticality,
     GateType,
     RiskTier,
 )
-from action.registry import is_blocked
 
 
 def evaluate_gate(

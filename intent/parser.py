@@ -14,8 +14,8 @@ from typing import Dict
 
 import yaml
 
-from schemas import IntentConfig, ExpectedVolume
 from config import config
+from schemas import ExpectedVolume, IntentConfig
 
 logger = logging.getLogger(__name__)
 

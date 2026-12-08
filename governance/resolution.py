@@ -16,6 +16,17 @@ from functools import lru_cache
 from typing import List, Optional
 
 from config import config
+from governance.audit import log_event
+from memory.embed import build_summary_text
+from observability.detection.operational import check_operational
+from observability.detection.rules import (
+    check_distribution,
+    check_freshness,
+    check_null_rate,
+    check_uniqueness,
+    check_validity,
+    check_volume,
+)
 from schemas import (
     Anomaly,
     AuditEvent,
@@ -27,17 +38,6 @@ from schemas import (
     Outcome,
     ResolutionMethod,
     RunMetrics,
-)
-from governance.audit import log_event
-from memory.embed import build_summary_text
-from observability.detection.operational import check_operational
-from observability.detection.rules import (
-    check_distribution,
-    check_freshness,
-    check_null_rate,
-    check_uniqueness,
-    check_validity,
-    check_volume,
 )
 
 logger = logging.getLogger(__name__)

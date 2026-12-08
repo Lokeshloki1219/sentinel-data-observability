@@ -2,13 +2,14 @@
 
 [![tests](https://github.com/Lokeshloki1219/sentinel-data-observability/actions/workflows/tests.yml/badge.svg)](https://github.com/Lokeshloki1219/sentinel-data-observability/actions/workflows/tests.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![python: 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](pyproject.toml)
+[![python: 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
 
 **An LLM-powered agentic data-pipeline observability system.**
 
 Sentinel sits alongside a running data pipeline and watches **two signal streams together** —
 the **data** produced by each run and the **operational state** of the pipeline jobs. It
-detects anomalies without hand-written rules, uses an LLM to **correlate symptoms with
+detects anomalies with rule-based and statistical checks (z-score, PSI, SLAs) driven by a
+declarative per-dataset **intent** file, uses an LLM to **correlate symptoms with
 causes** into a structured incident report, and — for a small set of safe, reversible
 actions — executes a fix **only after explicit human approval**. Every incident, decision,
 and outcome is remembered, so diagnoses improve over time.
@@ -109,10 +110,10 @@ flowchart LR
 ## Quick start
 
 ```bash
-# 1. Create the environment and install (Python 3.11)
+# 1. Create the environment and install (Python 3.11 or 3.12)
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e .            # add ".[gpu]" for CUDA-accelerated embeddings
+pip install -e ".[dev]"     # add ",viz" to regenerate the charts
 
 # 2. (optional) configure — only needed for LLM reports / Slack
 copy .env.example .env      # set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
@@ -125,8 +126,31 @@ streamlit run dashboard/app.py
 ```
 
 The dashboard shows the **health timeline**, an **incident feed** with the report and
-**Approve / Reject (reason-coded) / Modify / Snooze** controls plus an action preview, and
-the **audit log**.
+**Approve / Reject (reason-coded) / Modify / Snooze / Undo** controls plus an action preview
+(a real dry run: how many rows would move), and the **audit log** with a hash-chain integrity
+check.
+
+**What "Approve" does.** Approving runs the action (quarantine or a real re-run of that day)
+after any required typed confirmation. A successful action moves the incident to **acted**,
+not resolved: it is marked **resolved** only when the following runs show every anomaly in it
+has cleared, judged by the same detection rules. A failed action leaves the incident awaiting
+approval and is audited as `action_failed`. Quarantine can be undone; a re-run cannot.
+
+## Security and operations
+
+- **Action targets are allow-listed.** An action may only name a pipeline stage. LLM output
+  is treated as untrusted data and an off-list target is replaced by the incident's stage
+  (and recorded in the audit log). Quarantine/restore are single transactions.
+- **Operator identity.** Every decision needs an operator name, recorded in the resolution
+  and audit log. Set `SENTINEL_DASHBOARD_PASSWORD` to put the dashboard behind a shared
+  password. This is a gate for a local or small-team deployment, not per-user auth: put
+  a real SSO proxy in front for anything shared.
+- **Tamper-evident audit log.** Each entry stores the SHA-256 of the previous entry; the
+  Audit tab verifies the chain. It detects edits and deletions inside the log, not truncation
+  of its tail (that needs an external anchor).
+- **One writer at a time.** DuckDB allows a single writing process. Don't run
+  `seed_demo.py` / the evaluation against `data/sentinel.duckdb` while the dashboard has it
+  open; the store reports a clear error if the file is locked.
 
 ## Evaluation
 
@@ -199,8 +223,12 @@ pytest -q
 ```
 
 Covers the end-to-end control loop, the action/governance round-trip
-(quarantine + undo, suppression, gating, debounce), and fast unit tests for the core
-primitives (schema hash, z-score, PSI, severity mapping, gate policy).
+(quarantine + undo, suppression, gating, debounce), fast unit tests for the core
+primitives (schema hash, z-score, PSI, severity mapping, gate policy), and
+`tests/test_audit_fixes.py`: one regression test per audit finding (target allow-list,
+transaction rollback, audit-chain tampering, auto-resolution, scoped suppression, one
+incident per run, baseline exclusion, reporter failure modes, Slack escaping). CI runs
+`ruff check .` and `pytest` on Python 3.11 and 3.12.
 
 ## Dataset
 
@@ -214,8 +242,24 @@ Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_sco
 |----------|--------------|---------|
 | `ANTHROPIC_API_KEY` | LLM reasoning (`--use-llm`) | — |
 | `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
+| `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
 | `SENTINEL_DB_URL` | warehouse location | `data/sentinel.duckdb` |
+| `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
+| `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `SENTINEL_ENV` | `dev` / `eval` | `dev` |
+
+## Limitations
+
+- **Synthetic data only.** Every number here comes from a synthetic PaySim-style generator
+  and injected faults. Nothing has been measured on a production pipeline.
+- **Small evaluation.** 11 labelled fault scenarios; the confidence intervals are wide, and
+  the report-quality rubric is a keyword heuristic, not human grading.
+- **Single process, single dataset in the demo.** DuckDB is single-writer and the dashboard
+  is a Streamlit app, not a multi-user service.
+- **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's own
+  re-run). `backfill` is defined but blocked until it has an executor.
+- **Freshness needs a timestamp.** If a batch carries no event time, freshness is reported
+  as unknown and that check is skipped.
 
 ## Docs
 
