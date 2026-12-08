@@ -34,7 +34,7 @@ from schemas import (
     SeverityLevel,
 )
 from observability.metrics import compute_metrics
-from observability.detection.engine import run_detection, group_related
+from observability.detection.engine import group_related, max_severity, run_detection
 from memory.retrieve import retrieve_similar
 from reasoning.context import assemble_context
 from reasoning.reporter import Reporter
@@ -46,24 +46,8 @@ from routing.slack import send_incident_to_slack
 
 logger = logging.getLogger(__name__)
 
-_SEVERITY_RANK = {
-    SeverityLevel.low: 0,
-    SeverityLevel.medium: 1,
-    SeverityLevel.high: 2,
-    SeverityLevel.critical: 3,
-}
-
 # Action types that never require an approval gate (no real action proposed).
 _NON_ACTIONABLE = {ActionType.none, ActionType.manual}
-
-
-def _max_severity(anomalies: List[Anomaly]) -> SeverityLevel:
-    """Return the highest ``severity_hint`` across *anomalies* (rules-only)."""
-    return max(
-        (a.severity_hint for a in anomalies),
-        key=lambda s: _SEVERITY_RANK[s],
-        default=SeverityLevel.low,
-    )
 
 
 def process_run(
@@ -105,6 +89,9 @@ def process_run(
     run_id: str = manifest["run_id"]
     dataset = intent.dataset
     reference_now: datetime = manifest.get("reference_now") or datetime.now(timezone.utc)
+
+    store.save_run(run_id, dataset, manifest.get("day"), bool(manifest.get("fault_injected")),
+                   rerun_of=manifest.get("rerun_of"))
 
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
@@ -165,9 +152,9 @@ def process_run(
                 logger.exception("Slack routing failed for incident %s", incident.incident_id)
 
     # ── 4. Auto-resolution sweep ────────────────────────────────────────────
-    if auto_resolve and memory_store is not None:
+    if auto_resolve:
         try:
-            resolved = check_auto_resolution(store, memory_store)
+            resolved = check_auto_resolution(store, memory_store, intent=intent)
             if resolved:
                 logger.info("Auto-resolved %d incident(s): %s", len(resolved), resolved)
         except Exception:
@@ -268,7 +255,7 @@ def _build_incident(
         incident_id=incident.incident_id,
         detail={
             "anomaly_count": len(group),
-            "severity": (report.severity.value if report else _max_severity(group).value),
+            "severity": (report.severity.value if report else max_severity(group).value),
             "status": incident.status.value,
             **({"llm_target_rewritten": target_rewrite} if target_rewrite else {}),
         },

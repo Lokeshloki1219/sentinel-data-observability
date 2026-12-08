@@ -99,7 +99,7 @@ def run_detection(
         raw_anomalies.append(schema_anom)
 
     raw_anomalies.extend(
-        check_distribution(metrics, history, intent.key_columns)
+        check_distribution(metrics, history, intent.key_columns, intent.criticality)
     )
 
     raw_anomalies.extend(check_validity(metrics, intent))
@@ -117,6 +117,8 @@ def run_detection(
         )
 
     if not raw_anomalies:
+        # A clean run breaks every streak — debounce means *consecutive* runs.
+        store.clear_anomaly_streaks(metrics.dataset, metrics.stage, keep_metrics=[])
         logger.debug(
             "No anomalies detected for %s/%s run=%s",
             metrics.dataset,
@@ -150,6 +152,20 @@ def run_detection(
         metrics.stage,
     )
     return escalated
+
+
+_SEVERITY_RANK: Dict[SeverityLevel, int] = {
+    SeverityLevel.low: 0,
+    SeverityLevel.medium: 1,
+    SeverityLevel.high: 2,
+    SeverityLevel.critical: 3,
+}
+
+
+def max_severity(anomalies: List[Anomaly]) -> SeverityLevel:
+    """Highest ``severity_hint`` across *anomalies* (rules-only severity)."""
+    return max((a.severity_hint for a in anomalies), key=_SEVERITY_RANK.__getitem__,
+               default=SeverityLevel.low)
 
 
 # ── Debounce ───────────────────────────────────────────────────────────────
@@ -223,57 +239,21 @@ def drop_suppressed(
     anomalies: List[Anomaly],
     rules: List[SuppressionRule],
 ) -> List[Anomaly]:
-    """Remove anomalies that match an active suppression rule.
+    """Remove anomalies that an active (unexpired, in-scope) suppression rule covers.
 
-    A rule matches when **all** of the following are true:
-
-    * ``rule.match.metric`` equals ``anomaly.metric``  (or is ``"*"``).
-    * ``rule.match.check_type`` equals ``anomaly.check_type.value``
-      (or is ``"*"``).
-    * ``rule.effect`` is ``suppress``.
+    Matching semantics live in :func:`governance.suppression.rule_suppresses`.
     """
+    from governance.suppression import rule_suppresses  # lazy: avoid import cycle
+
     if not rules:
         return anomalies
-
     kept: List[Anomaly] = []
     for anomaly in anomalies:
-        suppressed = False
-        for rule in rules:
-            metric_match = (
-                rule.match.metric == anomaly.metric or rule.match.metric == "*"
-            )
-            type_match = (
-                rule.match.check_type == anomaly.check_type.value
-                or rule.match.check_type == "*"
-            )
-            if not (metric_match and type_match):
-                continue
-
-            if rule.effect.value == "suppress":
-                logger.info(
-                    "Suppressed anomaly %s by rule %s",
-                    anomaly.anomaly_id,
-                    rule.rule_id,
-                )
-                suppressed = True
-                break
-
-            # raise_threshold: drop the anomaly unless its deviation now
-            # exceeds the raised threshold carried in rule.param.
-            if rule.effect.value == "raise_threshold" and rule.param is not None:
-                if abs(anomaly.deviation) < rule.param:
-                    logger.info(
-                        "Anomaly %s below raised threshold %.3f (rule %s) — dropped",
-                        anomaly.anomaly_id,
-                        rule.param,
-                        rule.rule_id,
-                    )
-                    suppressed = True
-                    break
-
-        if not suppressed:
+        hit = next((r for r in rules if rule_suppresses(r, anomaly)), None)
+        if hit is not None:
+            logger.info("Suppressed anomaly %s (%s) by rule %s", anomaly.anomaly_id, anomaly.metric, hit.rule_id)
+        else:
             kept.append(anomaly)
-
     return kept
 
 
@@ -285,13 +265,6 @@ def _dedup(anomalies: List[Anomaly]) -> List[Anomaly]:
 
     When duplicates exist the one with the highest severity wins.
     """
-    _SEVERITY_RANK: Dict[SeverityLevel, int] = {
-        SeverityLevel.low: 0,
-        SeverityLevel.medium: 1,
-        SeverityLevel.high: 2,
-        SeverityLevel.critical: 3,
-    }
-
     best: Dict[Tuple[str, str, str], Anomaly] = {}
     for a in anomalies:
         key = (a.dataset, a.metric, a.run_id)

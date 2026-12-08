@@ -150,8 +150,8 @@ def check_volume(
     ev = intent.expected_volume
     if ev is not None:
         if metrics.row_count < ev.min_rows or metrics.row_count > ev.max_rows:
-            if metrics.row_count < ev.min_rows:
-                deviation = (ev.min_rows - metrics.row_count) / max(ev.min_rows, 1)
+            if metrics.row_count < ev.min_rows:  # negative = too few rows (sign carries direction)
+                deviation = -(ev.min_rows - metrics.row_count) / max(ev.min_rows, 1)
             else:
                 deviation = (metrics.row_count - ev.max_rows) / max(ev.max_rows, 1)
             severity = _severity_from_deviation(deviation * 5, intent.criticality)
@@ -292,6 +292,7 @@ def check_distribution(
     metrics: RunMetrics,
     history: List[RunMetrics],
     key_columns: List[str],
+    criticality: Criticality = Criticality.medium,
 ) -> List[Anomaly]:
     """Detect distribution shifts in numeric and categorical key columns.
 
@@ -327,7 +328,7 @@ def check_distribution(
         if abs(z) < 3.0:  # spec §11: treat a ≥3σ median shift as drift
             continue
 
-        severity = _severity_from_deviation(z, Criticality.medium)
+        severity = _severity_from_deviation(z, criticality)
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,
@@ -367,7 +368,7 @@ def check_distribution(
             continue
 
         deviation = psi / 0.20  # normalise so the 0.20 threshold → 1.0
-        severity = _severity_from_deviation(deviation, Criticality.medium)
+        severity = _severity_from_deviation(deviation, criticality)
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,

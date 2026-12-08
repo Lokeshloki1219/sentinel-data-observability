@@ -2,27 +2,36 @@
 Sentinel — Governance: Reason-coded Approval Routing (§7.9).
 
 Implements all 4 resolution reason routes:
-  - not_a_problem → SuppressionRule + mark suppressed
+  - not_a_problem → narrow, expiring SuppressionRules + mark suppressed
   - will_fix_manually → store note to Memory + mark acknowledged_manual
   - wrong_diagnosis → keep open + negative retrieval signal to Memory
-  - defer → mark snoozed
+  - defer → mark snoozed until ``now + SNOOZE_HOURS``
+
+and the approve path: :func:`execute_approved_action` runs the action and only
+marks the incident ``acted`` when the executor reports success.  Nothing is ever
+marked resolved here — the auto-resolution detector confirms the fix on later runs.
+Every decision is appended to the resolution history, so an incident can be
+decided on more than once (snooze → approve, wrong diagnosis → approve, …).
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict
 
+from config import config
 from schemas import (
-    AuditEvent,
+    ActionType,
     ActorType,
+    AuditEvent,
     DecisionType,
     Incident,
     IncidentStatus,
     MemoryRecord,
     ReasonCode,
     Resolution,
+    SuggestedAction,
 )
 from governance.audit import log_event
 from governance.suppression import create_suppression_from_incident
@@ -37,24 +46,10 @@ def process_resolution(
     store,
     memory_store,
 ) -> Incident:
-    """Process a human resolution decision and route by reason code.
-
-    Implements the full 4-way routing described in spec §7.9.
-
-    Args:
-        resolution: The human decision with reason code.
-        incident: The incident being resolved.
-        store: SentinelStore for persistence.
-        memory_store: MemoryStore for vector DB operations.
-
-    Returns:
-        The updated Incident with new status.
-    """
-    # 1. Persist the resolution itself
+    """Record a human decision and route it by decision/reason code."""
     incident.resolution = resolution
     store.save_resolution(resolution)
 
-    # 2. Audit the resolution
     log_event(
         store,
         event=AuditEvent.resolution_recorded,
@@ -67,23 +62,83 @@ def process_resolution(
         actor=ActorType.human,
     )
 
-    # 3. Route by decision type
     if resolution.decision in (DecisionType.approved, DecisionType.modified):
+        # Approval alone changes nothing; execute_approved_action sets `acted`.
         incident.status = IncidentStatus.awaiting_approval
-        logger.info(
-            "Incident %s: approved (decision=%s) — ready for executor.",
-            incident.incident_id,
-            resolution.decision.value,
-        )
     elif resolution.decision == DecisionType.rejected:
         _route_rejection(resolution, incident, store, memory_store)
     elif resolution.decision == DecisionType.snoozed:
-        incident.status = IncidentStatus.snoozed
-        logger.info("Incident %s: snoozed (defer).", incident.incident_id)
+        _snooze(incident)
 
-    # 4. Persist updated incident
     store.update_incident(incident)
     return incident
+
+
+def _snooze(incident: Incident) -> None:
+    incident.status = IncidentStatus.snoozed
+    incident.snoozed_until = datetime.now(timezone.utc) + timedelta(hours=config.SNOOZE_HOURS)
+    logger.info("Incident %s snoozed until %s", incident.incident_id, incident.snoozed_until)
+
+
+def snooze_expired(incident: Incident, now=None) -> bool:
+    """True when a snoozed incident should re-surface."""
+    if incident.status != IncidentStatus.snoozed or incident.snoozed_until is None:
+        return incident.status == IncidentStatus.snoozed
+    until = incident.snoozed_until
+    until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
+    return (now or datetime.now(timezone.utc)) >= until
+
+
+def execute_approved_action(
+    incident: Incident,
+    action_type: ActionType,
+    target: str,
+    executor,
+    store,
+    operator: str,
+) -> Dict[str, Any]:
+    """Run an approved action; mark ``acted`` only if it actually succeeded."""
+    result = executor.execute(action_type, target, incident.run_id)
+    detail = {**result, "operator": operator}
+    if result.get("success"):
+        incident.status = IncidentStatus.acted
+        incident.executed_action = SuggestedAction(type=action_type, target=target,
+                                                   rationale=f"approved by {operator}")
+        log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
+    else:
+        incident.status = IncidentStatus.awaiting_approval
+        log_event(store, AuditEvent.action_failed, incident.incident_id, detail, actor=ActorType.human)
+    store.update_incident(incident)
+    return result
+
+
+def undo_action(
+    incident: Incident,
+    action_type: ActionType,
+    target: str,
+    executor,
+    store,
+    operator: str,
+) -> Dict[str, Any]:
+    """Reverse an executed (reversible) action and return the incident to approval."""
+    result = executor.undo(action_type, target, incident.run_id)
+    if result.get("success"):
+        incident.status = IncidentStatus.awaiting_approval
+        store.update_incident(incident)
+        log_event(store, AuditEvent.action_undone, incident.incident_id,
+                  {**result, "operator": operator}, actor=ActorType.human)
+    return result
+
+
+def _memory_record(incident: Incident, summary: str) -> MemoryRecord:
+    return MemoryRecord(
+        incident_id=incident.incident_id,
+        dataset=incident.dataset,
+        check_type=incident.anomalies[0].check_type.value if incident.anomalies else "unknown",
+        summary_text=summary,
+        report=incident.report,
+        outcome=incident.outcome,
+    )
 
 
 def _route_rejection(
@@ -93,72 +148,36 @@ def _route_rejection(
     memory_store,
 ) -> None:
     """Route a rejection by its reason code (§7.9)."""
-
     reason = resolution.reason
 
-    # ── not_a_problem → suppression ────────────────────────────────
     if reason == ReasonCode.not_a_problem:
-        rule = create_suppression_from_incident(incident, store)
+        rules = create_suppression_from_incident(incident, store)
+        # The pattern is accepted as normal: let these runs back into the baseline.
+        if hasattr(store, "set_baseline_ok"):
+            for stage in {a.stage for a in incident.anomalies}:
+                store.set_baseline_ok(incident.run_id, stage, True)
         incident.status = IncidentStatus.suppressed
-        logger.info(
-            "Incident %s: not_a_problem — created SuppressionRule %s, marked suppressed.",
-            incident.incident_id,
-            rule.rule_id,
-        )
+        logger.info("Incident %s: not_a_problem — %d scoped rule(s).", incident.incident_id, len(rules))
 
-    # ── will_fix_manually → memory note ────────────────────────────
     elif reason == ReasonCode.will_fix_manually:
         incident.status = IncidentStatus.acknowledged_manual
-        # Build summary including the manual fix note and store to memory
         summary = build_summary_text(incident)
         if resolution.manual_fix_note:
             summary += f"\n\nManual fix note: {resolution.manual_fix_note}"
+        if memory_store is not None:
+            memory_store.add_record(_memory_record(incident, summary))
 
-        record = MemoryRecord(
-            incident_id=incident.incident_id,
-            dataset=incident.dataset,
-            check_type=incident.anomalies[0].check_type.value if incident.anomalies else "unknown",
-            summary_text=summary,
-            report=incident.report,
-            outcome=incident.outcome,
-        )
-        memory_store.add_record(record)
-        logger.info(
-            "Incident %s: will_fix_manually — stored note to memory, marked acknowledged_manual.",
-            incident.incident_id,
-        )
-
-    # ── wrong_diagnosis → negative signal ──────────────────────────
     elif reason == ReasonCode.wrong_diagnosis:
-        incident.status = IncidentStatus.open  # keep open
-        # Record a NEGATIVE retrieval signal so the LLM learns what NOT to diagnose
+        incident.status = IncidentStatus.open  # keep open; a new decision can follow
         summary = build_summary_text(incident)
         summary += "\n\n[NEGATIVE SIGNAL] This diagnosis was marked as WRONG by a human reviewer."
+        if memory_store is not None:
+            memory_store.add_record(_memory_record(incident, summary), is_negative=True)
 
-        record = MemoryRecord(
-            incident_id=incident.incident_id,
-            dataset=incident.dataset,
-            check_type=incident.anomalies[0].check_type.value if incident.anomalies else "unknown",
-            summary_text=summary,
-            report=incident.report,
-            outcome=incident.outcome,
-        )
-        memory_store.add_record(record, is_negative=True)
-        logger.info(
-            "Incident %s: wrong_diagnosis — negative signal written to memory, kept open.",
-            incident.incident_id,
-        )
-
-    # ── defer → snoozed ───────────────────────────────────────────
     elif reason == ReasonCode.defer:
-        incident.status = IncidentStatus.snoozed
-        logger.info("Incident %s: defer — marked snoozed.", incident.incident_id)
+        _snooze(incident)
 
     else:
-        # Default: just mark rejected
         incident.status = IncidentStatus.rejected
-        logger.warning(
-            "Incident %s: unrecognized reason '%s' — marked rejected.",
-            incident.incident_id,
-            reason.value,
-        )
+        logger.warning("Incident %s: unrecognized reason '%s' — marked rejected.",
+                       incident.incident_id, reason.value)

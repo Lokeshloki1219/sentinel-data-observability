@@ -147,3 +147,187 @@ def test_llm_target_is_sanitized_at_trust_boundary():
     assert incs
     for inc in incs:
         assert inc.report.suggested_action.target == inc.stage
+
+
+# ── Phase 2: governance correctness ──────────────────────────────────────
+
+import logging  # noqa: E402
+
+from governance.approval import execute_approved_action, process_resolution, undo_action  # noqa: E402
+from governance.resolution import check_auto_resolution  # noqa: E402
+from governance.suppression import create_suppression_from_incident, rule_suppresses  # noqa: E402
+from schemas import (  # noqa: E402
+    Anomaly,
+    CheckType,
+    DecisionType,
+    IncidentStatus,
+    ReasonCode,
+    Resolution,
+    SeverityLevel,
+)
+
+logging.disable(logging.WARNING)
+
+
+def _loop(days, fault_days=None, fault=None, rows=2000, store=None, auto_resolve=False):
+    """Run the real control loop over *days*; inject *fault* on *fault_days*."""
+    from intent.parser import load_intent
+    from orchestrator import process_run
+    from pipeline.flows import run_pipeline
+
+    store = store or SentinelStore(":memory:")
+    intent = load_intent("transactions")
+    out = {}
+    for d in days:
+        f = fault if (fault_days and d in fault_days) else None
+        out[d] = process_run(run_pipeline(d, f, num_rows=rows), store, intent, auto_resolve=auto_resolve)
+    return store, out
+
+
+def test_multiple_decisions_on_one_incident_do_not_crash():
+    s = _store_with_batch()
+    inc = s.get_incident("inc1")
+    for decision, reason in [(DecisionType.snoozed, ReasonCode.defer),
+                             (DecisionType.rejected, ReasonCode.wrong_diagnosis),
+                             (DecisionType.approved, ReasonCode.none)]:
+        inc = process_resolution(Resolution(incident_id="inc1", decision=decision, reason=reason,
+                                            decided_by="alice"), inc, s, None)
+    assert [r.decision for r in s.get_resolutions("inc1")] == [
+        DecisionType.snoozed, DecisionType.rejected, DecisionType.approved]
+
+
+def test_snooze_sets_expiry():
+    s = _store_with_batch()
+    inc = process_resolution(Resolution(incident_id="inc1", decision=DecisionType.snoozed,
+                                        reason=ReasonCode.defer), s.get_incident("inc1"), s, None)
+    assert inc.status == IncidentStatus.snoozed and inc.snoozed_until is not None
+
+
+def test_failed_action_never_resolves_and_is_audited():
+    s = _store_with_batch()
+    inc = s.get_incident("inc1")
+    res = execute_approved_action(inc, ActionType.quarantine_batch, "incidents", ActionExecutor(s), s, "bob")
+    assert not res["success"]
+    assert s.get_incident("inc1").status == IncidentStatus.awaiting_approval
+    events = [r[3] for r in s.get_audit_rows()]
+    assert "action_failed" in events and "action_executed" not in events
+
+
+def test_successful_action_is_acted_not_resolved_and_undo_works():
+    s = _store_with_batch()
+    ex = ActionExecutor(s)
+    inc = s.get_incident("inc1")
+    assert execute_approved_action(inc, ActionType.quarantine_batch, "raw_transactions", ex, s, "bob")["success"]
+    inc = s.get_incident("inc1")
+    assert inc.status == IncidentStatus.acted and inc.outcome is None
+    assert inc.executed_action.target == "raw_transactions"
+    assert undo_action(inc, ActionType.quarantine_batch, "raw_transactions", ex, s, "bob")["success"]
+    assert s.get_incident("inc1").status == IncidentStatus.awaiting_approval
+    assert s.count_batch_rows("raw_transactions", "R1") == 5
+
+
+def test_sustained_drop_is_not_auto_resolved():
+    from pipeline.faults import FaultSpec
+    drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
+    s, out = _loop(range(10), fault_days=set(range(6, 10)), fault=drop)
+    first = out[6][0]
+    check_auto_resolution(s, None)
+    assert s.get_incident(first.incident_id).status != IncidentStatus.resolved
+
+
+def test_recovery_is_auto_resolved_without_claiming_a_fix():
+    from pipeline.faults import FaultSpec
+    drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
+    s, out = _loop(range(10), fault_days={6}, fault=drop)
+    first = out[6][0]
+    assert first.incident_id in check_auto_resolution(s, None)
+    inc = s.get_incident(first.incident_id)
+    assert inc.status == IncidentStatus.resolved
+    assert inc.outcome.fix_worked is None and inc.outcome.resolution_method.value == "auto"
+    assert inc.outcome.time_to_resolution_minutes is not None
+    assert inc.outcome.time_to_resolution_minutes < 60 * 24  # wall clock, not synthetic 2024 dates
+
+
+@pytest.mark.parametrize("fault", [
+    ("distribution_shift", "amount", {"factor": 10.0}),
+    ("oom", "enriched", {}),
+    ("out_of_range", "amount", {"pct": 0.1, "value": -1.0}),
+    ("duplicate_rows", "", {"dup_pct": 0.3}),
+])
+def test_every_check_type_can_auto_resolve(fault):
+    from pipeline.faults import FaultSpec
+    spec = FaultSpec(*fault, seed=5)
+    s, out = _loop(range(10), fault_days={6}, fault=spec)
+    assert out[6], f"{fault[0]} produced no incident"
+    resolved = check_auto_resolution(s, None)
+    for inc in out[6]:
+        assert inc.incident_id in resolved, (fault[0], [a.metric for a in inc.anomalies])
+
+
+def _anom(dev, metric="row_count", ct=CheckType.volume, stage="raw_transactions"):
+    return Anomaly(anomaly_id="a", run_id="r", dataset="transactions", stage=stage, metric=metric,
+                   check_type=ct, observed=0, expected=0, deviation=dev,
+                   severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc))
+
+
+def test_dismissing_a_surge_never_hides_a_drop():
+    s = SentinelStore(":memory:")
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[_anom(4.0)])
+    (rule,) = create_suppression_from_incident(inc, s)
+    assert rule_suppresses(rule, _anom(4.5))            # same surge pattern
+    assert not rule_suppresses(rule, _anom(-9.0))       # a drop
+    assert not rule_suppresses(rule, _anom(40.0))       # a much bigger surge
+    assert not rule_suppresses(rule, _anom(4.0, stage="enriched"))  # other stage
+    from datetime import timedelta
+    assert not rule_suppresses(rule, _anom(4.0), now=datetime.now(timezone.utc) + timedelta(days=31))
+
+
+def test_schema_dismissal_creates_no_blanket_rule():
+    s = SentinelStore(":memory:")
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r",
+                   anomalies=[_anom(1.0, "schema_hash", CheckType.schema)])
+    assert create_suppression_from_incident(inc, s) == []
+
+
+def test_debounce_requires_consecutive_runs():
+    from datetime import timedelta
+
+    from intent.parser import load_intent
+    from observability.detection.engine import run_detection
+    from observability.metrics import compute_metrics
+    from pipeline.flows import reference_now_for_day, run_pipeline
+    from schemas import Criticality
+
+    intent = load_intent("transactions").model_copy(
+        update={"criticality": Criticality.low, "freshness_sla_minutes": 60})
+    s = SentinelStore(":memory:")
+    escalated = {}
+    for day, late in [(1, True), (2, False), (3, False), (4, True), (5, True)]:
+        b = run_pipeline(day, num_rows=1000)["batches"]["raw_transactions"]
+        now = reference_now_for_day(day) + (timedelta(minutes=30) if late else timedelta(0))
+        m = compute_metrics(f"r{day}", "transactions", "raw_transactions", b, intent.key_columns,
+                            reference_now=now)
+        escalated[day] = [a.metric for a in run_detection(m, s, intent)]
+        s.save_metrics(m)
+    assert escalated[4] == []                      # day 1 and 4 are not consecutive
+    assert escalated[5] == ["freshness_minutes"]   # 4 → 5 are
+
+
+def test_rerun_job_executes_a_real_new_run():
+    from intent.parser import load_intent
+    from orchestrator import process_run
+    from pipeline.flows import run_pipeline
+
+    s, out = _loop(range(3))
+    run_id = s.get_recent_run_ids("transactions", 1)[0]
+
+    def rerun(stage, rid):
+        m = run_pipeline(s.get_run(rid)["day"], num_rows=2000)
+        m["rerun_of"] = rid
+        process_run(m, s, load_intent("transactions"), auto_resolve=False)
+        return {"new_run_id": m["run_id"]}
+
+    res = ActionExecutor(s, rerun_fn=rerun).execute(ActionType.rerun_job, "enriched", run_id)
+    assert res["success"] and s.get_run(res["new_run_id"])["rerun_of"] == run_id

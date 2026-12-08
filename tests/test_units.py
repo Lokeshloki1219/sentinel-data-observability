@@ -10,9 +10,9 @@ sys.path.insert(0, ".")
 from schemas import ColumnSchema, Criticality, RunMetrics
 from observability.detection.statistical import compute_zscore, compute_psi, _DEGENERATE_Z
 from observability.detection.rules import _severity_from_deviation
-from schemas import SeverityLevel, ActionType, GateType
+from schemas import SeverityLevel, ActionType, GateType, RiskTier
 from governance.policy import evaluate_gate
-from action.registry import get_action, is_blocked
+from action.registry import BACKFILL_DEFINITION, get_action, is_blocked
 
 
 # ── schema hash (schemas.py) ───────────────────────────────────────────────
@@ -85,7 +85,13 @@ def test_gate_safe_action_critical_dataset_escalates():
 
 
 def test_gate_medium_action_high_dataset_is_typed_confirmation():
-    assert evaluate_gate(get_action(ActionType.backfill), Criticality.high) == GateType.typed_confirmation
+    medium = get_action(ActionType.rerun_job).model_copy(update={"risk_tier": RiskTier.medium})
+    assert evaluate_gate(medium, Criticality.high) == GateType.typed_confirmation
+
+
+def test_unimplemented_backfill_is_blocked():
+    assert is_blocked(ActionType.backfill)
+    assert evaluate_gate(BACKFILL_DEFINITION, Criticality.high) == GateType.blocked
 
 
 def test_destructive_actions_are_not_registered():

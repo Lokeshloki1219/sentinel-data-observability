@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
@@ -133,6 +134,7 @@ class AuditEvent(str, Enum):
     action_proposed = "action_proposed"
     resolution_recorded = "resolution_recorded"
     action_executed = "action_executed"
+    action_failed = "action_failed"
     action_undone = "action_undone"
     outcome_recorded = "outcome_recorded"
     suppression_created = "suppression_created"
@@ -322,6 +324,8 @@ class Incident(BaseModel):
     resolution: Optional[Resolution] = None  # forward ref resolved below
     outcome: Optional[Outcome] = None        # forward ref resolved below
     embedding_id: Optional[str] = None
+    snoozed_until: Optional[datetime] = None  # wall clock; re-surfaces after this
+    executed_action: Optional[SuggestedAction] = None  # what was actually run (for undo)
 
 
 # ── 7.8  ActionDefinition ────────────────────────────────────────────────
@@ -337,6 +341,7 @@ class ActionDefinition(BaseModel):
 # ── 7.9  Resolution ──────────────────────────────────────────────────────
 
 class Resolution(BaseModel):
+    resolution_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     incident_id: str
     decision: DecisionType
     reason: ReasonCode = ReasonCode.none
@@ -373,6 +378,8 @@ class SuppressionRule(BaseModel):
     param: Optional[float] = None
     created_from_incident: str
     created_at: datetime = Field(default_factory=_utcnow)
+    stage: Optional[str] = None          # None = any stage (legacy rules)
+    expires_at: Optional[datetime] = None  # None = never (legacy rules)
 
 
 # ── 7.13 AuditEntry ──────────────────────────────────────────────────────

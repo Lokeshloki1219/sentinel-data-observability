@@ -47,13 +47,14 @@ from action.registry import get_action, is_blocked, ACTION_REGISTRY
 from action.preview import preview_action
 from action.executor import ActionExecutor
 from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from governance.approval import process_resolution
+from governance.approval import execute_approved_action, process_resolution, snooze_expired, undo_action
 from governance.audit import log_event, verify_audit_chain
 from memory.store import MemoryStore
 from intent.parser import load_intent
-from pipeline.flows import run_pipeline
+from pipeline.flows import PIPELINE_STAGES, run_pipeline
 from pipeline.faults import FaultSpec
 from orchestrator import process_run
+from observability.detection.engine import max_severity
 from dashboard.flow_graph import render_flow
 import streamlit.components.v1 as components
 
@@ -141,13 +142,32 @@ def _operator() -> str:
     return st.session_state.get("operator", "")
 
 
+def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
+    """rerun_job hook: re-execute the pipeline for the run's logical day (no fault)."""
+    from datetime import timedelta
+
+    def rerun(stage: str, run_id: str) -> dict:
+        run = store.get_run(run_id)
+        if run is None or run.get("day") is None:
+            raise RuntimeError(f"Run '{run_id}' has no recorded day; cannot re-run it")
+        manifest = run_pipeline(day=int(run["day"]))
+        manifest["rerun_of"] = run_id
+        # Same logical day, placed just after the original on the run clock.
+        manifest["reference_now"] = manifest["reference_now"] + timedelta(minutes=1)
+        incs = process_run(manifest, store, load_intent(run["dataset"]),
+                           memory_store=memory_store, reporter=None, auto_resolve=True)
+        return {"new_run_id": manifest["run_id"], "new_incidents": len(incs)}
+
+    return rerun
+
+
 def main():
     can_decide = _access_gate()
     if not can_decide:
         st.sidebar.warning("Enter your operator name to approve or reject incidents.")
     store = _get_store()
     memory_store = _get_memory_store()
-    executor = ActionExecutor(store)
+    executor = ActionExecutor(store, rerun_fn=_make_rerun_fn(store, memory_store))
 
     st.title("🛡️ Sentinel")
     st.caption("Agentic Data-Pipeline Observability")
@@ -227,7 +247,7 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
         with st.spinner(f"Running batch ({fault_label})…"):
             manifest = run_pipeline(day=day, fault_spec=fault_spec)
             process_run(manifest, store, intent, memory_store=memory_store,
-                        reporter=reporter, auto_resolve=False)
+                        reporter=reporter, auto_resolve=True)
         st.session_state["flow_run_id"] = manifest["run_id"]
         # Point the (keyed) run picker at the new run so the view follows it.
         st.session_state["flow_pick_run"] = manifest["run_id"]
@@ -413,13 +433,14 @@ def _render_incident_card(
     executor: ActionExecutor,
     ns: str = "inc",
 ):
-    severity = incident.report.severity.value if incident.report else "unknown"
+    severity = (incident.report.severity if incident.report else max_severity(incident.anomalies)).value
     sev_emoji = {"low": "🟢", "medium": "🟡", "high": "🟠", "critical": "🔴"}.get(severity, "⚪")
 
     with st.expander(
         f"{sev_emoji} **{incident.dataset}/{incident.stage}** — "
         f"`{incident.status.value}` | {incident.incident_id[:8]}",
-        expanded=(incident.status in {IncidentStatus.open, IncidentStatus.awaiting_approval}),
+        expanded=(incident.status in {IncidentStatus.open, IncidentStatus.awaiting_approval}
+                  or snooze_expired(incident)),
     ):
         # Header — stage where the issue was found + when it was detected.
         # Use the anomaly's real detection wall-clock (created_at is the batch's
@@ -473,77 +494,82 @@ def _render_incident_card(
             st.markdown(f"**Suggested Action:** `{action.type.value}` → `{action.target}`")
             st.markdown(f"**Rationale:** {action.rationale}")
 
-        # Resolution controls for actionable incidents. Snoozed incidents are
-        # re-surfaced (spec §7.9: defer → re-surface later) so they can be acted on.
-        if incident.status in {
-            IncidentStatus.open,
-            IncidentStatus.awaiting_approval,
-            IncidentStatus.snoozed,
-        }:
+        # Resolution controls for every non-terminal incident.
+        if incident.status in _DECIDABLE:
             st.markdown("---")
             st.markdown("### Resolution")
+            if incident.status == IncidentStatus.snoozed and incident.snoozed_until is not None:
+                st.caption(f"💤 Snoozed until {incident.snoozed_until:%Y-%m-%d %H:%M} UTC")
             _render_resolution_controls(incident, store, memory_store, executor, ns=ns)
 
         # Outcome
         if incident.outcome:
             st.markdown("---")
             o = incident.outcome
+            ttr = (f"{o.time_to_resolution_minutes:.0f} min"
+                   if o.time_to_resolution_minutes is not None else "n/a")
             st.markdown(
                 f"**Outcome:** {'✅ Resolved' if o.resolved else '❌ Unresolved'} | "
                 f"Method: `{o.resolution_method.value}` | "
-                f"Fix worked: `{o.fix_worked}` | "
-                f"TTR: {o.time_to_resolution_minutes:.0f} min"
+                f"Fix worked: `{o.fix_worked}` | TTR: {ttr}"
             )
 
 
-def _resolve_via_action(incident: Incident, store: SentinelStore, memory_store: MemoryStore) -> None:
-    """Mark an incident resolved after an approved action executed.
+_DECIDABLE = {
+    IncidentStatus.open,
+    IncidentStatus.awaiting_approval,
+    IncidentStatus.snoozed,
+    IncidentStatus.acted,
+    IncidentStatus.report_invalid,
+}
 
-    Records an Outcome (resolution_method=action), flips status to resolved,
-    writes a MemoryRecord (closing the loop into Memory per spec §10), and
-    audits the outcome.  The action types offered (rerun_job / quarantine_batch)
-    are reversible and directly address the anomaly, so fix_worked=True.
-    """
-    now = datetime.now(timezone.utc)
-    created = incident.created_at
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    ttr = round((now - created).total_seconds() / 60.0, 2)
 
-    outcome = Outcome(
-        incident_id=incident.incident_id,
-        resolved=True,
-        resolved_at=now,
-        time_to_resolution_minutes=ttr,
-        resolution_method=ResolutionMethod.action,
-        fix_worked=True,
+def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, **extra) -> Incident:
+    resolution = Resolution(incident_id=incident.incident_id, decision=decision, reason=reason,
+                            decided_by=_operator(), **extra)
+    return process_resolution(resolution, incident, store, memory_store)
+
+
+def _render_approval(incident, action_type, target, store, memory_store, executor, key, modified=False):
+    """Preview + gate + approve button for one concrete (action, target)."""
+    action_def = get_action(action_type)
+    if action_def is None or is_blocked(action_type):
+        st.warning(f"`{action_type.value}` is blocked by policy — manual intervention required.")
+        return
+    if not executor.is_valid_target(target):
+        st.error(f"Target `{target}` is not a pipeline stage — cannot be approved.")
+        return
+
+    preview = preview_action(action_type, target, incident.dataset, run_id=incident.run_id, store=store)
+    rows_line = (f" | Rows that would move: **{preview.rows_affected}**"
+                 if preview.rows_affected is not None else "")
+    st.info(
+        f"**Preview:** {preview.description}\n\n"
+        f"Risk: `{preview.risk_tier.value}` | Reversible: `{preview.reversible}`{rows_line} | "
+        f"Effect: {preview.estimated_effect}"
     )
-    incident.status = IncidentStatus.resolved
-    incident.outcome = outcome
-    store.save_outcome(outcome)
-    store.update_incident(incident)
-
     try:
-        check_type = incident.anomalies[0].check_type.value if incident.anomalies else "unknown"
-        memory_store.add_record(MemoryRecord(
-            incident_id=incident.incident_id,
-            dataset=incident.dataset,
-            check_type=check_type,
-            summary_text=build_summary_text(incident),
-            report=incident.report,
-            outcome=outcome,
-        ))
+        gate = evaluate_gate(action_def, load_intent(incident.dataset).criticality)
     except Exception:
-        pass  # memory write is best-effort
+        gate = action_def.gate
 
-    log_event(
-        store,
-        event=AuditEvent.outcome_recorded,
-        incident_id=incident.incident_id,
-        detail={"resolved": True, "resolution_method": "action", "fix_worked": True,
-                "time_to_resolution_minutes": ttr},
-        actor=ActorType.human,
-    )
+    typed = ""
+    if gate == GateType.typed_confirmation:
+        typed = st.text_input(f"Type `{confirmation_phrase(incident.incident_id)}` to confirm",
+                              key=f"{key}_confirm")
+    approve_ok = (bool(_operator()) and preview.rows_affected != 0
+                  and confirmation_ok(gate, incident.incident_id, typed))
+    if st.button("✅ Approve & execute", key=f"{key}_approve", disabled=not approve_ok):
+        extra = {"modified_action": action_def} if modified else {}
+        updated = _decide(incident, store, memory_store,
+                          DecisionType.modified if modified else DecisionType.approved, **extra)
+        result = execute_approved_action(updated, action_type, target, executor, store, _operator())
+        if result.get("success"):
+            st.success(f"{result.get('description', 'Done')} — incident is `acted`; it resolves "
+                       f"once {config.AUTO_RESOLVE_K} later runs are clean.")
+        else:
+            st.error(f"Action failed, incident NOT resolved: {result.get('error')}")
+        st.rerun()
 
 
 def _render_resolution_controls(
@@ -553,158 +579,63 @@ def _render_resolution_controls(
     executor: ActionExecutor,
     ns: str = "inc",
 ):
-    """Render approve/reject/modify/snooze buttons."""
-
+    """Approve / modify / undo / reject / snooze controls."""
     # Namespace widget keys by render context (tab); the same incident can be
     # shown in multiple tabs, and Streamlit executes every tab each run.
     key_prefix = f"{ns}_{incident.incident_id[:8]}"
+    op_missing = not _operator()
 
-    # Action preview
-    if incident.report and incident.report.suggested_action.type not in {ActionType.none, ActionType.manual}:
-        action = incident.report.suggested_action
-        action_def = get_action(action.type)
-
-        if action_def and not is_blocked(action.type):
-            preview = preview_action(action.type, action.target, incident.dataset,
-                                     run_id=incident.run_id, store=store)
-            rows_line = (f" | Rows that would move: **{preview.rows_affected}**"
-                         if preview.rows_affected is not None else "")
-            st.info(
-                f"**Preview:** {preview.description}\n\n"
-                f"Risk: `{preview.risk_tier.value}` | Reversible: `{preview.reversible}`{rows_line} | "
-                f"Effect: {preview.estimated_effect}"
-            )
-
-            # Determine gate type
-            from intent.parser import load_intent
-            try:
-                intent = load_intent(incident.dataset)
-                gate = evaluate_gate(action_def, intent.criticality)
-            except Exception:
-                gate = action_def.gate
-
-            col1, col2, col3, col4 = st.columns(4)
-
-            # Approve button
-            with col1:
-                typed = ""
-                if gate == GateType.typed_confirmation:
-                    typed = st.text_input(
-                        f"Type `{confirmation_phrase(incident.incident_id)}` to confirm",
-                        key=f"{key_prefix}_confirm",
-                    )
-                nothing_to_move = preview.rows_affected == 0
-                approve_ok = (bool(_operator()) and not nothing_to_move
-                              and confirmation_ok(gate, incident.incident_id, typed))
-                if st.button("✅ Approve", key=f"{key_prefix}_approve", disabled=not approve_ok):
-                    resolution = Resolution(
-                        incident_id=incident.incident_id,
-                        decision=DecisionType.approved,
-                        reason=ReasonCode.none,
-                        decided_by=_operator(),
-                    )
-                    updated = process_resolution(resolution, incident, store, memory_store)
-                    # Execute the action
-                    result = executor.execute(action.type, action.target, incident.run_id)
-                    log_event(store, AuditEvent.action_executed, incident.incident_id, result)
-                    # Record the outcome and resolve (closes the loop into Memory).
-                    _resolve_via_action(updated, store, memory_store)
-                    st.success(f"Action executed & incident resolved: {result.get('description', 'Done')}")
-                    st.rerun()
-
-            # Reject: Not a Problem
-            with col2:
-                if st.button("🔇 Not a Problem", key=f"{key_prefix}_not_problem", disabled=not _operator()):
-                    resolution = Resolution(
-                        incident_id=incident.incident_id,
-                        decision=DecisionType.rejected,
-                        decided_by=_operator(),
-                        reason=ReasonCode.not_a_problem,
-                    )
-                    process_resolution(resolution, incident, store, memory_store)
-                    st.success("Marked as not a problem. Suppression rule created.")
-                    st.rerun()
-
-            # Reject: Will Fix Manually
-            with col3:
-                if st.button("🔧 Fix Manually", key=f"{key_prefix}_fix_manual", disabled=not _operator()):
-                    st.session_state[f"{key_prefix}_show_manual"] = True
-
-            # Snooze
-            with col4:
-                if st.button("💤 Snooze", key=f"{key_prefix}_snooze", disabled=not _operator()):
-                    resolution = Resolution(
-                        incident_id=incident.incident_id,
-                        decision=DecisionType.snoozed,
-                        decided_by=_operator(),
-                        reason=ReasonCode.defer,
-                    )
-                    process_resolution(resolution, incident, store, memory_store)
-                    st.success("Incident snoozed.")
-                    st.rerun()
-
-            # Manual fix note input
-            if st.session_state.get(f"{key_prefix}_show_manual"):
-                note = st.text_area("Describe how you'll fix this:", key=f"{key_prefix}_note")
-                if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note", disabled=not _operator()):
-                    resolution = Resolution(
-                        incident_id=incident.incident_id,
-                        decision=DecisionType.rejected,
-                        decided_by=_operator(),
-                        reason=ReasonCode.will_fix_manually,
-                        manual_fix_note=note,
-                    )
-                    process_resolution(resolution, incident, store, memory_store)
-                    st.success("Manual fix acknowledged.")
-                    st.session_state.pop(f"{key_prefix}_show_manual", None)
-                    st.rerun()
-
-            # Wrong diagnosis button
-            if st.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong", disabled=not _operator()):
-                resolution = Resolution(
-                    incident_id=incident.incident_id,
-                    decision=DecisionType.rejected,
-                    decided_by=_operator(),
-                    reason=ReasonCode.wrong_diagnosis,
-                )
-                process_resolution(resolution, incident, store, memory_store)
-                st.warning("Marked as wrong diagnosis. Negative signal recorded.")
+    if incident.status == IncidentStatus.acted and incident.executed_action is not None:
+        ea = incident.executed_action
+        st.info(f"Executed `{ea.type.value}` on `{ea.target}` — waiting for "
+                f"{config.AUTO_RESOLVE_K} clean runs to confirm the fix.")
+        if get_action(ea.type) is not None and get_action(ea.type).reversible:
+            if st.button("↩️ Undo", key=f"{key_prefix}_undo", disabled=op_missing):
+                res = undo_action(incident, ea.type, ea.target, executor, store, _operator())
+                (st.success if res.get("success") else st.error)(
+                    res.get("description") or res.get("error"))
                 st.rerun()
-        else:
-            st.warning("Suggested action is blocked by policy. Manual intervention required.")
+        return
+
+    suggested = incident.report.suggested_action if incident.report else None
+    if suggested is not None and suggested.type not in {ActionType.none, ActionType.manual}:
+        _render_approval(incident, suggested.type, suggested.target, store, memory_store,
+                         executor, key=f"{key_prefix}_sug")
     else:
-        st.info("No automated action suggested. Manual resolution options below.")
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            if st.button("🔇 Not a Problem", key=f"{key_prefix}_np2", disabled=not _operator()):
-                resolution = Resolution(
-                    incident_id=incident.incident_id,
-                    decision=DecisionType.rejected,
-                    decided_by=_operator(),
-                    reason=ReasonCode.not_a_problem,
-                )
-                process_resolution(resolution, incident, store, memory_store)
-                st.rerun()
-        with col2:
-            if st.button("💤 Snooze", key=f"{key_prefix}_snooze2", disabled=not _operator()):
-                resolution = Resolution(
-                    incident_id=incident.incident_id,
-                    decision=DecisionType.snoozed,
-                    decided_by=_operator(),
-                    reason=ReasonCode.defer,
-                )
-                process_resolution(resolution, incident, store, memory_store)
-                st.rerun()
-        with col3:
-            if st.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong2", disabled=not _operator()):
-                resolution = Resolution(
-                    incident_id=incident.incident_id,
-                    decision=DecisionType.rejected,
-                    decided_by=_operator(),
-                    reason=ReasonCode.wrong_diagnosis,
-                )
-                process_resolution(resolution, incident, store, memory_store)
-                st.rerun()
+        st.caption("No automated action suggested.")
+
+    with st.expander("✏️ Modify action"):
+        types = list(ACTION_REGISTRY.keys())
+        m_type = st.selectbox("Action", types, format_func=lambda t: t.value, key=f"{key_prefix}_mtype")
+        m_target = st.selectbox("Stage", list(PIPELINE_STAGES),
+                                index=list(PIPELINE_STAGES).index(incident.stage)
+                                if incident.stage in PIPELINE_STAGES else 0,
+                                key=f"{key_prefix}_mtarget")
+        _render_approval(incident, m_type, m_target, store, memory_store, executor,
+                         key=f"{key_prefix}_mod", modified=True)
+
+    col1, col2, col3, col4 = st.columns(4)
+    if col1.button("🔇 Not a Problem", key=f"{key_prefix}_not_problem", disabled=op_missing):
+        _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.not_a_problem)
+        st.success("Marked not a problem — narrow, expiring suppression rule(s) created.")
+        st.rerun()
+    if col2.button("🔧 Fix Manually", key=f"{key_prefix}_fix_manual", disabled=op_missing):
+        st.session_state[f"{key_prefix}_show_manual"] = True
+    if col3.button("💤 Snooze", key=f"{key_prefix}_snooze", disabled=op_missing):
+        _decide(incident, store, memory_store, DecisionType.snoozed, ReasonCode.defer)
+        st.rerun()
+    if col4.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong", disabled=op_missing):
+        _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.wrong_diagnosis)
+        st.warning("Marked as wrong diagnosis. Negative signal recorded.")
+        st.rerun()
+
+    if st.session_state.get(f"{key_prefix}_show_manual"):
+        note = st.text_area("Describe how you'll fix this:", key=f"{key_prefix}_note")
+        if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note", disabled=op_missing):
+            _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.will_fix_manually,
+                    manual_fix_note=note[:2000])
+            st.session_state.pop(f"{key_prefix}_show_manual", None)
+            st.rerun()
 
 
 # ── Audit Log ────────────────────────────────────────────────────────────

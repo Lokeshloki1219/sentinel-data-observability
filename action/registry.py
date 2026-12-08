@@ -34,13 +34,15 @@ ACTION_REGISTRY: Dict[ActionType, ActionDefinition] = {
         reversible=True,
         gate=GateType.one_click,
     ),
-    ActionType.backfill: ActionDefinition(
-        action_type=ActionType.backfill,
-        risk_tier=RiskTier.medium,
-        reversible=True,
-        gate=GateType.typed_confirmation,
-    ),
 }
+# backfill (risk_tier=medium, gate=typed_confirmation) is intentionally NOT
+# registered: there is no executor for it, so it must never be approvable.
+BACKFILL_DEFINITION = ActionDefinition(
+    action_type=ActionType.backfill,
+    risk_tier=RiskTier.medium,
+    reversible=True,
+    gate=GateType.typed_confirmation,
+)
 
 # ── Blocked actions ───────────────────────────────────────────────────────
 # These are explicitly out of scope (spec §3, §12).  They are NOT in the

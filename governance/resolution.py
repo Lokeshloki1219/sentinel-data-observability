@@ -1,23 +1,28 @@
 """
 Sentinel — Governance: Auto-Resolution Detector (§12).
 
-Watches open/acted incidents on each subsequent run.
-If the offending metric returns to baseline within K runs,
-sets Outcome and writes a MemoryRecord.
+Watches open incidents on each subsequent run.  An incident resolves only when
+**every** anomaly it contains has cleared on the newest K runs *after* the
+incident, judged by re-running the very same detection rule against the
+**pre-incident** baseline — so a sustained regression can never "become" the
+baseline and be declared fixed.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import List, Optional
 
 from config import config
 from schemas import (
+    Anomaly,
     AuditEvent,
-    ActorType,
+    CheckType,
     Incident,
     IncidentStatus,
+    IntentConfig,
     MemoryRecord,
     Outcome,
     ResolutionMethod,
@@ -25,7 +30,15 @@ from schemas import (
 )
 from governance.audit import log_event
 from memory.embed import build_summary_text
-from observability.detection.statistical import compute_zscore
+from observability.detection.operational import check_operational
+from observability.detection.rules import (
+    check_distribution,
+    check_freshness,
+    check_null_rate,
+    check_uniqueness,
+    check_validity,
+    check_volume,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,185 +48,157 @@ def _as_aware(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-# Statuses eligible for auto-resolution checking
+# Statuses eligible for auto-resolution checking (everything non-terminal).
 _WATCHABLE = {
     IncidentStatus.open,
     IncidentStatus.acted,
     IncidentStatus.awaiting_approval,
+    IncidentStatus.snoozed,
+    IncidentStatus.acknowledged_manual,
+    IncidentStatus.report_invalid,
 }
+
+
+def time_to_resolution_minutes(incident: Incident, now: Optional[datetime] = None) -> Optional[float]:
+    """Wall-clock minutes from first detection to *now* (both wall clock).
+
+    ``created_at`` is the batch's synthetic business time, so it is never mixed
+    with the wall clock here.
+    """
+    if not incident.anomalies:
+        return None
+    now = now or datetime.now(timezone.utc)
+    first = min(_as_aware(a.detected_at) for a in incident.anomalies)
+    return round(max((now - first).total_seconds(), 0.0) / 60.0, 2)
+
+
+@lru_cache(maxsize=16)
+def _load_intent_cached(dataset: str) -> IntentConfig:
+    from intent.parser import load_intent
+    return load_intent(dataset)
+
+
+def _still_anomalous(
+    a: Anomaly,
+    post: RunMetrics,
+    before: List[RunMetrics],
+    intent: IntentConfig,
+    store,
+) -> bool:
+    """Re-run the rule that produced *a* on one post-incident run."""
+    ct = a.check_type
+    if ct == CheckType.freshness:
+        found = [check_freshness(post, intent)]
+    elif ct == CheckType.volume:
+        found = [check_volume(post, intent, before)]
+    elif ct == CheckType.null_rate:
+        found = check_null_rate(post, intent, before)
+    elif ct == CheckType.distribution:
+        found = check_distribution(post, before, intent.key_columns, intent.criticality)
+    elif ct == CheckType.validity:
+        found = check_validity(post, intent)
+    elif ct == CheckType.uniqueness:
+        found = [check_uniqueness(post, intent)]
+    elif ct == CheckType.schema:
+        # Recovered when the schema is back to the pre-incident one.  An
+        # intentional migration is accepted by a human (not_a_problem) instead.
+        return not before or post.schema_hash != before[0].schema_hash
+    elif ct == CheckType.operational:
+        ops = [o for o in store.get_ops_signals(post.run_id) if o.job_name == a.stage]
+        if not ops:
+            return True  # no signal for the job → cannot confirm recovery
+        before_ids = {m.run_id for m in before}
+        history = [o for o in store.get_recent_ops(a.stage, config.BASELINE_WINDOW * 2)
+                   if o.run_id in before_ids]
+        found = check_operational(ops[0], history, a.dataset, intent)
+    else:
+        return True
+    return any(x is not None and x.metric == a.metric for x in found)
+
+
+def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
+    """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
+    post = store.get_metrics_after(a.dataset, a.stage, created_at)
+    if len(post) < k:
+        return None
+    before = store.get_metrics_before(a.dataset, a.stage, created_at, config.BASELINE_WINDOW)
+    return not any(_still_anomalous(a, m, before, intent, store) for m in post[:k])
 
 
 def check_auto_resolution(
     store,
-    memory_store,
-    k: int = None,
+    memory_store=None,
+    intent: Optional[IntentConfig] = None,
+    k: Optional[int] = None,
 ) -> List[str]:
-    """Scan all watchable incidents for auto-resolution.
-
-    For each open/acted incident, check the last K runs for the same
-    dataset/stage. If the offending metric has returned to baseline
-    (|z-score| < 2), mark the incident as resolved.
+    """Resolve every watchable incident whose anomalies have all cleared.
 
     Args:
-        store: SentinelStore instance.
-        memory_store: MemoryStore instance (for writing MemoryRecords).
-        k: Number of consecutive baseline runs required (default from config).
+        store: SentinelStore.
+        memory_store: optional MemoryStore; resolved incidents are written to memory.
+        intent: IntentConfig for the dataset (loaded per dataset when omitted).
+        k: post-incident runs that must all be clean (default ``AUTO_RESOLVE_K``).
 
     Returns:
-        List of incident IDs that were auto-resolved.
+        IDs of the incidents resolved in this sweep.
     """
-    if k is None:
-        k = config.AUTO_RESOLVE_K
-
+    k = k or config.AUTO_RESOLVE_K
     resolved_ids: List[str] = []
-    open_incidents = store.get_open_incidents()
 
-    for incident in open_incidents:
-        if incident.status not in _WATCHABLE:
+    for incident in store.get_open_incidents():
+        if incident.status not in _WATCHABLE or not incident.anomalies:
+            continue
+        inc_intent = intent if (intent and intent.dataset == incident.dataset) \
+            else _load_intent_cached(incident.dataset)
+
+        verdicts = [_anomaly_cleared(a, incident.created_at, inc_intent, store, k)
+                    for a in incident.anomalies]
+        if not all(v is True for v in verdicts):
             continue
 
-        if not incident.anomalies:
-            continue
+        acted = incident.status == IncidentStatus.acted
+        outcome = Outcome(
+            incident_id=incident.incident_id,
+            resolved=True,
+            resolved_at=datetime.now(timezone.utc),
+            time_to_resolution_minutes=time_to_resolution_minutes(incident),
+            resolution_method=ResolutionMethod.action if acted else ResolutionMethod.auto,
+            # Only an executed action can be credited; organic recovery is unknown.
+            fix_worked=True if acted else None,
+        )
+        incident.status = IncidentStatus.resolved
+        incident.outcome = outcome
+        store.save_outcome(outcome)
+        store.update_incident(incident)
 
-        primary = incident.anomalies[0]
-        metric_name = primary.metric
-        dataset = incident.dataset
-        stage = incident.stage
+        if memory_store is not None:
+            try:
+                memory_store.add_record(MemoryRecord(
+                    incident_id=incident.incident_id,
+                    dataset=incident.dataset,
+                    check_type=incident.anomalies[0].check_type.value,
+                    summary_text=build_summary_text(incident),
+                    report=incident.report,
+                    outcome=outcome,
+                ))
+            except Exception:
+                logger.exception("Memory write failed for %s", incident.incident_id)
 
-        # Get recent metrics since the incident was created
-        recent = store.get_recent_metrics(dataset, stage, n=k + 5)
-        # Filter to runs AFTER the incident was created (tz-safe comparison)
-        created_at = _as_aware(incident.created_at)
-        post_incident = [
-            m for m in recent
-            if _as_aware(m.ts_run) > created_at
-        ]
-
-        if len(post_incident) < k:
-            # Not enough subsequent runs yet
-            continue
-
-        # Check if the metric has returned to baseline in the last K runs
-        if _metric_in_baseline(metric_name, post_incident[-k:], recent):
-            # Auto-resolve!
-            now = datetime.now(timezone.utc)
-            resolution_method = (
-                ResolutionMethod.action
-                if incident.status == IncidentStatus.acted
-                else ResolutionMethod.auto
-            )
-
-            time_delta = (now - _as_aware(incident.created_at)).total_seconds() / 60.0
-
-            outcome = Outcome(
-                incident_id=incident.incident_id,
-                resolved=True,
-                resolved_at=now,
-                time_to_resolution_minutes=round(time_delta, 2),
-                resolution_method=resolution_method,
-                fix_worked=True,
-            )
-
-            incident.status = IncidentStatus.resolved
-            incident.outcome = outcome
-
-            store.save_outcome(outcome)
-            store.update_incident(incident)
-
-            # Write to memory
-            summary = build_summary_text(incident)
-            record = MemoryRecord(
-                incident_id=incident.incident_id,
-                dataset=incident.dataset,
-                check_type=primary.check_type.value,
-                summary_text=summary,
-                report=incident.report,
-                outcome=outcome,
-            )
-            memory_store.add_record(record)
-
-            # Audit
-            log_event(
-                store,
-                event=AuditEvent.outcome_recorded,
-                incident_id=incident.incident_id,
-                detail={
-                    "resolved": True,
-                    "resolution_method": resolution_method.value,
-                    "fix_worked": True,
-                    "time_to_resolution_minutes": outcome.time_to_resolution_minutes,
-                },
-            )
-
-            resolved_ids.append(incident.incident_id)
-            logger.info(
-                "Auto-resolved incident %s (%s/%s/%s) after %d baseline runs. "
-                "TTR=%.1f min, method=%s.",
-                incident.incident_id,
-                dataset,
-                stage,
-                metric_name,
-                k,
-                time_delta,
-                resolution_method.value,
-            )
+        log_event(
+            store,
+            event=AuditEvent.outcome_recorded,
+            incident_id=incident.incident_id,
+            detail={
+                "resolved": True,
+                "resolution_method": outcome.resolution_method.value,
+                "fix_worked": outcome.fix_worked,
+                "time_to_resolution_minutes": outcome.time_to_resolution_minutes,
+                "clean_runs_required": k,
+            },
+        )
+        resolved_ids.append(incident.incident_id)
+        logger.info("Auto-resolved incident %s after %d clean runs (method=%s)",
+                    incident.incident_id, k, outcome.resolution_method.value)
 
     return resolved_ids
 
-
-def _metric_in_baseline(
-    metric_name: str,
-    recent_k: List[RunMetrics],
-    full_history: List[RunMetrics],
-) -> bool:
-    """Check if a metric has returned to baseline across K recent runs.
-
-    Uses the full history to compute the baseline mean/std, then checks
-    if all K recent values are within |z| < 2.
-    """
-    values = _extract_metric_values(metric_name, full_history)
-    recent_values = _extract_metric_values(metric_name, recent_k)
-
-    if not values or not recent_values:
-        return False
-
-    # All recent values must be within baseline
-    for val in recent_values:
-        z = compute_zscore(val, values)
-        if abs(z) >= 2.0:
-            return False
-
-    return True
-
-
-def _extract_metric_values(
-    metric_name: str,
-    metrics_list: List[RunMetrics],
-) -> List[float]:
-    """Extract numeric values for a named metric from a list of RunMetrics.
-
-    Supports dotted metric names like 'null_rate.amount', 'volume.row_count',
-    'numeric_stats.amount.mean', etc.
-    """
-    values: List[float] = []
-    parts = metric_name.split(".")
-
-    for m in metrics_list:
-        try:
-            if parts[0] == "volume" or parts[0] == "row_count":
-                values.append(float(m.row_count))
-            elif parts[0] == "freshness" or parts[0] == "freshness_minutes":
-                values.append(float(m.freshness_minutes))
-            elif parts[0] == "null_rate" and len(parts) > 1:
-                col = parts[1]
-                if col in m.null_rate:
-                    values.append(m.null_rate[col])
-            elif parts[0] == "numeric_stats" and len(parts) > 2:
-                col, stat = parts[1], parts[2]
-                if col in m.numeric_stats:
-                    values.append(getattr(m.numeric_stats[col], stat, 0.0))
-            # For schema checks, not a numeric value — skip
-        except (AttributeError, KeyError, IndexError, TypeError):
-            continue
-
-    return values

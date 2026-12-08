@@ -41,6 +41,9 @@ class Config:
     DEBOUNCE_RUNS: int = 2              # consecutive anomalous runs to escalate low/medium
     AUTO_RESOLVE_K: int = 3             # K runs to confirm fix
     MEMORY_TOP_K: int = 5               # similar incidents to retrieve
+    SNOOZE_HOURS: int = 24              # snoozed incidents re-surface after this
+    SUPPRESSION_TTL_DAYS: int = 30      # not_a_problem rules expire after this
+    SUPPRESSION_MARGIN: float = 1.5     # rule tolerates deviations up to 1.5x the dismissed one
 
     # PaySim time axis: `step` is an hourly index. We anchor it to a fixed
     # epoch so a batch's business event-time (and therefore freshness) can be

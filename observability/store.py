@@ -176,6 +176,27 @@ class SentinelStore:
                 data        JSON NOT NULL
             )
             """,
+            # 6b. resolution_log — full decision history (replaces one-row `resolutions`)
+            """
+            CREATE TABLE IF NOT EXISTS resolution_log (
+                resolution_id VARCHAR NOT NULL PRIMARY KEY,
+                incident_id   VARCHAR NOT NULL,
+                decision      VARCHAR NOT NULL,
+                reason        VARCHAR NOT NULL,
+                decided_at    TIMESTAMP NOT NULL,
+                data          JSON NOT NULL
+            )
+            """,
+            # 6c. runs — run_id → logical day (lets rerun_job re-execute a run)
+            """
+            CREATE TABLE IF NOT EXISTS runs (
+                run_id         VARCHAR NOT NULL PRIMARY KEY,
+                dataset        VARCHAR NOT NULL,
+                day            INTEGER,
+                fault_injected BOOLEAN NOT NULL,
+                rerun_of       VARCHAR
+            )
+            """,
             # 8. anomaly_streaks — debounce bookkeeping (Section 11)
             """
             CREATE TABLE IF NOT EXISTS anomaly_streaks (
@@ -296,6 +317,24 @@ class SentinelStore:
         )
         return [RunMetrics.model_validate_json(row[0]) for row in rows]
 
+    def get_metrics_before(self, dataset: str, stage: str, ts, n: int = 30) -> List[RunMetrics]:
+        """Up to *n* runs strictly before *ts* (synthetic run clock), newest first."""
+        rows = self._fetchall(
+            "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? AND ts_run < ? "
+            "ORDER BY ts_run DESC LIMIT ?",
+            [dataset, stage, ts, n],
+        )
+        return [RunMetrics.model_validate_json(r[0]) for r in rows]
+
+    def get_metrics_after(self, dataset: str, stage: str, ts) -> List[RunMetrics]:
+        """All runs strictly after *ts*, newest first."""
+        rows = self._fetchall(
+            "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? AND ts_run > ? "
+            "ORDER BY ts_run DESC",
+            [dataset, stage, ts],
+        )
+        return [RunMetrics.model_validate_json(r[0]) for r in rows]
+
     # ── OperationalSignals ─────────────────────────────────────────────────
 
     def save_ops_signals(self, s: OperationalSignals) -> None:
@@ -349,11 +388,15 @@ class SentinelStore:
         )
 
     def get_open_incidents(self) -> List[Incident]:
-        """Return all incidents that are not yet resolved or suppressed."""
+        """Return all incidents not in a terminal state (resolved/suppressed/rejected).
+
+        ``report_invalid`` and ``acknowledged_manual`` stay open: the data
+        problem is still real and must still be watched for recovery.
+        """
         rows = self._fetchall(
             """
             SELECT data FROM incidents
-            WHERE status NOT IN ('resolved', 'suppressed', 'report_invalid')
+            WHERE status NOT IN ('resolved', 'suppressed', 'rejected')
             ORDER BY incident_id
             """
         )
@@ -465,18 +508,49 @@ class SentinelStore:
     # ── Resolution / Outcome ───────────────────────────────────────────────
 
     def save_resolution(self, r: Resolution) -> None:
-        """Persist a Resolution decision."""
+        """Append a Resolution decision (an incident may have many over time)."""
         self._execute(
-            "INSERT INTO resolutions (incident_id, decision, reason, data) VALUES (?, ?, ?, ?)",
-            [r.incident_id, r.decision.value, r.reason.value, r.model_dump_json(by_alias=True)],
+            "INSERT INTO resolution_log (resolution_id, incident_id, decision, reason, decided_at, data) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [r.resolution_id, r.incident_id, r.decision.value, r.reason.value, r.decided_at,
+             r.model_dump_json(by_alias=True)],
         )
 
+    def get_resolutions(self, incident_id: str) -> List[Resolution]:
+        """Decision history for an incident, oldest first."""
+        rows = self._fetchall(
+            "SELECT data FROM resolution_log WHERE incident_id = ? ORDER BY decided_at", [incident_id]
+        )
+        return [Resolution.model_validate_json(r[0]) for r in rows]
+
     def save_outcome(self, o: Outcome) -> None:
-        """Persist an Outcome record."""
+        """Insert or replace the (single, current) Outcome of an incident."""
         self._execute(
-            "INSERT INTO outcomes (incident_id, resolved, data) VALUES (?, ?, ?)",
+            """
+            INSERT INTO outcomes (incident_id, resolved, data) VALUES (?, ?, ?)
+            ON CONFLICT (incident_id) DO UPDATE SET resolved = EXCLUDED.resolved, data = EXCLUDED.data
+            """,
             [o.incident_id, o.resolved, o.model_dump_json(by_alias=True)],
         )
+
+    # ── Runs ───────────────────────────────────────────────────────────────
+
+    def save_run(self, run_id: str, dataset: str, day: Optional[int],
+                 fault_injected: bool, rerun_of: Optional[str] = None) -> None:
+        self._execute(
+            "INSERT INTO runs (run_id, dataset, day, fault_injected, rerun_of) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (run_id) DO NOTHING",
+            [run_id, dataset, day, fault_injected, rerun_of],
+        )
+
+    def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        rows = self._fetchall(
+            "SELECT run_id, dataset, day, fault_injected, rerun_of FROM runs WHERE run_id = ?", [run_id]
+        )
+        if not rows:
+            return None
+        k = ("run_id", "dataset", "day", "fault_injected", "rerun_of")
+        return dict(zip(k, rows[0]))
 
     # ── Anomaly streaks (debounce, Section 11) ──────────────────────────────
 
