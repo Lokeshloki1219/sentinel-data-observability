@@ -761,3 +761,59 @@ def test_a_dropped_real_column_is_a_schema_change_not_a_typo():
     metrics = {a.metric for inc in out[5] for a in inc.anomalies}
     assert "contract.unknown_column" not in metrics and any(m.startswith("schema") for m in metrics)
     assert load_intent("transactions")  # sanity: the real contract has no typos
+
+
+# ── Lineage: pipeline bug vs bad source data ─────────────────────────────
+
+def test_in_stage_bug_leaves_upstream_clean_and_is_labelled_pipeline_logic():
+    from pipeline.faults import FaultSpec
+    from pipeline.flows import run_pipeline
+    clean = run_pipeline(5, None, num_rows=500)["batches"]
+    bug = run_pipeline(5, FaultSpec("distribution_shift", "amount",
+                                    {"factor": 10.0, "at_stage": "cleaned_typed"}), num_rows=500)
+    b = bug["batches"]
+    assert b["raw_transactions"]["amount"].equals(clean["raw_transactions"]["amount"])
+    assert b["cleaned_typed"]["amount"].sum() == pytest.approx(10 * clean["cleaned_typed"]["amount"].sum())
+    assert b["enriched"]["amount"].sum() == pytest.approx(10 * clean["enriched"]["amount"].sum())
+    assert bug["fault_label"]["caused_by"] == "pipeline_logic"
+    src = run_pipeline(5, FaultSpec("distribution_shift", "amount", {"factor": 10.0}), num_rows=500)
+    assert src["fault_label"]["caused_by"] == "data_source"
+
+
+@pytest.mark.parametrize("stage", ["nope", "raw_transactions"])
+def test_at_stage_must_be_a_real_transform(stage):
+    from pipeline.faults import FaultSpec
+    from pipeline.flows import run_pipeline
+    with pytest.raises(ValueError):
+        run_pipeline(1, FaultSpec("duplicate_rows", "", {"dup_pct": 0.1, "at_stage": stage}), num_rows=200)
+
+
+@pytest.mark.parametrize("params,expected", [
+    ({"factor": 10.0, "at_stage": "cleaned_typed"}, "first appears at cleaned_typed"),
+    ({"factor": 10.0}, "present from the first stage (raw_transactions)"),
+])
+def test_digest_tells_the_model_where_the_symptom_starts(params, expected):
+    import json as _json
+
+    from intent.parser import load_intent
+    from orchestrator import process_run
+    from pipeline.faults import FaultSpec
+    from pipeline.flows import run_pipeline
+    from reasoning.prompts import build_user_message
+
+    seen = {}
+
+    class Spy:
+        _model = "spy"
+
+        def generate_report(self, ctx):
+            seen["msg"] = build_user_message(ctx)
+            return None, False
+
+    s, intent = SentinelStore(":memory:"), load_intent("transactions")
+    for d in range(6):
+        process_run(run_pipeline(d, None, num_rows=2000), s, intent)
+    process_run(run_pipeline(6, FaultSpec("distribution_shift", "amount", params), num_rows=2000),
+                s, intent, reporter=Spy())
+    origin = _json.loads(seen["msg"])["signal_digest"]["origin"]
+    assert expected in origin, origin

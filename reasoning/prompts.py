@@ -73,6 +73,14 @@ FAILURE-MODE PLAYBOOK (candidate cause → discriminating signal → targeted fi
   when the best remedy is a code change (e.g. a memory leak); name that remedy in `differential`.
 - unknown: the context cannot separate the candidates.
 
+LINEAGE — use `signal_digest.origin` to separate data_source from pipeline_logic, in this order:
+1. A job failed/errored (status, exit code, OOM, timeout, retries) → upstream_job or
+   infrastructure as above.
+2. Otherwise, a data symptom already present at the first (ingest) stage → the data ARRIVED
+   that way: data_source (or schema_change), unless code_version changed.
+3. Otherwise, a data symptom absent upstream that first appears at a transform stage → that
+   stage's code introduced it: pipeline_logic, and name the stage.
+
 RULE: never default to "increase memory/resources/timeout/retries" unless the evidence shows
 GENUINE under-provisioning with stable input. Prefer the fix that removes the cause.
 
@@ -130,6 +138,32 @@ def _strip_embeddings(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return cleaned
 
 
+def _origin(ctx: ReasoningContext) -> str:
+    """Where the data symptom first appears in the pipeline (data lineage).
+
+    Stage order comes from each job's declared ``upstream_jobs`` (lineage
+    depth), not from storage order. Operational-only symptoms are ignored.
+    """
+    ups = {o.job_name: o.upstream_jobs for o in ctx.operational}
+
+    def depth(job: str, seen: frozenset = frozenset()) -> int:
+        parents = [u for u in ups.get(job, []) if u in ups and u not in seen]
+        return 1 + max((depth(u, seen | {job}) for u in parents), default=-1)
+
+    order = sorted(ups, key=lambda j: (depth(j), j))
+    data_stages = {x.stage for x in [ctx.anomaly, *ctx.related_anomalies]
+                   if x.check_type.value != "operational"}
+    seen = [st for st in order if st in data_stages]
+    if not order or not seen:
+        return ""
+    first = seen[0]
+    clean = order[:order.index(first)]
+    if not clean:
+        return f"present from the first stage ({first}): the data arrived this way"
+    return (f"first appears at {first}; upstream stages {', '.join(clean)} show no anomaly: "
+            f"introduced by the {first} transform")
+
+
 def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
     """Pre-computed discriminators so the model reasons from real numbers.
 
@@ -151,6 +185,10 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
             for x in [a, *ctx.related_anomalies]
         ],
     }
+
+    origin = _origin(ctx)
+    if origin:
+        digest["origin"] = origin
 
     # Volume vs baseline (is the INPUT stable? — key to OOM/timeout diagnosis)
     cur = next((m for m in ctx.recent_metrics if m.run_id == a.run_id), None)

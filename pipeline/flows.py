@@ -166,8 +166,9 @@ def run_pipeline(
         Logical day index passed to :func:`~pipeline.ingest.generate_batch`.
     fault_spec : FaultSpec | None, optional
         If provided, faults are injected into the raw batch *before* the
-        transform stages run.  The ground-truth label is included in the
-        returned manifest.
+        transform stages run (the data arrived bad: ``data_source``), or, with
+        ``params["at_stage"]``, at that transform stage's output (a bug in that
+        stage: ``pipeline_logic``). The ground-truth label is in the manifest.
     num_rows : int, optional
         Number of rows to generate (default ``10 000``).
 
@@ -191,14 +192,18 @@ def run_pipeline(
 
     # ── 2. Fault injection (optional) ──────────────────────────────────
     fault_label: Optional[Dict[str, Any]] = None
-    # operational_cause corrupts the failed stage's OUTPUT (applied in the loop)
+    # operational_cause corrupts the failed stage's OUTPUT, and so does a data
+    # fault with params["at_stage"] (a transform bug); both are applied in the loop.
+    in_stage_bug = fault_spec is not None and "at_stage" in fault_spec.params
     deferred_to_stage = (
-        fault_spec.target
-        if fault_spec is not None and fault_spec.fault_type == "operational_cause"
+        fault_spec.target if fault_spec is not None and fault_spec.fault_type == "operational_cause"
+        else fault_spec.params["at_stage"] if in_stage_bug
         else None
     )
     if deferred_to_stage is not None and deferred_to_stage not in PIPELINE_STAGES:
-        raise ValueError(f"operational_cause target must be a stage, got {deferred_to_stage!r}")
+        raise ValueError(f"fault stage must be a pipeline stage, got {deferred_to_stage!r}")
+    if in_stage_bug and deferred_to_stage == PIPELINE_STAGES[0]:
+        raise ValueError("at_stage must be a transform after ingest; inject without it for source faults")
 
     if fault_spec is not None and deferred_to_stage is None:
         if fault_spec.fault_type in _OPERATIONAL_ONLY:
@@ -212,6 +217,9 @@ def run_pipeline(
             }
         else:
             batch, fault_label = inject_fault(batch, fault_spec)
+            if fault_label.get("caused_by") == "pipeline_logic":
+                # injected before the pipeline ran: the data *arrived* this way
+                fault_label["caused_by"] = "data_source"
         logger.info("Fault injected: %s", fault_label)
 
     # ── 3. Transform stages ────────────────────────────────────────────
@@ -240,6 +248,9 @@ def run_pipeline(
 
         if stage_name == deferred_to_stage:
             current_batch, fault_label = inject_fault(current_batch, fault_spec)
+            if in_stage_bug:  # corrupted by this stage's own code, upstream is clean
+                fault_label["caused_by"] = "pipeline_logic"
+                fault_label["at_stage"] = stage_name
             logger.info("Fault injected at %s output: %s", stage_name, fault_label)
 
         batches[stage_name] = current_batch.copy()
