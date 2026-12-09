@@ -51,6 +51,7 @@ from evaluation.detection_metrics import (
     compute_fp_trend,
     evaluate_detection,
 )
+from evaluation.llm_cache import CachedReporter
 from evaluation.report_rubric import evaluate_report_quality
 from intent.parser import load_intent
 from memory.embed import build_summary_text
@@ -232,7 +233,7 @@ def run_experiments(
     store = SentinelStore(db_path)
     memory_store = MemoryStore(chroma_dir)
     intent = load_intent("transactions")
-    reporter = Reporter() if use_llm else None
+    reporter = CachedReporter(Reporter()) if use_llm else None
 
     results: Dict = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -317,6 +318,7 @@ def run_experiments(
     if reporter is not None:
         for ctx in contexts:
             for s_i in range(LLM_SAMPLES):
+                reporter.sample = s_i
                 for arm, ctx_arm in ((samples_with, ctx),
                                      (samples_without,
                                       ctx.model_copy(update={"similar_incidents": []}) if ctx else None)):

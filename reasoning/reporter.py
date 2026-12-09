@@ -79,6 +79,7 @@ class Reporter:
             max_retries=2,
         )
         self._model: str = config.ANTHROPIC_MODEL
+        self.last_error: Optional[str] = None  # last API error text, for callers that must stop
 
     def generate_report(
         self, ctx: ReasoningContext
@@ -135,6 +136,7 @@ class Reporter:
             logger.warning("Failed to parse LLM response: %s", exc)
             return None
         except anthropic.APIError as exc:
+            self.last_error = str(exc)
             logger.error("Anthropic API error: %s", exc)
             return None
         except Exception:

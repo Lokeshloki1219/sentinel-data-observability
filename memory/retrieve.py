@@ -80,7 +80,7 @@ def retrieve_similar(
     try:
         results = store.collection.query(
             query_texts=[query_text],
-            n_results=top_k,
+            n_results=top_k + 5,  # headroom so exact ties at the cut-off are broken below
             # precedent from another dataset is misleading, not helpful
             where={"dataset": anomaly.dataset},
             include=["documents", "metadatas", "distances"],
@@ -99,7 +99,12 @@ def retrieve_similar(
     metadatas: List[Dict[str, Any]] = results["metadatas"][0]  # type: ignore[index]
     distances: List[float] = (results.get("distances") or [[]])[0] or []
 
-    for i, incident_id in enumerate(ids):
+    # Identical summaries tie exactly and come back in arbitrary order; sort so the
+    # same anomaly always sees the same precedents (reproducible reports and evals).
+    order = sorted(range(len(ids)), key=lambda i: (
+        round(distances[i], 6) if i < len(distances) else 0.0, documents[i] or "", ids[i]))
+    for i in order[:top_k]:
+        incident_id = ids[i]
         if i < len(distances) and distances[i] > max_distance:
             continue  # too dissimilar to be a useful precedent
         meta: Dict[str, Any] = metadatas[i] if metadatas else {}

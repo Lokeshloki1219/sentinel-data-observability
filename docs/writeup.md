@@ -126,15 +126,16 @@ by debounce.
 
 **LLM reasoning** (`--use-llm`, `claude-sonnet-4-6`, 11 scenarios × 3 samples,
 `data/eval_results_llm.json`):
-- **Attribution:** 0.45 overall, CI [0.30, 0.62], and 0/3 on operational-cause faults.
-- **Report-quality:** 0.66 ± 0.01. Severity and evidence score 1.00; action-appropriateness is 0.52.
-- **Memory ablation:** +0.04 ± 0.01. It helps root cause (0.45 vs 0.27) and hurts action choice (0.52 vs 0.64).
+- **Attribution:** 0.82 overall (27/33), CI [0.66, 0.91]; 3/3 on operational-cause faults.
+- **Report-quality:** 0.81 ± 0.01. Severity and evidence score 1.00; action-appropriateness is 0.52.
+- **Memory ablation:** −0.05 ± 0.01. Root cause is the same with or without memory; the action gets worse with it (0.52 vs 0.73).
 
-The earlier 0.82 / 1.00 / 0.77 came from a setup where the measured scenarios leaked into memory
-and labels came from two tables. Without that leakage, the remaining misses are taxonomy
-disagreements, not nonsense. A dropped column is labelled `data_source`, an OOM is labelled
-`pipeline_logic`, and a failed job is blamed on its own logic instead of `upstream_job`. The
-prompt never defines the `caused_by` categories; that is the next fix, measured on held-out scenarios.
+The earlier 0.45 run had the same honest setup (no leakage, one label source) but a prompt
+that never defined the `caused_by` categories. Defining them moved schema changes,
+infrastructure faults and upstream failures to 100%. Pipeline-logic faults (a unit bug,
+duplicated rows) are still blamed on the source in every report. The held-out scenario set
+stopped at 33 of 77 calls when the API credit ran out, so these numbers may still be tuned
+to the measured scenarios.
 
 ### Known limitations (where a naive baseline breaks)
 

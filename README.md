@@ -196,31 +196,32 @@ over the 3 samples:
 
 | Metric | Result |
 |---|---|
-| **Root-cause attribution** (overall) | **0.45** (15/33), CI [0.30, 0.62] |
-| By cause | data_source 1.00 · pipeline_logic 0.50 · schema_change 0.00 · upstream_job 0.00 · infrastructure 0.00 |
-| **Attribution on operational-cause faults** | **0/3**, CI [0.00, 0.56] |
-| **Report-quality rubric** (avg) | **0.66 ± 0.01** (root-cause 0.45 · severity 1.00 · evidence 1.00 · confidence-calibration 0.45 · action 0.52 ± 0.05) |
-| **Memory-ablation lift** | **+0.04 ± 0.01** (0.66 with memory vs 0.62 without): root-cause 0.45 vs 0.27, but action 0.52 vs 0.64 |
+| **Root-cause attribution** (overall) | **0.82** (27/33), CI [0.66, 0.91] |
+| By cause | data_source 1.00 · schema_change 1.00 · upstream_job 1.00 · infrastructure 1.00 · pipeline_logic **0.00** |
+| **Attribution on operational-cause faults** | **3/3**, CI [0.44, 1.00] |
+| **Report-quality rubric** (avg) | **0.81 ± 0.01** (root-cause 0.82 · severity 1.00 · evidence 1.00 · confidence-calibration 0.82 · action 0.52 ± 0.05) |
+| **Memory-ablation lift** | **−0.05 ± 0.01** (0.81 with memory vs 0.86 without): root-cause equal (0.82), action worse with memory (0.52 vs 0.73) |
 
-**Why these are lower than the earlier 0.82 / 1.00 / 0.77.** The earlier run let the measured
-scenarios into the memory corpus, scored some labels from a second, inconsistent table, and
-took one sample per arm. Now memory is built only from separate bootstrap scenarios, the fault
-injector is the single source of labels, and both arms see the same context.
+All 33 reports came back (`missing_reports = 0`).
 
-**What the misses are.** Spot checks show the reports are reasonable but use a different
-category than the label. A dropped source column is called `data_source`, not `schema_change`.
-An OOM on unchanged input is called `pipeline_logic` (a memory leak), not `infrastructure`. A
-failed `enriched` job is blamed on that stage's own logic, not as `upstream_job`. The prompt lists
-the `caused_by` values but never defined them, so the boundaries were the model's guess.
-Severity and evidence are solid; memory improves the diagnosis but makes action choice worse.
+**What changed since the 0.45 run.** The prompt now defines each `caused_by` category
+(classify the trigger, not the remedy: an OOM is `infrastructure` even if the fix is code).
+That moved schema changes, OOM/timeout/retry storms and upstream failures from 0% to 100%.
 
-**Next step, not yet measured.** The prompt now defines each `caused_by` category, and
-`--scenarios heldout` runs 11 new variants (other magnitudes, columns and stages, and a
-column rename) that were written after the definitions. Re-running both sets stopped when
-the API account ran out of credit, so the numbers above are still from the old prompt. The
-partial run did show the dropped column labelled `schema_change` in all 6 reports, while the
-×10 unit bug was still labelled `data_source`. A run with failed calls records
-`missing_reports` and logs a warning, so a partial run can't pass for a complete one.
+**What is still wrong.** Both `pipeline_logic` faults, a ×10 unit bug and duplicated rows,
+are blamed on the source in 6/6 reports. From the data alone the two look the same, and the
+model picks the source. Fixing this needs evidence the model doesn't have yet (did the raw
+stage already show it, or did it appear after a transform?).
+
+**Memory doesn't help yet.** With past incidents in the prompt, root cause is unchanged and
+the suggested action gets worse: the model copies the action from a precedent that doesn't fit.
+Treat memory as unproven until it beats the no-memory arm.
+
+**Held-out check, not finished.** `--scenarios heldout` runs 11 variants written after the
+definitions (other magnitudes, columns, stages, a column rename). It stopped after 33 of 77
+calls when the API account ran out of credit. Answers are cached in `data/llm_cache`, so
+re-running the command resumes without paying again. Until it completes, the 0.82 above
+may be tuned to these scenarios.
 
 ### Silent bad data: what reaches the client
 
