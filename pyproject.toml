@@ -38,6 +38,9 @@ dev = [
 viz = [
     "matplotlib>=3.8,<4",   # regenerate docs/*.png via `python -m evaluation.plots`
 ]
+gemini = [
+    "google-genai>=1.75,<2",   # free-tier Gemini for development (SENTINEL_LLM_PROVIDER=gemini)
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -61,9 +61,9 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
 
     reporter = None
     if use_llm:
-        from reasoning.reporter import Reporter
-        reporter = Reporter()
-        logger.info("LLM reporting enabled (model=%s)", config.ANTHROPIC_MODEL)
+        from reasoning.reporter import make_reporter
+        reporter = make_reporter()
+        logger.info("LLM reporting enabled (provider=%s, model=%s)", config.LLM_PROVIDER, reporter._model)
 
     slack = config.SLACK_WEBHOOK_URL  # empty string disables routing
 

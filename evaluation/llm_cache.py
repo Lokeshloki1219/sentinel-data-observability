@@ -38,6 +38,10 @@ def mask(text: str) -> str:
                        _VOLATILE.sub("#", text))
 
 
+# Anthropic out of credit; Gemini daily quota spent (429 after the per-minute retries).
+_QUOTA_SIGNS = ("credit balance", "RESOURCE_EXHAUSTED")
+
+
 class OutOfCredits(RuntimeError):
     """The API refused for billing; stop instead of writing half-empty results."""
 
@@ -48,6 +52,7 @@ class CachedReporter:
         self._dir = Path(cache_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
         self.sample = 0          # set by the caller before each sampled call
+        self.model = reporter._model  # in the cache key, so providers/models never mix
         self.hits = self.calls = 0
 
     def _key(self, ctx: ReasoningContext) -> str:
@@ -64,9 +69,9 @@ class CachedReporter:
         report, ok = self._reporter.generate_report(ctx)
         if report is not None:
             path.write_text(report.model_dump_json(), encoding="utf-8")
-        elif "credit balance" in (self._reporter.last_error or ""):
-            raise OutOfCredits("Anthropic credit balance too low — paid answers so far are "
-                               f"cached in {self._dir}; top up and re-run to resume.")
+        elif any(s in (self._reporter.last_error or "") for s in _QUOTA_SIGNS):
+            raise OutOfCredits(f"API quota/credit exhausted ({self.model}); answers so far are "
+                               f"cached in {self._dir}; re-run later to resume.")
         return report, ok
 
 

@@ -142,3 +142,14 @@ class Reporter:
         except Exception:
             logger.exception("Unexpected error during LLM call")
             return None
+
+
+def make_reporter() -> Reporter:
+    """The reporter for ``config.LLM_PROVIDER`` (Claude unless set to ``gemini``)."""
+    if config.LLM_PROVIDER == "gemini":
+        from reasoning.gemini_reporter import GeminiReporter
+        return GeminiReporter()
+    if config.LLM_PROVIDER != "claude":
+        raise ValueError(f"SENTINEL_LLM_PROVIDER must be 'claude' or 'gemini', not {config.LLM_PROVIDER!r}")
+    return Reporter()
+

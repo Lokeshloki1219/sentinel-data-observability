@@ -60,7 +60,7 @@ from observability.store import SentinelStore
 from orchestrator import process_run
 from pipeline.faults import FaultSpec
 from pipeline.flows import run_pipeline
-from reasoning.reporter import Reporter
+from reasoning.reporter import Reporter, make_reporter
 from schemas import Incident, MemoryRecord, Outcome, ResolutionMethod
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
@@ -233,7 +233,7 @@ def run_experiments(
     store = SentinelStore(db_path)
     memory_store = MemoryStore(chroma_dir)
     intent = load_intent("transactions")
-    reporter = CachedReporter(Reporter()) if use_llm else None
+    reporter = CachedReporter(make_reporter()) if use_llm else None
 
     results: Dict = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -244,7 +244,8 @@ def run_experiments(
             "fault_scenarios": len(scenarios),
             "bootstrap_scenarios": len(BOOTSTRAP_SCENARIOS),
             "llm_samples_per_arm": LLM_SAMPLES if use_llm else 0,
-            "model": config.ANTHROPIC_MODEL if use_llm else None,
+            "model": reporter.model if use_llm else None,
+            "provider": config.LLM_PROVIDER if use_llm else None,
         },
     }
 

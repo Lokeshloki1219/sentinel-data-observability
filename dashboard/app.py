@@ -354,7 +354,8 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     c1, c2, c3 = st.columns([3, 1, 1], vertical_alignment="bottom")
     fault_label = c1.selectbox("Inject fault", list(_FAULT_PRESETS.keys()), key="flow_fault")
     use_llm = c2.checkbox("LLM report", value=False, key="flow_use_llm",
-                          help="Generate an LLM root-cause report (needs ANTHROPIC_API_KEY + credits). "
+                          help="Generate an LLM root-cause report (needs ANTHROPIC_API_KEY + credits, "
+                               "or GEMINI_API_KEY with SENTINEL_LLM_PROVIDER=gemini). "
                                "Off = fast, rules-only runs.")
     run_clicked = c3.button("▶ Run a batch", key="flow_run", use_container_width=True)
 
@@ -370,8 +371,8 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
         reporter = None
         if use_llm:
             try:
-                from reasoning.reporter import Reporter
-                reporter = Reporter()
+                from reasoning.reporter import make_reporter
+                reporter = make_reporter()
             except Exception as exc:
                 st.warning(f"LLM disabled: {exc}")
 
