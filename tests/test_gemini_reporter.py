@@ -74,3 +74,16 @@ def test_provider_switch(monkeypatch):
         make_reporter()
     monkeypatch.setattr(config, "LLM_PROVIDER", "claude")
     assert type(make_reporter()) is Reporter
+
+
+def test_overloaded_model_is_retried_but_daily_quota_is_not(monkeypatch):
+    slept = []
+    monkeypatch.setattr(gr.time, "sleep", slept.append)
+    busy = errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "busy"}})
+    rep, models = _reporter(busy, json.dumps(_REPORT))
+    assert rep._try_call("ctx") is not None and rep.last_error is None
+    daily = errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                               "message": "quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier"}})
+    rep, models = _reporter(daily)
+    assert rep._try_call("ctx") is None and models.calls == 1 and len(slept) == 1
+    assert "RESOURCE_EXHAUSTED" in rep.last_error

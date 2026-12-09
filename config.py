@@ -28,7 +28,7 @@ class Config:
     # "claude" (default, what published numbers use) or "gemini" (free tier, development only)
     LLM_PROVIDER: str = os.getenv("SENTINEL_LLM_PROVIDER", "claude").strip().lower()
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     # Routing
     SLACK_WEBHOOK_URL: str = os.getenv("SLACK_WEBHOOK_URL", "")

@@ -131,7 +131,9 @@ streamlit run dashboard/app.py
 reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached
 separately and its results record the model. **Gemini scores are for development only:**
 they don't predict Claude's, and every published number in this README is from Claude.
-Switch back with `SENTINEL_LLM_PROVIDER=claude`. On the free tier Google may use prompts to
+Free-tier quotas are small and per model (`gemini-3.5-flash` allowed only 20 requests a
+day), so the default is `gemini-3.5-flash-lite`, and `--samples 1` makes a dev eval about
+33 calls instead of 77. Switch back with `SENTINEL_LLM_PROVIDER=claude`. On the free tier Google may use prompts to
 improve its models, so send only synthetic or non-sensitive data through it.
 
 The dashboard shows the **health timeline**, an **incident feed** with the report and
@@ -341,7 +343,7 @@ Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_sco
 | `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
 | `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
 | `SENTINEL_LLM_PROVIDER` | `claude` or `gemini` (development only) | `claude` |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash-lite` |
 | `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the project root) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |

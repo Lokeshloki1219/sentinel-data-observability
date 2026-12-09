@@ -112,6 +112,7 @@ class Reporter:
 
     def _try_call(self, user_message: str) -> Optional[ReasoningOutput]:
         """One API call → validated report, or ``None`` on any failure."""
+        self.last_error = None  # only this call's error may stop an eval
         try:
             response = self._client.messages.parse(
                 model=self._model,

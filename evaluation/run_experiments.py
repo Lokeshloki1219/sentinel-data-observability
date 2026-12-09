@@ -22,7 +22,7 @@ Phases
    are triaged (closed) before the next, as an on-call operator would.
 4. **LLM arms (``--use-llm``)** — the with-memory and without-memory arms use
    the *identical* procedure on the identical context (only
-   ``similar_incidents`` differs), ``LLM_SAMPLES`` samples each; accuracies
+   ``similar_incidents`` differs), ``LLM_SAMPLES`` samples each (``--samples``); accuracies
    are reported with n and a Wilson 95% CI, rubric scores as mean ± std.
 
 The rubric (``report_rubric``) is a keyword/heuristic scorer, not a human
@@ -226,6 +226,7 @@ def run_experiments(
     use_llm: bool = False,
     output_path: Optional[str] = None,
     scenario_set: str = "measured",
+    samples: int = LLM_SAMPLES,
 ) -> Dict:
     """Run the full evaluation protocol via the real orchestrator."""
     scenarios = HELDOUT_SCENARIOS if scenario_set == "heldout" else FAULT_SCENARIOS
@@ -243,7 +244,7 @@ def run_experiments(
             "scenario_set": scenario_set,
             "fault_scenarios": len(scenarios),
             "bootstrap_scenarios": len(BOOTSTRAP_SCENARIOS),
-            "llm_samples_per_arm": LLM_SAMPLES if use_llm else 0,
+            "llm_samples_per_arm": samples if use_llm else 0,
             "model": reporter.model if use_llm else None,
             "provider": config.LLM_PROVIDER if use_llm else None,
         },
@@ -314,11 +315,11 @@ def run_experiments(
         _triage(store, incidents)
 
     # ── Phase 3b: LLM arms — identical procedure, only memory differs ───
-    samples_with: List[List[Optional[dict]]] = [[] for _ in range(LLM_SAMPLES)]
-    samples_without: List[List[Optional[dict]]] = [[] for _ in range(LLM_SAMPLES)]
+    samples_with: List[List[Optional[dict]]] = [[] for _ in range(samples)]
+    samples_without: List[List[Optional[dict]]] = [[] for _ in range(samples)]
     if reporter is not None:
         for ctx in contexts:
-            for s_i in range(LLM_SAMPLES):
+            for s_i in range(samples):
                 reporter.sample = s_i
                 for arm, ctx_arm in ((samples_with, ctx),
                                      (samples_without,
@@ -363,7 +364,7 @@ def run_experiments(
         op_k = round(attr["operational_cause_accuracy"] * op_n)
         results["attribution"] = {
             "n_reports": attr["total_cases"],
-            "samples_per_scenario": LLM_SAMPLES,
+            "samples_per_scenario": samples,
             "overall_accuracy": round(attr["overall_accuracy"], 4),
             "overall_ci95": wilson_ci(attr["correct_cases"], attr["total_cases"]),
             "operational_cause_accuracy": round(attr["operational_cause_accuracy"], 4),
@@ -442,6 +443,8 @@ if __name__ == "__main__":
     parser.add_argument("--use-llm", action="store_true")
     parser.add_argument("--output", type=str, default="data/eval_results.json")
     parser.add_argument("--scenarios", choices=["measured", "heldout"], default="measured")
+    parser.add_argument("--samples", type=int, default=LLM_SAMPLES,
+                        help="LLM reports per arm per scenario (1 = quick dev run; published numbers use 3)")
     args = parser.parse_args()
 
     run_experiments(
@@ -449,4 +452,5 @@ if __name__ == "__main__":
         use_llm=args.use_llm,
         output_path=args.output,
         scenario_set=args.scenarios,
+        samples=args.samples,
     )

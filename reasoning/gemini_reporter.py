@@ -27,6 +27,7 @@ from schemas import ReasoningOutput
 logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_WAITS = (20, 40, 60)  # seconds; free tier allows only a few requests a minute
+_RETRYABLE = (429, 503)  # per-minute limit; model temporarily overloaded
 
 
 class GeminiReporter(Reporter):
@@ -54,10 +55,12 @@ class GeminiReporter(Reporter):
             response_json_schema=self._schema,
             max_output_tokens=config.LLM_MAX_TOKENS,
         )
+        self.last_error = None  # only this call's error may stop an eval
         for wait in (*_RATE_LIMIT_WAITS, None):
             try:
                 response = self._client.models.generate_content(
                     model=self._model, contents=user_message, config=cfg)
+                self.last_error = None  # an earlier retried error no longer applies
                 text = response.text or ""
                 if not text:
                     logger.warning("Gemini returned no text (finish_reason=%s)",
@@ -69,8 +72,9 @@ class GeminiReporter(Reporter):
                 return None
             except self._errors.APIError as exc:
                 self.last_error = str(exc)
-                if exc.code == 429 and wait is not None:  # per-minute limit: wait, then retry
-                    logger.warning("Gemini rate limit; retrying in %ss", wait)
+                daily = "PerDay" in str(exc)  # daily quota: waiting minutes won't help
+                if exc.code in _RETRYABLE and not daily and wait is not None:
+                    logger.warning("Gemini %s; retrying in %ss", exc.code, wait)
                     time.sleep(wait)
                     continue
                 logger.error("Gemini API error: %s", exc)
