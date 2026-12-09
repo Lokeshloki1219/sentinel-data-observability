@@ -27,6 +27,7 @@ from config import config
 from governance.audit import log_event
 from governance.policy import evaluate_gate
 from governance.resolution import check_auto_resolution
+from intent.parser import unknown_columns
 from memory.retrieve import retrieve_similar
 from observability.detection.engine import group_related, max_severity, run_detection
 from observability.metrics import compute_metrics
@@ -42,6 +43,7 @@ from schemas import (
     IncidentStatus,
     IntentConfig,
     ReasoningOutput,
+    SeverityLevel,
 )
 
 logger = logging.getLogger(__name__)
@@ -137,6 +139,18 @@ def process_run(
             )
         all_anomalies.extend(anomalies)
 
+    # ── 1b. Contract entries that name no real column (typos) ───────────────
+    known = {c for b in manifest["batches"].values() for c in b.columns} | store.known_columns(dataset)
+    typos = unknown_columns(intent, known)
+    if typos:
+        first = next(iter(manifest["batches"]))
+        logger.warning("Data contract for %s names unknown columns: %s", dataset, typos)
+        all_anomalies.append(Anomaly(
+            anomaly_id=str(uuid.uuid4()), run_id=run_id, dataset=dataset, stage=first,
+            metric="contract.unknown_column", check_type=CheckType.validity, observed=typos,
+            expected="every contract column exists", deviation=float(len(typos)),
+            severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc)))
+
     # ── 2. Persist operational signals ──────────────────────────────────────
     for op_sig in manifest.get("operational_signals", {}).values():
         store.save_ops_signals(op_sig)
@@ -200,13 +214,46 @@ def _symptom_key(a: Anomaly) -> tuple:
     return (a.stage, a.metric, a.deviation > 0)
 
 
+def _magnitude(a: Anomaly) -> float:
+    """Size of the symptom in the metric's own units when possible (z-scores drift)."""
+    num = (int, float)
+    if isinstance(a.observed, num) and isinstance(a.expected, num) and not isinstance(a.observed, bool):
+        return abs(float(a.observed) - float(a.expected))
+    return abs(float(a.deviation))
+
+
+def _worsened(a: Anomaly, inc: Incident) -> Optional[float]:
+    """How many times worse *a* is than the incident's worst matching symptom, if materially."""
+    seen = [x for x in inc.anomalies if _symptom_key(x) == _symptom_key(a)]
+    if not seen:
+        return None
+    worst = max(seen, key=_magnitude)
+    factor = _magnitude(a) / max(_magnitude(worst), 1e-9)
+    more_severe = max_severity([worst, a]) != max_severity([worst])
+    return round(factor, 2) if factor >= config.ESCALATION_FACTOR or more_severe else None
+
+
 def _attach_to_open(group: List[Anomaly], index: Dict[tuple, Incident], store) -> List[Anomaly]:
-    """Attach already-tracked anomalies to their open incident; return the rest."""
+    """Attach already-tracked anomalies to their open incident; return the rest.
+
+    A symptom that got materially worse (``ESCALATION_FACTOR`` × or a higher
+    severity) is not hidden in the old incident: it opens a new one, with a fresh
+    diagnosis and alert, marked ``escalated``.
+    """
     fresh: List[Anomaly] = []
     for a in group:
         inc = index.get(_symptom_key(a))
         if inc is None:
             fresh.append(a)
+            continue
+        factor = _worsened(a, inc)
+        if factor is not None:
+            a.escalated = True
+            fresh.append(a)
+            log_event(store, event=AuditEvent.anomaly_detected, incident_id=inc.incident_id,
+                      detail={"metric": a.metric, "stage": a.stage, "run_id": a.run_id,
+                              "anomaly_id": a.anomaly_id, "escalated_from": inc.incident_id,
+                              "factor": factor})
             continue
         inc.anomalies.append(a)
         reopened = inc.status == IncidentStatus.acted

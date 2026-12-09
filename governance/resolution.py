@@ -17,6 +17,7 @@ from typing import List, Optional
 
 from config import config
 from governance.audit import log_event
+from intent.parser import unknown_columns
 from memory.embed import build_summary_text
 from observability.detection.operational import check_operational
 from observability.detection.rules import (
@@ -96,6 +97,9 @@ def _still_anomalous(
         found = check_null_rate(post, intent, before)
     elif ct == CheckType.distribution:
         found = check_distribution(post, before, intent.key_columns, intent.criticality)
+    elif ct == CheckType.validity and a.metric == "contract.unknown_column":
+        # A config typo clears when the contract is fixed, not when the data changes.
+        return bool(unknown_columns(intent, store.known_columns(a.dataset)))
     elif ct == CheckType.validity:
         found = check_validity(post, intent)
     elif ct == CheckType.uniqueness:

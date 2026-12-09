@@ -674,3 +674,90 @@ def test_added_and_retyped_columns_are_schema_faults(action):
 def test_context_carries_the_monitored_pipelines_version():
     from pipeline.flows import PIPELINE_VERSION, run_pipeline
     assert run_pipeline(1, num_rows=200)["pipeline_version"] == PIPELINE_VERSION
+
+
+# ── Suppression / escalation / contract typos ────────────────────────────
+
+def _run_rows(store, day, rows):
+    from intent.parser import load_intent
+    from orchestrator import process_run
+    from pipeline.flows import run_pipeline
+    return process_run(run_pipeline(day, None, num_rows=rows), store, load_intent("transactions"))
+
+
+def test_dismissed_surge_does_not_hide_a_much_bigger_one():
+    s = SentinelStore(":memory:")
+    for d in range(8):
+        assert not _run_rows(s, d, 2000)
+    (inc,) = _run_rows(s, 8, 2500)                        # +25% surge → dismissed
+    process_resolution(Resolution(incident_id=inc.incident_id, decision=DecisionType.rejected,
+                                  reason=ReasonCode.not_a_problem, decided_by="alice"), inc, s, None)
+    assert not _run_rows(s, 9, 2000)
+    assert _run_rows(s, 10, 3500), "a +75% surge (3x the dismissed one) must still alert"
+    assert not _run_rows(s, 11, 2000)
+    assert not _run_rows(s, 12, 2600), "a surge like the dismissed one stays quiet"
+    assert not _run_rows(s, 13, 2000)
+    assert _run_rows(s, 14, 1000), "a drop is never hidden by a dismissed surge"
+
+
+def test_a_problem_that_gets_much_worse_is_escalated_not_hidden():
+    from orchestrator import _attach_to_open, _symptom_key
+    s = SentinelStore(":memory:")
+    base = _anom(5.0).model_copy(update={"observed": 2500, "expected": 2000})
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[base])
+    s.save_incident(inc)
+    index = {_symptom_key(base): inc}
+    same = base.model_copy(update={"anomaly_id": "b", "observed": 2550})
+    assert _attach_to_open([same], index, s) == []                 # sustained → attached
+    huge = base.model_copy(update={"anomaly_id": "c", "observed": 2000 + 36 * 500})
+    (out,) = _attach_to_open([huge], index, s)                      # 36x worse → new incident
+    assert out.escalated
+    assert any('"escalated_from":"i"' in str(r[5]) for r in s.get_audit_rows())
+
+
+def test_escalation_end_to_end_opens_a_new_diagnosed_incident():
+    s = SentinelStore(":memory:")
+    for d in range(8):
+        _run_rows(s, d, 2000)
+    (first,) = _run_rows(s, 8, 2500)       # +25% surge
+    assert not _run_rows(s, 9, 2550)       # sustained, attached
+    (worse,) = _run_rows(s, 10, 20000)     # 36x worse (inside the volume bounds) → its own incident
+    assert worse.incident_id != first.incident_id
+    assert any(a.escalated for a in worse.anomalies)
+
+
+def _typo_intent():
+    from intent.parser import load_intent
+    from schemas import RowRule
+    good = load_intent("transactions")
+    return good, good.model_copy(update={
+        "accepted_null_pct": {**good.accepted_null_pct, "amout": 0.1},
+        "row_rules": [*good.row_rules, RowRule(name="pos_amount", expr="amout > 0")]})
+
+
+def test_contract_typos_are_reported_not_silently_skipped():
+    from orchestrator import process_run
+    from pipeline.flows import run_pipeline
+    good, bad = _typo_intent()
+    s = SentinelStore(":memory:")
+    for d in range(3):
+        process_run(run_pipeline(d, None, num_rows=2000), s, good)
+    (inc,) = process_run(run_pipeline(3, None, num_rows=2000), s, bad)
+    (a,) = [x for x in inc.anomalies if x.metric == "contract.unknown_column"]
+    assert any("accepted_null_pct" in p and "amout" in p for p in a.observed)
+    assert any("pos_amount" in p and "amout" in p for p in a.observed)
+    # stays open while the typo is there; clears once the contract is fixed
+    for d in range(4, 7):
+        process_run(run_pipeline(d, None, num_rows=2000), s, bad)
+    assert inc.incident_id not in check_auto_resolution(s, None, intent=bad)
+    assert inc.incident_id in check_auto_resolution(s, None, intent=good)
+
+
+def test_a_dropped_real_column_is_a_schema_change_not_a_typo():
+    from intent.parser import load_intent
+    from pipeline.faults import FaultSpec
+    _, out = _loop(range(6), fault_days={5}, fault=FaultSpec("schema_change", "amount", {"action": "drop"}))
+    metrics = {a.metric for inc in out[5] for a in inc.anomalies}
+    assert "contract.unknown_column" not in metrics and any(m.startswith("schema") for m in metrics)
+    assert load_intent("transactions")  # sanity: the real contract has no typos

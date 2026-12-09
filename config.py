@@ -50,6 +50,7 @@ class Config:
     SNOOZE_HOURS: int = 24              # snoozed incidents re-surface after this
     SUPPRESSION_TTL_DAYS: int = 30      # not_a_problem rules expire after this
     SUPPRESSION_MARGIN: float = 1.5     # rule tolerates deviations up to 1.5x the dismissed one
+    ESCALATION_FACTOR: float = 2.0      # a tracked symptom this much worse gets a new incident
 
     # PaySim time axis: `step` is an hourly index. We anchor it to a fixed
     # epoch so a batch's business event-time (and therefore freshness) can be

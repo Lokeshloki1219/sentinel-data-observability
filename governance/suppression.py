@@ -53,10 +53,26 @@ def create_suppression_from_incident(incident: Incident, store) -> List[Suppress
             created_at=now,
             stage=a.stage,
             expires_at=now + timedelta(days=config.SUPPRESSION_TTL_DAYS),
+            observed_limit=_observed_limit(a),
         )
         store.save_suppression_rule(rule)
         rules.append(rule)
     return rules
+
+
+def _num(x) -> Optional[float]:
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def _observed_limit(a: Anomaly) -> Optional[float]:
+    """``expected + margin × (observed − expected)`` in the metric's own units, or None."""
+    obs, exp = _num(a.observed), a.expected
+    if isinstance(exp, dict):  # explicit bounds: measure from the bound that was crossed
+        exp = exp.get("max") if a.deviation > 0 else exp.get("min")
+    exp = _num(exp)
+    if obs is None or exp is None or obs == exp:
+        return None
+    return exp + config.SUPPRESSION_MARGIN * (obs - exp)
 
 
 def rule_suppresses(rule: SuppressionRule, anomaly: Anomaly, now: Optional[datetime] = None) -> bool:
@@ -82,5 +98,8 @@ def rule_suppresses(rule: SuppressionRule, anomaly: Anomaly, now: Optional[datet
         if rule.match.condition == "same_sign" and rule.param != 0 and dev != 0:
             if math.copysign(1, dev) != math.copysign(1, rule.param):
                 return False
+        obs = _num(anomaly.observed)
+        if rule.observed_limit is not None and obs is not None:
+            return obs <= rule.observed_limit if rule.param > 0 else obs >= rule.observed_limit
         return abs(dev) <= abs(rule.param)
     return False

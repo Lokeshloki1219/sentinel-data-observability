@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List, Set
 
+import pandas as pd
 import yaml
 
 from config import config
@@ -118,3 +119,33 @@ def load_all_intents() -> Dict[str, IntentConfig]:
 
     logger.info("Loaded %d intent configuration(s)", len(intents))
     return intents
+
+
+def unknown_columns(intent: IntentConfig, known: Set[str]) -> List[str]:
+    """Contract entries that name a column the dataset doesn't have (likely typos).
+
+    *known* is every column seen in this run or the stored history, so a column
+    removed by a schema change is the schema check's finding, not a typo.
+    """
+    problems: List[str] = []
+    named = {
+        "key_columns": intent.key_columns,
+        "accepted_null_pct": list(intent.accepted_null_pct),
+        "expected_ranges": list(intent.expected_ranges),
+        "accepted_values": list(intent.accepted_values),
+        "mean_ranges": list(intent.mean_ranges),
+        "unique_key": intent.unique_key,
+        "event_time_column": [intent.event_time_column] if intent.event_time_column else [],
+    }
+    for section, cols in named.items():
+        problems += [f"{section}: unknown column '{c}'" for c in cols if c not in known]
+    empty = pd.DataFrame(columns=sorted(known))
+    for rule in intent.row_rules:
+        for part in filter(None, (rule.expr, rule.where)):
+            try:
+                empty.eval(part)  # pandas names the first undefined column for us
+            except pd.errors.UndefinedVariableError as exc:
+                problems.append(f"row_rules.{rule.name}: {exc}")
+            except Exception:
+                pass  # bad syntax is reported per batch by the rule check itself
+    return problems

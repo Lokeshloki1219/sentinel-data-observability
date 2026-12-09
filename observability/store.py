@@ -348,6 +348,13 @@ class SentinelStore:
         )
         return [RunMetrics.model_validate_json(row[0]) for row in rows]
 
+    def known_columns(self, dataset: str, n: int = 30) -> set:
+        """Every column seen in the last *n* runs of any stage of *dataset*."""
+        stages = [r[0] for r in self._fetchall(
+            "SELECT DISTINCT stage FROM run_metrics WHERE dataset = ?", [dataset])]
+        return {c.name for st in stages for m in self.get_recent_metrics(dataset, st, n)
+                for c in m.schema_}
+
     def get_metrics_before(self, dataset: str, stage: str, ts, n: int = 30,
                            baseline_only: bool = False) -> List[RunMetrics]:
         """Up to *n* runs strictly before *ts* (synthetic run clock), newest first."""

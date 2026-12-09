@@ -141,6 +141,14 @@ is credited as a working fix (`fix_worked`); clean runs after a quarantine show 
 recovered, not that the quarantine fixed it. Quarantining a stage also moves that run's rows
 in every stage derived from it. Quarantine can be undone; a re-run cannot.
 
+**Repeats, escalation and "Not a problem".** A symptom that continues on the next run is added
+to its open incident, with no new alert. If it gets materially worse (2× the size, or a
+higher severity), it opens a new incident with a fresh diagnosis, marked `escalated` and
+linked to the old one in the audit log. Marking an incident *Not a problem* creates a 30-day
+rule. The rule limits the metric's actual value, not its score: dismissing a +25% surge
+(12,500 rows on a 10,000 baseline) silences surges up to 13,750 rows, never a bigger surge
+and never a drop.
+
 ## Security and operations
 
 - **Action targets are allow-listed.** An action may only name a pipeline stage. LLM output
@@ -274,8 +282,10 @@ event_time_column: step   # optional; never guessed from column names
 
 A broken rule is a `validity` anomaly named `rule.<name>` with severity at least *high*. It
 bypasses the baseline, so it fires on the first bad run. A rule that can't be evaluated
-(bad syntax) is reported as a finding, not skipped silently; a rule whose column is absent
-is skipped (the schema check reports the missing column). Rules are pandas expressions over
+(bad syntax) is reported as a finding, not skipped silently. A contract entry naming a
+column the dataset has never had (a typo such as `amout`) raises `contract.unknown_column`,
+which names each bad entry and stays open until the file is fixed. A column that existed and
+then disappeared is reported by the schema check instead. Rules are pandas expressions over
 one batch, so the intent file is trusted config: only the data owner should edit it.
 
 ### Differential diagnosis (not generic fixes)

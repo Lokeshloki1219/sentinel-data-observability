@@ -435,6 +435,9 @@ class SuppressionRule(BaseModel):
     created_at: datetime = Field(default_factory=_utcnow)
     stage: Optional[str] = None          # None = any stage (legacy rules)
     expires_at: Optional[datetime] = None  # None = never (legacy rules)
+    # Value-based limit (rows, rate, ...): unlike a z-score it doesn't drift when the
+    # dismissed run joins the baseline. None for non-numeric checks → use ``param``.
+    observed_limit: Optional[float] = None
 
 
 # ── 7.13 AuditEntry ──────────────────────────────────────────────────────
