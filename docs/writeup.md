@@ -133,7 +133,12 @@ by debounce.
 The earlier 0.45 run had the same honest setup (no leakage, one label source) but a prompt
 that never defined the `caused_by` categories. Defining them moved schema changes,
 infrastructure faults and upstream failures to 100%. Pipeline-logic faults (a unit bug,
-duplicated rows) are still blamed on the source in every report. The held-out scenario set
+duplicated rows) were blamed on the source in every report, because the eval injected them into
+the raw batch before the pipeline ran, so the evidence really did point at the source. They are
+now injected inside a transform stage, raw-delivered twins are labelled `data_source`, and the
+report's `signal_digest.origin` says where the symptom first appears. A free Gemini flash-lite
+check (1 sample) gives 0.91 measured and 0.92 held-out, with pipeline_logic 3/4 overall; the
+Claude numbers above predate this change. The held-out scenario set
 stopped at 33 of 77 calls when the API credit ran out, so these numbers may still be tuned
 to the measured scenarios.
 

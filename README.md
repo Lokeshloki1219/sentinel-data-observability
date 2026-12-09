@@ -226,20 +226,32 @@ All 33 reports came back (`missing_reports = 0`).
 (classify the trigger, not the remedy: an OOM is `infrastructure` even if the fix is code).
 That moved schema changes, OOM/timeout/retry storms and upstream failures from 0% to 100%.
 
-**What is still wrong.** Both `pipeline_logic` faults, a ×10 unit bug and duplicated rows,
-are blamed on the source in 6/6 reports. From the data alone the two look the same, and the
-model picks the source. Fixing this needs evidence the model doesn't have yet (did the raw
-stage already show it, or did it appear after a transform?).
+**Why `pipeline_logic` scored 0/6, and the fix.** The test was wrong, not just the model: both
+"pipeline bugs" (a ×10 unit bug, duplicated rows) were injected into the raw batch *before*
+the pipeline ran, so every stage showed them and the evidence really said "the source sent
+this". Now a pipeline bug is injected inside a transform stage (`FaultSpec.params["at_stage"]`),
+the same fault on the raw batch is labelled `data_source`, and each report carries
+`signal_digest.origin` — where the symptom first appears, e.g. *"first appears at
+cleaned_typed; upstream stages raw_transactions show no anomaly"* — plus a LINEAGE rule in the
+prompt. The held-out set gained two raw-delivered twins, so always answering one way can't score.
+
+Free quick check (`gemini-3.5-flash-lite`, **1 sample per scenario**, development only):
+measured set **0.91** (10/11, pipeline_logic 1/2), held-out set **0.92** (12/13, pipeline_logic
+2/2 and both raw twins correctly `data_source`). The remaining miss is the ×10 bug at
+`cleaned_typed`: the evidence said "first appears at cleaned_typed" and flash-lite still
+answered `data_source`. **The Claude numbers in the table above predate this change**; they
+need a re-run before they describe the current prompt.
 
 **Memory doesn't help yet.** With past incidents in the prompt, root cause is unchanged and
 the suggested action gets worse: the model copies the action from a precedent that doesn't fit.
 Treat memory as unproven until it beats the no-memory arm.
 
-**Held-out check, not finished.** `--scenarios heldout` runs 11 variants written after the
-definitions (other magnitudes, columns, stages, a column rename). It stopped after 33 of 77
-calls when the API account ran out of credit. Answers are cached in `data/llm_cache`, so
-re-running the command resumes without paying again. Until it completes, the 0.82 above
-may be tuned to these scenarios.
+**Held-out check, not finished (Claude).** `--scenarios heldout` runs 13 variants written after the
+definitions (other magnitudes, columns, stages, a column rename, and the two raw-delivered
+twins). The first Claude attempt stopped after 33 of 77 calls when the API account ran out of
+credit. The lineage change altered the system prompt, which is part of the cache key, so a
+Claude re-run starts fresh. Answers are cached in `data/llm_cache`, so an interrupted run
+resumes without paying again. Until it completes, the 0.82 above may be tuned to these scenarios.
 
 ### Silent bad data: what reaches the client
 
