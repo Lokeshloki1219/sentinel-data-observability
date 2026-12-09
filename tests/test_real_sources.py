@@ -1,0 +1,349 @@
+"""Real-data sources (NYC 311, Wikimedia) and the live runner — offline, hand-written data."""
+
+import json
+import random
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import requests
+
+sys.path.insert(0, ".")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import live  # noqa: E402  (scripts/live.py)
+
+import pipeline.real_sources as rs
+from intent.parser import load_intent
+from observability.metrics import compute_metrics
+from observability.store import SentinelStore
+from pipeline.flows import PIPELINE_STAGES, downstream_stages, run_stages
+from schemas import IncidentStatus
+
+_AGENCIES = ["NYPD", "HPD", "DSNY", "DOT", "DEP"]
+_TYPES = ["Noise - Residential", "HEAT/HOT WATER", "Illegal Parking", "Blocked Driveway", "Graffiti"]
+_BOROUGHS = ["BROOKLYN", "QUEENS", "MANHATTAN", "BRONX", "STATEN ISLAND"]
+_CHANNELS = ["PHONE", "ONLINE", "MOBILE"]
+
+
+def rows_311(d: date, n: int, until_s: int = 86_399, seed: int = 0) -> list:
+    """*n* requests spread over NYC-local day *d*, as Socrata returns them (null keys omitted)."""
+    rng = random.Random(seed)
+    out = []
+    for i in range(n):
+        t = datetime(d.year, d.month, d.day) + timedelta(seconds=int(until_s * i / max(n - 1, 1)))
+        row = {"unique_key": f"{d:%Y%m%d}{i:06d}", "created_date": t.isoformat(timespec="milliseconds"),
+               "agency": rng.choice(_AGENCIES), "complaint_type": rng.choice(_TYPES),
+               "borough": rng.choice(_BOROUGHS), "open_data_channel_type": rng.choice(_CHANNELS),
+               "status": "Open", "latitude": "40.72", "longitude": "-73.85"}
+        if i % 2:  # half the requests are closed; open ones have no closed_date key at all
+            row.update(status="Closed", closed_date=(t + timedelta(hours=3)).isoformat(timespec="milliseconds"))
+        out.append(row)
+    return out
+
+
+def _schema_hash(df, dataset):
+    return compute_metrics("r", dataset, "s", df, [], datetime.now(timezone.utc)).schema_hash
+
+
+# ── 311 parsing ────────────────────────────────────────────────────────────
+
+def test_311_frame_has_fixed_columns_and_dtypes_whatever_keys_arrive():
+    full = rs.nyc311_frame(rows_311(date(2026, 12, 1), 4))
+    sparse = rs.nyc311_frame([{"unique_key": "1", "created_date": "2026-12-01T10:00:00.000"}])
+    empty = rs.nyc311_frame([])
+    assert list(full.columns) == list(rs.NYC311_COLS) == list(sparse.columns) == list(empty.columns)
+    assert _schema_hash(full, "nyc311") == _schema_hash(sparse, "nyc311") == _schema_hash(empty, "nyc311")
+
+
+def test_311_local_time_becomes_utc_and_a_full_day_is_fresh_on_every_stage():
+    d = date(2026, 12, 7)
+    df = rs.nyc311_frame([{"unique_key": "1", "created_date": "2026-12-07T23:59:00.000"}])
+    assert df["created_date"][0] == datetime(2026, 12, 8, 4, 59, tzinfo=timezone.utc)  # EST = UTC-5
+
+    intent = load_intent("nyc311")
+    m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 50)), "r1", rs.day_end_utc(d), day=d.toordinal())
+    for stage, batch in m["batches"].items():
+        metrics = compute_metrics("r1", "nyc311", stage, batch, intent.key_columns, m["reference_now"],
+                                  intent=intent)
+        assert metrics.freshness_minutes < intent.freshness_sla_minutes, stage
+
+
+class _Resp:
+    def __init__(self, status, payload=None):
+        self.status_code, self._payload = status, payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
+
+    def json(self):
+        return self._payload
+
+
+def test_socrata_503s_are_retried_and_counted_then_the_day_is_cached(monkeypatch, tmp_path):
+    answers = [_Resp(503), _Resp(503), _Resp(200, rows_311(date(2026, 12, 1), 3))]
+    monkeypatch.setattr(rs, "_BACKOFF_S", 0)
+    monkeypatch.setattr(rs.requests, "get", lambda *a, **k: answers.pop(0))
+    df, retries = rs.fetch_day(date(2026, 12, 1), cache_dir=tmp_path)
+    assert (len(df), retries) == (3, 2)
+
+    def no_network(*a, **k):
+        raise AssertionError("a cached day must not call the API")
+    monkeypatch.setattr(rs.requests, "get", no_network)
+    df2, retries2 = rs.fetch_day(date(2026, 12, 1), cache_dir=tmp_path)
+    assert (len(df2), retries2) == (3, 0)
+
+
+def test_complete_day_needs_half_a_normal_next_day():
+    d = date(2026, 12, 6)
+    counts = {d - timedelta(days=k): 11_000 for k in range(1, 15)}
+    assert not rs.is_complete(d, {**counts, d + timedelta(days=1): 415})   # the real 9 Dec case
+    assert rs.is_complete(d, {**counts, d + timedelta(days=1): 6_000})
+    assert not rs.is_complete(d, {d + timedelta(days=1): 6_000})           # no history: wait
+
+
+# ── Wikimedia ──────────────────────────────────────────────────────────────
+
+def _event(eid, kind="edit", domain="en.wikipedia.org", length=True):
+    e = {"meta": {"id": eid, "dt": "2026-12-09T09:51:06.792Z", "domain": domain},
+         "type": kind, "namespace": 0, "wiki": "enwiki", "bot": False, "user": "198.51.100.7",
+         "title": "T", "comment": "c"}
+    if length:
+        e.update(minor=False, length={"old": 10, "new": 12})
+    return e
+
+
+def test_window_with_all_null_optional_fields_keeps_schema_inserts_and_rules_run():
+    intent = load_intent("wiki_rc")
+    edits = rs.wiki_frame([_event("a"), _event("b")])
+    logs = rs.wiki_frame([_event("c", kind="log", length=False)])
+    assert "user" not in edits.columns and "title" not in edits.columns
+    assert _schema_hash(edits, "wiki_rc") == _schema_hash(logs, "wiki_rc")
+
+    store = SentinelStore(":memory:")
+    store.save_batch("wiki_raw", "r1", edits)
+    store.save_batch("wiki_raw", "r2", logs)  # same table, created from the first batch
+    m = compute_metrics("r2", "wiki_rc", "wiki_raw", logs, intent.key_columns, datetime.now(timezone.utc),
+                        intent=intent)
+    assert m.rule_violations["rule.edit_has_length"] == 0.0  # evaluated, not None
+
+
+def _sse(eid, event):
+    return ["event: message", f"id: {eid}", f"data: {json.dumps(event)}", ""]
+
+
+class _Stream:
+    """A fake streaming response: yields lines, runs *on_end*, then drops the connection."""
+
+    def __init__(self, lines=(), status=200, on_end=None):
+        self.lines, self.status_code, self.on_end = list(lines), status, on_end
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
+
+    def iter_lines(self, decode_unicode=True):
+        yield from self.lines
+        if self.on_end:
+            self.on_end()
+        raise requests.ConnectionError("read timed out / dropped")
+
+
+def test_stream_drops_canaries_dedupes_replays_and_resumes_from_last_id():
+    clock = {"t": 0.0}
+    sent = []
+    first = _sse("id1", _event("e1")) + _sse("idc", _event("c", domain="canary")) + _sse("id2", _event("e2"))
+    replay = _sse("id2", _event("e2")) + _sse("id3", _event("e3"))  # resume replays e2
+    responses = [_Stream(first), _Stream(replay, on_end=lambda: clock.update(t=11.0))]
+
+    def get(url, headers, **kw):
+        sent.append(dict(headers))
+        return responses.pop(0)
+
+    frame, reconnects, _ = next(rs.windows(10, get=get, clock=lambda: clock["t"], sleep=lambda s: None))
+    assert list(frame["meta_id"]) == ["e1", "e2", "e3"]
+    assert reconnects == 2
+    assert "Last-Event-ID" not in sent[0] and sent[1]["Last-Event-ID"] == "id2"
+
+
+def test_silent_stream_still_closes_an_empty_window():
+    clock = {"t": 0.0}
+    get = lambda url, headers, **kw: _Stream(on_end=lambda: clock.update(t=clock["t"] + 11))  # noqa: E731
+    frame, reconnects, _ = next(rs.windows(10, get=get, clock=lambda: clock["t"], sleep=lambda s: None))
+    assert len(frame) == 0 and list(frame.columns) == list(rs.WIKI_COLS) and reconnects == 1
+
+
+def test_403_stops_with_a_clear_message_and_no_retry():
+    calls = []
+    get = lambda url, headers, **kw: calls.append(1) or _Stream(status=403)  # noqa: E731
+    with pytest.raises(rs.StreamBlocked, match="SENTINEL_WIKI_UA"):
+        next(rs.windows(10, get=get, clock=lambda: 0.0, sleep=lambda s: None))
+    assert len(calls) == 1
+
+
+# ── Pipelines ──────────────────────────────────────────────────────────────
+
+def test_stage_registry_spans_datasets_without_crossing_them():
+    assert {"nyc311_raw", "wiki_typed", "raw_transactions"} <= set(PIPELINE_STAGES)
+    assert downstream_stages("nyc311_raw") == ("nyc311_raw", "nyc311_typed")
+    assert downstream_stages("enriched") == ("enriched", "fraud_scoring_features")
+
+
+def test_stage_bug_on_real_data_keeps_pipeline_logic_label():
+    d = date(2026, 12, 1)
+    fault = live.parse_fault("duplicate_rows:@nyc311_typed", "nyc311")
+    m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 20)), "r", rs.day_end_utc(d), fault_spec=fault)
+    assert m["fault_label"]["caused_by"] == "pipeline_logic"
+    assert m["fault_label"]["at_stage"] == "nyc311_typed"
+
+
+def test_fault_flag_rejects_the_first_stage_and_paysim_only_faults():
+    with pytest.raises(ValueError, match="nyc311_typed"):
+        live.parse_fault("row_drop:@nyc311_raw", "nyc311")
+    with pytest.raises(ValueError, match="stale_data"):
+        live.parse_fault("stale_data:", "nyc311")
+
+
+# ── Runner: idempotency and late days ──────────────────────────────────────
+
+_SIZES = [6000, 6100, 5900, 6050, 5950, 6000, 6020, 5980, 6010, 5990, 6030, 5970]
+
+
+@pytest.fixture
+def fake_311(monkeypatch):
+    """Serve synthetic 311 days through the runner; `published` decides which days exist."""
+    published = {}
+
+    def fetch(d):
+        return rs.nyc311_frame(rows_311(d, published[d], seed=d.toordinal())), 0
+
+    def counts(start, end):
+        return {d: n for d, n in published.items() if start <= d < end}
+
+    monkeypatch.setattr(live, "fetch_day", fetch)
+    monkeypatch.setattr(live, "daily_counts", counts)
+    return published
+
+
+def test_clean_days_raise_nothing_and_a_partial_day_raises_volume(fake_311, capsys):
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    start = date(2026, 11, 1)
+    for k, n in enumerate(_SIZES):
+        fake_311[start + timedelta(days=k)] = n
+    assert sum(len(live.process_311_day(store, intent, start + timedelta(days=k))) for k in range(6)) == 0
+    partial = start + timedelta(days=6)
+    fake_311[partial] = 415
+    incidents = live.process_311_day(store, intent, partial)
+    assert any(a.check_type.value == "volume" for i in incidents for a in i.anomalies)
+
+
+def test_same_range_twice_adds_no_runs(fake_311):
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    start = date(2026, 11, 1)
+    for k, n in enumerate(_SIZES):
+        fake_311[start + timedelta(days=k)] = n
+    first = live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5))
+    second = live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5))
+    assert (first, second) == (5, 0)
+
+
+def test_restarted_consumer_still_processes_new_windows():
+    store, intent = SentinelStore(":memory:"), load_intent("wiki_rc")
+    frame = rs.wiki_frame([_event(f"e{i}") for i in range(600)])
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    w = [(frame, 0, t0 + timedelta(minutes=k)) for k in range(3)]
+    assert live.run_wiki(store, intent, 60, None, stream=w[:2]) == 2
+    assert live.run_wiki(store, intent, 60, None, stream=w) == 1  # restart: only the new window
+
+
+def test_late_day_alerts_once_is_processed_when_it_arrives_and_resolves_after_three_days(fake_311, tmp_path):
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    start = date(2026, 11, 1)
+    for k in range(6):
+        fake_311[start + timedelta(days=k)] = _SIZES[k]
+    for k in range(6):
+        live.process_311_day(store, intent, start + timedelta(days=k))
+
+    late = start + timedelta(days=6)
+    deadline = rs.day_end_utc(late) + live.OVERDUE_AFTER
+    assert not live.late_run(store, intent, late, deadline - timedelta(hours=1))  # not overdue yet
+    assert live.late_run(store, intent, late, deadline + timedelta(hours=1))
+    assert not live.late_run(store, intent, late, deadline + timedelta(hours=2))   # one per day
+    open_late = [i for i in store.get_open_incidents() if i.run_id == f"late-{late}"]
+    assert len(open_late) == 1
+    inc_id = open_late[0].incident_id
+
+    for k in (7, 8):  # the publisher moved on without D
+        fake_311[start + timedelta(days=k)] = _SIZES[k]
+        live.process_311_day(store, intent, start + timedelta(days=k))
+    assert store.get_incident(inc_id).status != IncidentStatus.resolved  # 2 later runs < K=3
+
+    fake_311[late] = _SIZES[6]                     # D finally published
+    fake_311[start + timedelta(days=9)] = _SIZES[9]
+    fake_311[start + timedelta(days=10)] = _SIZES[10]
+    live.process_311_range(store, intent, start, start + timedelta(days=8))
+    assert late.toordinal() in store.run_days("nyc311")  # membership: processed although D+2 was done
+    assert store.get_incident(inc_id).status != IncidentStatus.resolved  # D's own run is stamped end of D
+
+    live.process_311_day(store, intent, start + timedelta(days=9))  # third run after the incident
+    assert store.get_incident(inc_id).status == IncidentStatus.resolved
+
+    summary = live.report(store, "nyc311", tmp_path / "alerts.csv")
+    assert summary["late"] == 1
+
+
+def test_late_run_does_not_fire_for_a_processed_day(fake_311):
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    d = date(2026, 11, 1)
+    fake_311[d] = 6000
+    live.process_311_day(store, intent, d)
+    assert not live.late_run(store, intent, d, rs.day_end_utc(d) + timedelta(days=30))
+
+
+# ── Review fixes ───────────────────────────────────────────────────────────
+
+def test_empty_first_batch_does_not_break_later_saves():
+    store = SentinelStore(":memory:")
+    store.save_batch("nyc311_raw", "empty", rs.nyc311_frame([]))  # e.g. a late- run or an offline minute
+    store.save_batch("nyc311_raw", "real", rs.nyc311_frame(rows_311(date(2026, 12, 1), 3)))
+    assert len(store.get_batch("nyc311_raw", "real")) == 3
+
+
+def test_quarantine_cascade_stays_inside_its_own_pipeline():
+    from action.executor import ActionExecutor
+    ex = ActionExecutor(SentinelStore(":memory:"))
+    assert ex._cascade("enriched") == ["enriched", "fraud_scoring_features"]
+    assert ex._cascade("nyc311_raw") == ["nyc311_raw", "nyc311_typed"]
+
+
+def test_window_under_a_minute_is_refused():
+    with pytest.raises(SystemExit):
+        live.main(["wiki_rc", "--window", "30"])
+
+
+def test_report_leaves_out_test_fault_incidents(fake_311, tmp_path):
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    start = date(2026, 11, 1)
+    for k in range(7):
+        fake_311[start + timedelta(days=k)] = _SIZES[k]
+        live.process_311_day(store, intent, start + timedelta(days=k))
+    live.process_311_day(store, intent, start + timedelta(days=6), fault=live.parse_fault("row_drop:", "nyc311"))
+    summary = live.report(store, "nyc311", tmp_path / "a.csv")
+    assert summary["faults"] == 1 and summary["incidents"] == 0
+
+
+def test_dashboard_rerun_refuses_real_data_runs():
+    from dashboard.app import _make_rerun_fn
+    store = SentinelStore(":memory:")
+    store.save_run("r311", "nyc311", date(2026, 12, 1).toordinal(), False, None)
+    with pytest.raises(RuntimeError, match="demo pipeline"):
+        _make_rerun_fn(store, None)("nyc311_raw", "r311")
+    assert store.max_run_day("nyc311") == date(2026, 12, 1).toordinal()  # no fake run was added

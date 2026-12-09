@@ -347,6 +347,57 @@ The pipeline generates **synthetic PaySim** mobile-money transactions in
 [`pipeline/ingest.py`](pipeline/ingest.py) (deterministic per `day`) — no download required.
 Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_scoring_features`.
 
+## Real-world data
+
+Two public sources, no API keys, run through the same `process_run` as the demo
+(contracts: [`nyc311.yaml`](intent/datasets/nyc311.yaml), [`wiki_rc.yaml`](intent/datasets/wiki_rc.yaml)):
+
+- **NYC 311 Service Requests** (NYC Open Data `erm2-nwe9`): daily batch, one run per complete
+  NYC-local day. The feed lags about 2 days and loads in chunks, so a day is processed only once
+  the next day holds at least half a normal day.
+- **Wikimedia `recentchange`** (public Server-Sent Events, ~43 edits/s): live stream, one run per
+  60 s wall-clock window. Only event type, wiki, namespace, bot/minor flags, page lengths and
+  timestamps are stored: never user names (IP addresses for anonymous edits), titles or comments.
+
+```bash
+# Each dataset/period gets its own DB: baselines are the newest 30 runs, so mixing periods would compare unrelated days.
+SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --from 2026-10-08 --to 2026-12-06
+SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --watch     # hourly: new days + overdue alerts
+SENTINEL_DB_URL=data/wiki.duckdb python scripts/live.py wiki_rc --window 60 --minutes 30
+SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --report    # alerts per run/check + data/real_alerts_nyc311.csv
+python scripts/live.py nyc311 --from 2026-11-01 --to 2026-11-01 --fault column_null:complaint_type  # labelled test fault
+```
+
+`--llm` adds an LLM report per new incident (off by default). Re-running a range adds no runs.
+API 503s are retried and counted as the ingest job's retries.
+
+**What it found** (run on 9 Dec 2026). The alerts were **not judged** by a person: the numbers
+below are alert rates, not false-alarm rates (the CSV has an empty `verdict` column for that).
+
+| Run | Days | Incidents | What they were |
+|---|---|---|---|
+| 2026-10-08 … 12-06 | 60 | 14 (0.23/day) | **Source renamed a category**: `HEAT/HOT WATER` → `Heat/Hot Water` between 22 Nov and 1 Dec (critical shift 24–26 Nov). Heating-season cold snaps (12–13 Nov). 6 weekend shifts (5 in complaint mix, 1 in agency). Slow ingests on 4 days (Socrata 503 retries; 2 of them also weekend shifts). 1 day with 2% of requests closed before they were opened. |
+| Wikimedia stream, 30 × 60 s windows | 30 | 0 | 2,022–3,265 events per window, 0.07–0.25 s to process each. Wikimedia dropped the connection once; the stream resumed from the last event id with no gap and no duplicate alert. |
+| Hurricane Ida replay, 2021-07-25 … 09-08 | 46 | 12 (0.26/day) | **Ida caught on both days**: 1 Sep, complaint mix shifts to Sewer (16%); 2 Sep, volume 15,205 vs ~9,188 expected (both critical). 9 weekend complaint-mix shifts. 1 day with 1.04% of requests closed before they were opened. |
+
+Known limits:
+- **Weekends:** baselines don't know weekdays from weekends, so weekend noise complaints are the
+  largest group of alerts (15 of 26). Comparing each day with the same weekday is the next fix.
+- **Overdue days:** `--watch` records one `late-YYYY-MM-DD` run when a day is still not complete
+  at D+4 12:00 NYC. That incident closes after 3 later clean runs, even if D itself arrives later;
+  D is still processed when it arrives. A late D is checked against a baseline that includes the
+  days after it.
+- **Reproducing the numbers:** downloaded days are cached in `data/real/nyc311/`. A replay from
+  the cache into a fresh DB gives 11 incidents for 2026, not 14: the slow-ingest alerts need a slow
+  download, and the baselines shift slightly without them.
+- **Test faults on past days:** `--fault` on a day that already has 3 later runs in the DB shows as
+  resolved at once, because auto-resolution finds those later clean runs. Use a scratch DB copy.
+- **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are
+  re-processed with `scripts/live.py`. The health page shows the demo data only.
+- **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id
+  and replays what was missed. Replays are de-duplicated, but they all land in one window, so
+  that window is larger than normal.
+
 ## Environment variables
 
 | Variable | Required for | Default |
@@ -360,6 +411,8 @@ Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_sco
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `SENTINEL_ENV` | `dev` / `eval` | `dev` |
+| `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
+| `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
 
 ## Limitations
 

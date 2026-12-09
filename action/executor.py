@@ -92,8 +92,10 @@ class ActionExecutor:
 
     def _cascade(self, target: str) -> list:
         """*target* plus every allowed stage derived from it (bad rows flow downstream)."""
-        order = [s for s in _default_stages() if s in self._allowed]
-        return order[order.index(target):] if target in order else [target]
+        from pipeline.flows import downstream_stages  # lazy, as _default_stages
+        if target not in self._allowed:
+            return [target]
+        return [s for s in downstream_stages(target) if s in self._allowed]
 
     def _execute_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
         """Atomically move one run's rows of *target* and its downstream stages to quarantine."""

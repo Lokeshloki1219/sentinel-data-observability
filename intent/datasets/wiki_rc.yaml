@@ -1,0 +1,38 @@
+# Sentinel IntentConfig — Wikimedia recentchange stream (real data)
+# Source: https://stream.wikimedia.org/v2/stream/recentchange (public SSE).
+# One run per 60 s wall-clock window. Measured 2026-12-09: ~43 events/s (~2,600 per minute).
+
+dataset: wiki_rc
+owner: data-engineering
+consumers:
+  - wiki-activity-analytics
+criticality: medium
+
+event_time_column: event_time
+freshness_sla_minutes: 5
+
+key_columns:
+  - type
+
+accepted_null_pct:
+  meta_id: 0.0
+  event_time: 0.0
+  type: 0.0
+
+# Per 60 s window.
+expected_volume:
+  min_rows: 500
+  max_rows: 20000
+
+unique_key:
+  - meta_id
+
+# Raw stage retries = stream reconnects inside the window.
+max_duration_seconds: 30
+max_retries: 2
+
+row_rules:
+  - name: edit_has_length              # an edit always has a page length
+    expr: "length_new >= 0"
+    where: "type == 'edit'"
+    max_violation_pct: 0.01

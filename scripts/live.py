@@ -1,0 +1,273 @@
+"""
+Sentinel — run the control loop on real data.
+
+NYC 311 (daily batch, one run per complete NYC-local day)::
+
+    python scripts/live.py nyc311 --from 2026-10-08 --to 2026-12-06
+    python scripts/live.py nyc311 --watch            # hourly; new complete days + late-day alerts
+
+Wikimedia recentchange (live stream, one run per wall-clock window)::
+
+    python scripts/live.py wiki_rc --window 60 --minutes 30
+
+Report (any dataset)::
+
+    python scripts/live.py nyc311 --report           # writes data/<db name>_alerts_nyc311.csv
+
+Each dataset/period should get its own DB (``SENTINEL_DB_URL``): baselines are the
+newest 30 runs by timestamp, so mixing e.g. 2021 replays with 2026 runs in one
+file would compare unrelated periods. DuckDB allows one writing process per file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import logging
+import sys
+import time
+import uuid
+from collections import Counter
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+import pandas as pd
+
+from config import config
+from intent.parser import load_intent
+from observability.store import SentinelStore
+from orchestrator import process_run
+from pipeline.faults import FaultSpec
+from pipeline.flows import run_stages, stage_names
+from pipeline.real_sources import (
+    NYC_TZ,
+    StreamBlocked,
+    daily_counts,
+    day_end_utc,
+    fetch_day,
+    is_complete,
+    nyc311_frame,
+    windows,
+)
+from schemas import JobStatus
+
+logger = logging.getLogger("sentinel.live")
+
+# A day normally becomes complete (D+1 at least half loaded) around D+3 midday NYC
+# (measured Dec 2026: loads arrive in chunks about once a day). One day of slack on top.
+OVERDUE_AFTER = timedelta(days=3, hours=12)  # from the end of D (D+1 00:00) → D+4 12:00 NYC
+
+
+def parse_fault(text: Optional[str], dataset: str) -> Optional[FaultSpec]:
+    """``TYPE:COLUMN[@stage]`` → FaultSpec. ``@stage`` = a bug in that stage (``pipeline_logic``)."""
+    if not text:
+        return None
+    head, _, stage = text.partition("@")
+    ftype, _, column = head.partition(":")
+    if ftype == "stale_data":
+        raise ValueError("stale_data shifts PaySim's `step` column and does not apply to real data")
+    names = stage_names(dataset)
+    if stage and stage not in names[1:]:
+        raise ValueError(f"@{stage}: a stage bug can only be injected at {', '.join(names[1:])} "
+                         f"(the first stage, {names[0]}, is the arriving data: omit @ for that)")
+    params = {"at_stage": stage} if stage else {}
+    return FaultSpec(fault_type=ftype, target=column, params=params, seed=0)
+
+
+def _add_fetch_signal(manifest: dict, stage: str, retries: int, seconds: float) -> None:
+    """Put the source's retries/fetch time on the first stage's op signal (the ingest job)."""
+    sig = manifest["operational_signals"][stage]
+    manifest["operational_signals"][stage] = sig.model_copy(update={
+        "retries": sig.retries + retries,
+        "duration_seconds": round((sig.duration_seconds or 0.0) + seconds, 3)})
+
+
+# ── NYC 311 ────────────────────────────────────────────────────────────────
+
+def process_311_day(store, intent, d: date, reporter=None, fault: Optional[FaultSpec] = None) -> list:
+    t0 = time.perf_counter()
+    batch, retries = fetch_day(d)
+    manifest = run_stages("nyc311", batch, uuid.uuid4().hex[:12], day_end_utc(d),
+                          # a test fault must not mark the real day as done
+                          day=None if fault else d.toordinal(), fault_spec=fault)
+    _add_fetch_signal(manifest, "nyc311_raw", retries, time.perf_counter() - t0)
+    incidents = process_run(manifest, store, intent, reporter=reporter)
+    print(f"{d}  rows={len(batch):>6}  retries={retries}  incidents={len(incidents)}"
+          + (f"  [fault {fault.fault_type}]" if fault else ""))
+    return incidents
+
+
+def process_311_range(store, intent, start: date, end: date, reporter=None,
+                      fault: Optional[FaultSpec] = None) -> int:
+    """Process every complete day in ``[start, end]`` not already in the store. Returns runs made."""
+    counts = daily_counts(start - timedelta(days=14), end + timedelta(days=2))
+    done = store.run_days("nyc311")
+    made = 0
+    d = start
+    while d <= end:
+        if fault is None and d.toordinal() in done:
+            pass
+        elif not is_complete(d, counts):
+            print(f"{d}  not complete yet (next day has {counts.get(d + timedelta(days=1), 0)} rows)")
+        else:
+            process_311_day(store, intent, d, reporter, fault)
+            made += 1
+        d += timedelta(days=1)
+    return made
+
+
+def late_run(store, intent, d: date, now: datetime) -> bool:
+    """Record the one 'publisher late' run for day *d* once it is overdue. Returns True if made."""
+    run_id = f"late-{d.isoformat()}"
+    if d.toordinal() in store.run_days("nyc311") or store.get_run(run_id) is not None:
+        return False
+    if now < day_end_utc(d) + OVERDUE_AFTER:
+        return False
+    # day=None: overdue never counts as done, so D is still processed when it arrives.
+    manifest = run_stages("nyc311", nyc311_frame([]), run_id, day_end_utc(d), day=None)
+    sig = manifest["operational_signals"]["nyc311_raw"]
+    manifest["operational_signals"]["nyc311_raw"] = sig.model_copy(
+        update={"status": JobStatus.skipped, "exit_code": None})
+    incidents = process_run(manifest, store, intent)
+    print(f"{d}  OVERDUE: not published in full by {(day_end_utc(d) + OVERDUE_AFTER).isoformat()}"
+          f"  incidents={len(incidents)}")
+    return True
+
+
+def watch_311(store, intent, reporter=None, interval_s: int = 3600) -> None:
+    while True:
+        now = pd.Timestamp.now(tz="UTC").to_pydatetime()
+        today = pd.Timestamp.now(tz=NYC_TZ).date()
+        try:
+            process_311_range(store, intent, today - timedelta(days=14), today - timedelta(days=1), reporter)
+            for back in range(1, 15):
+                late_run(store, intent, today - timedelta(days=back), now)
+        except Exception:
+            logger.exception("Watch tick failed; trying again next tick")
+        time.sleep(interval_s)
+
+
+# ── Wikimedia ──────────────────────────────────────────────────────────────
+
+def run_wiki(store, intent, window_s: float, minutes: Optional[float], reporter=None,
+             fault: Optional[FaultSpec] = None, stream=None) -> int:
+    stop = time.time() + minutes * 60 if minutes else None
+    done = store.run_days("wiki_rc")
+    made = 0
+    for batch, reconnects, window_end in (stream if stream is not None else windows(window_s)):
+        day = int(window_end.timestamp() // 60)  # epoch minute: unique per window, survives restarts
+        if day not in done:
+            t0 = time.perf_counter()
+            manifest = run_stages("wiki_rc", batch, uuid.uuid4().hex[:12], window_end,
+                                  day=None if fault else day, fault_spec=fault)
+            _add_fetch_signal(manifest, "wiki_raw", reconnects, 0.0)
+            incidents = process_run(manifest, store, intent, reporter=reporter)
+            done.add(day)
+            made += 1
+            print(f"{window_end:%H:%M:%S}  rows={len(batch):>5}  reconnects={reconnects}  "
+                  f"incidents={len(incidents)}  ({time.perf_counter() - t0:.2f}s)")
+            fault = None  # a test fault applies to one window
+        if stop and time.time() >= stop:
+            break
+    return made
+
+
+# ── Report ─────────────────────────────────────────────────────────────────
+
+def report(store, dataset: str, out: Path) -> dict:
+    """Alerts per run and per check; CSV with an empty `verdict` column for labelling."""
+    incidents = [i for i in store.list_incidents(100_000) if i.dataset == dataset]
+    runs = len(store.run_days(dataset))
+    late = [i for i in incidents if i.run_id.startswith("late-")]
+    faults = [i for i in incidents if (store.get_run(i.run_id) or {}).get("fault_injected")]
+    regular = [i for i in incidents if i not in late and i not in faults]
+    checks = Counter((a.stage, a.check_type.value, a.metric) for i in regular for a in i.anomalies)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["incident_id", "run_id", "when", "stage", "checks", "metrics",
+                    "observed", "expected", "severity", "status", "verdict"])
+        for i in sorted(incidents, key=lambda x: x.created_at):
+            a = i.anomalies[0]
+            day = (store.get_run(i.run_id) or {}).get("day")
+            # 311: the NYC day the data covers (created_at is the midnight after it); wiki: window end
+            when = date.fromordinal(day).isoformat() if dataset == "nyc311" and day else i.created_at.isoformat()
+            w.writerow([i.incident_id, i.run_id, when, i.stage,
+                        ";".join(sorted({x.check_type.value for x in i.anomalies})),
+                        ";".join(sorted({x.metric for x in i.anomalies})),
+                        a.observed, a.expected,
+                        (i.report.severity.value if i.report else a.severity_hint.value),
+                        i.status.value, ""])
+
+    print(f"\n{dataset}: {runs} runs, {len(regular)} incidents "
+          f"({len(regular) / runs:.2f} per run)" if runs else f"\n{dataset}: no runs")
+    if late:
+        print(f"  + {len(late)} overdue-day incidents (not counted per run)")
+    if faults:
+        print(f"  + {len(faults)} incidents from --fault test runs (not counted)")
+    print("  Alerts were not judged: this is an alert rate, not a false-alarm rate.")
+    for (stage, check, metric), n in checks.most_common():
+        print(f"  {n:>4}  {stage:<14} {check:<12} {metric}")
+    print(f"  CSV: {out}")
+    return {"runs": runs, "incidents": len(regular), "late": len(late), "faults": len(faults),
+            "checks": dict(checks)}
+
+
+# ── CLI ────────────────────────────────────────────────────────────────────
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dataset", choices=["nyc311", "wiki_rc"])
+    ap.add_argument("--from", dest="start", type=date.fromisoformat, help="nyc311: first day (YYYY-MM-DD)")
+    ap.add_argument("--to", dest="end", type=date.fromisoformat, help="nyc311: last day, inclusive")
+    ap.add_argument("--watch", action="store_true", help="nyc311: check hourly for new complete or overdue days")
+    ap.add_argument("--window", type=float, default=60, help="wiki_rc: window length in seconds")
+    ap.add_argument("--minutes", type=float, help="wiki_rc: stop after this many minutes")
+    ap.add_argument("--llm", action="store_true", help="LLM root-cause report per new incident (costs a call each)")
+    ap.add_argument("--fault", help="inject a labelled test fault: TYPE:COLUMN, or TYPE:COLUMN@STAGE for a bug "
+                                    "in a stage. Only the second stage takes @ (nyc311_typed / wiki_typed). "
+                                    "Test runs never mark a day as done.")
+    ap.add_argument("--report", action="store_true", help="print alerts per run/check and write a CSV")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+
+    if args.window < 60:  # windows are keyed by their end minute: two in one minute would collide
+        ap.error("--window must be at least 60 seconds")
+    try:
+        fault = parse_fault(args.fault, args.dataset)
+    except ValueError as exc:
+        ap.error(str(exc))
+    store = SentinelStore(config.DB_URL)
+    intent = load_intent(args.dataset)
+    if args.report:
+        report(store, args.dataset, config.DATA_DIR / f"{Path(config.DB_URL).stem}_alerts_{args.dataset}.csv")
+        return 0
+    reporter = None
+    if args.llm:
+        from reasoning.reporter import make_reporter
+        reporter = make_reporter()
+
+    if args.dataset == "nyc311":
+        if args.watch:
+            watch_311(store, intent, reporter)
+        elif args.start and args.end:
+            process_311_range(store, intent, args.start, args.end, reporter, fault)
+        else:
+            ap.error("nyc311 needs --from and --to, or --watch")
+    else:
+        try:
+            run_wiki(store, intent, args.window, args.minutes, reporter, fault)
+        except StreamBlocked as exc:
+            print(exc, file=sys.stderr)
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

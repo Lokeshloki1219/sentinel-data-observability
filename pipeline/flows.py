@@ -26,6 +26,7 @@ import pandas as pd
 from config import config
 from pipeline.faults import FaultSpec, inject_fault
 from pipeline.ingest import generate_batch
+from pipeline.real_sources import nyc311_raw, nyc311_typed, wiki_raw, wiki_typed
 from pipeline.transform.transform import (
     stage_cleaned,
     stage_enriched,
@@ -56,14 +57,30 @@ _STAGES: list[tuple[str, Any, list[str]]] = [
     ("fraud_scoring_features", stage_fraud_features, ["enriched"]),
 ]
 
+# Every monitored dataset's stages, in order. Stage names are unique across
+# datasets: they name warehouse tables and key the operational baselines.
+PIPELINES: dict[str, list[tuple[str, Any, list[str]]]] = {
+    "transactions": _STAGES,
+    "nyc311": [("nyc311_raw", nyc311_raw, []), ("nyc311_typed", nyc311_typed, ["nyc311_raw"])],
+    "wiki_rc": [("wiki_raw", wiki_raw, []), ("wiki_typed", wiki_typed, ["wiki_raw"])],
+}
+
 # Allow-list of stage (== warehouse table) names; actions may only target these.
-PIPELINE_STAGES: tuple[str, ...] = tuple(name for name, _, _ in _STAGES)
+PIPELINE_STAGES: tuple[str, ...] = tuple(n for st in PIPELINES.values() for n, _, _ in st)
 PIPELINE_VERSION = "demo-pipeline-1"  # version of the *monitored* pipeline's code
 
 
+def stage_names(dataset: str) -> tuple[str, ...]:
+    return tuple(n for n, _, _ in PIPELINES[dataset])
+
+
 def downstream_stages(stage: str) -> tuple[str, ...]:
-    """*stage* and every stage derived from it, in pipeline order."""
-    return PIPELINE_STAGES[PIPELINE_STAGES.index(stage):] if stage in PIPELINE_STAGES else (stage,)
+    """*stage* and every stage derived from it, in its own pipeline's order."""
+    for dataset in PIPELINES:
+        names = stage_names(dataset)
+        if stage in names:
+            return names[names.index(stage):]
+    return (stage,)
 
 
 # Faults that touch ONLY the operational stream (no data corruption).
@@ -186,9 +203,27 @@ def run_pipeline(
     """
     run_id = str(uuid.uuid4())[:12]
     logger.info("Starting pipeline run %s for day %d", run_id, day)
-
-    # ── 1. Ingest ──────────────────────────────────────────────────────
     batch = generate_batch(day=day, num_rows=num_rows)
+    return run_stages("transactions", batch, run_id, reference_now_for_day(day), day=day,
+                      fault_spec=fault_spec)
+
+
+def run_stages(
+    dataset: str,
+    batch: pd.DataFrame,
+    run_id: str,
+    reference_now: datetime,
+    day: Optional[int] = None,
+    fault_spec: Optional[FaultSpec] = None,
+) -> Dict[str, Any]:
+    """Run *batch* through *dataset*'s stages and return the run manifest.
+
+    Same fault semantics as :func:`run_pipeline`: a fault without ``at_stage``
+    is injected into the arriving batch (``data_source``); with ``at_stage`` it
+    is injected at that transform's output (``pipeline_logic``).
+    """
+    stages = PIPELINES[dataset]
+    names = stage_names(dataset)
 
     # ── 2. Fault injection (optional) ──────────────────────────────────
     fault_label: Optional[Dict[str, Any]] = None
@@ -200,10 +235,11 @@ def run_pipeline(
         else fault_spec.params["at_stage"] if in_stage_bug
         else None
     )
-    if deferred_to_stage is not None and deferred_to_stage not in PIPELINE_STAGES:
-        raise ValueError(f"fault stage must be a pipeline stage, got {deferred_to_stage!r}")
-    if in_stage_bug and deferred_to_stage == PIPELINE_STAGES[0]:
-        raise ValueError("at_stage must be a transform after ingest; inject without it for source faults")
+    if deferred_to_stage is not None and deferred_to_stage not in names:
+        raise ValueError(f"fault stage must be one of {names}, got {deferred_to_stage!r}")
+    if in_stage_bug and deferred_to_stage == names[0]:
+        raise ValueError(f"at_stage must be a transform after ingest (one of {names[1:]}); "
+                         "inject without it for source faults")
 
     if fault_spec is not None and deferred_to_stage is None:
         if fault_spec.fault_type in _OPERATIONAL_ONLY:
@@ -227,7 +263,7 @@ def run_pipeline(
     op_signals: Dict[str, OperationalSignals] = {}
     current_batch = batch
 
-    for stage_name, stage_fn, upstream_jobs in _STAGES:
+    for stage_name, stage_fn, upstream_jobs in stages:
         started_at = datetime.now(timezone.utc)
         t0 = time.perf_counter()
 
@@ -274,7 +310,7 @@ def run_pipeline(
     manifest: Dict[str, Any] = {
         "run_id": run_id,
         "day": day,
-        "reference_now": reference_now_for_day(day),
+        "reference_now": reference_now,
         "batches": batches,
         "operational_signals": op_signals,
         "fault_injected": fault_spec is not None,

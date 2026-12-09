@@ -38,7 +38,7 @@ from observability.detection.engine import max_severity
 from observability.store import SentinelStore
 from orchestrator import process_run
 from pipeline.faults import FaultSpec
-from pipeline.flows import PIPELINE_STAGES, run_pipeline
+from pipeline.flows import run_pipeline, stage_names
 from schemas import (
     ActionType,
     DecisionType,
@@ -220,6 +220,8 @@ def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
         run = store.get_run(run_id)
         if run is None or run.get("day") is None:
             raise RuntimeError(f"Run '{run_id}' has no recorded day; cannot re-run it")
+        if run["dataset"] != "transactions":  # run_pipeline generates demo data; real days come from scripts/live.py
+            raise RuntimeError("Re-run works only for the demo pipeline; use scripts/live.py for real data")
         manifest = run_pipeline(day=int(run["day"]))
         manifest["rerun_of"] = run_id
         # Same logical day, placed just after the original on the run clock.
@@ -783,9 +785,9 @@ def _render_resolution_controls(
     with st.expander("✏️ Modify action"):
         types = list(ACTION_REGISTRY.keys())
         m_type = st.selectbox("Action", types, format_func=lambda t: t.value, key=f"{key_prefix}_mtype")
-        m_target = st.selectbox("Stage", list(PIPELINE_STAGES),
-                                index=list(PIPELINE_STAGES).index(incident.stage)
-                                if incident.stage in PIPELINE_STAGES else 0,
+        stages = list(stage_names(incident.dataset))
+        m_target = st.selectbox("Stage", stages,
+                                index=stages.index(incident.stage) if incident.stage in stages else 0,
                                 key=f"{key_prefix}_mtarget")
         _render_approval(incident, m_type, m_target, store, memory_store, executor,
                          key=f"{key_prefix}_mod", modified=True)

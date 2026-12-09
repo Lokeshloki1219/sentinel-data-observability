@@ -235,6 +235,8 @@ class SentinelStore:
         can quarantine exactly the rows produced by one run.
         """
         table = self._safe_table(stage)
+        if batch.empty:  # nothing to quarantine, and an empty frame would create the table with wrong (INTEGER) types
+            return
         df = batch.copy()
         df["run_id"] = run_id
 
@@ -592,6 +594,11 @@ class SentinelStore:
     def max_run_day(self, dataset: str) -> Optional[int]:
         rows = self._fetchall("SELECT max(day) FROM runs WHERE dataset = ?", [dataset])
         return rows[0][0] if rows else None
+
+    def run_days(self, dataset: str) -> set:
+        """Days already processed (membership, not max: a late day can arrive after later ones)."""
+        return {r[0] for r in self._fetchall(
+            "SELECT day FROM runs WHERE dataset = ? AND day IS NOT NULL", [dataset])}
 
     # ── Anomaly streaks (debounce, Section 11) ──────────────────────────────
 
