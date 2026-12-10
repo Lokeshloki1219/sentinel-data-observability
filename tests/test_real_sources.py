@@ -513,3 +513,15 @@ def test_a_negative_duration_is_refused_before_anything_runs(capsys):
     with pytest.raises(SystemExit):
         live.main(["wiki_rc", "--minutes", "-1"])
     assert "--minutes must not be negative" in capsys.readouterr().err
+
+
+def test_ctrl_c_stops_the_watcher_without_a_traceback(monkeypatch, capsys):
+    import memory.store
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(live, "watch_311", interrupted)
+    monkeypatch.setattr(live, "SentinelStore", lambda _url: SentinelStore(":memory:"))
+    monkeypatch.setattr(memory.store, "MemoryStore", lambda _dir: None)
+    assert live.main(["nyc311", "--watch"]) == 130
+    assert capsys.readouterr().err.strip() == "Stopped."

@@ -284,19 +284,22 @@ def main(argv=None) -> int:
         from reasoning.reporter import make_reporter
         run_kw["reporter"] = make_reporter()
 
-    if args.dataset == "nyc311":
-        if args.watch:
-            watch_311(store, intent, run_kw)
-        elif args.start and args.end:
-            process_311_range(store, intent, args.start, args.end, run_kw, fault)
+    try:
+        if args.dataset == "nyc311":
+            if args.watch:
+                watch_311(store, intent, run_kw)
+            elif args.start and args.end:
+                process_311_range(store, intent, args.start, args.end, run_kw, fault)
+            else:
+                ap.error("nyc311 needs --from and --to, or --watch")
         else:
-            ap.error("nyc311 needs --from and --to, or --watch")
-    else:
-        try:
             run_wiki(store, intent, args.window, args.minutes, run_kw, fault)
-        except StreamBlocked as exc:
-            print(exc, file=sys.stderr)
-            return 2
+    except StreamBlocked as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:  # Ctrl+C: a run in progress has rolled back (store.transaction)
+        print("Stopped.", file=sys.stderr)
+        return 130
     return 0
 
 
