@@ -3,6 +3,7 @@
 import json
 import random
 import sys
+import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -378,16 +379,57 @@ def test_memory_folder_follows_the_db_file(db, folder):
 
 def test_events_keep_their_arrival_window_while_the_consumer_is_busy():
     clock = {"t": 0.0}
+    release, drained = threading.Event(), threading.Event()
     responses = [_Stream(_sse("id1", _event("e1")), on_end=lambda: clock.update(t=12.0)),
                  _Stream(_sse("id2", _event("e2")), on_end=lambda: clock.update(t=25.0)),
-                 _Stream(_sse("id3", _event("e3")), on_end=lambda: clock.update(t=31.0))]
-    gen = rs.windows(10, get=lambda url, headers, **kw: responses.pop(0), clock=lambda: clock["t"],
-                     sleep=lambda s: None)
-    got = []
-    for _ in range(3):  # the reader has already run to t=31: windows 2 and 3 are both due at once
+                 _Stream(_sse("id3", _event("e3")), on_end=lambda: (clock.update(t=31.0), drained.set()))]
+
+    def get(url, headers, **kw):
+        if len(responses) < 3:  # e2 and e3 arrive only while the consumer holds window 1
+            assert release.wait(5)
+        return responses.pop(0)
+    gen = rs.windows(10, get=get, clock=lambda: clock["t"], sleep=lambda s: None)
+    frame, _, end = next(gen)
+    got = [(end.timestamp(), list(frame["meta_id"]))]
+    release.set()
+    assert drained.wait(5)  # the reader kept reading while window 1 was being processed
+    for _ in range(2):  # windows 2 and 3 are now both due at once
         frame, _, end = next(gen)
         got.append((end.timestamp(), list(frame["meta_id"])))
     assert got == [(10.0, ["e1"]), (20.0, ["e2"]), (30.0, ["e3"])]
+
+
+def test_a_window_does_not_close_while_an_earlier_event_is_being_queued():
+    t, stamping, go = {"v": 0.0}, threading.Event(), threading.Event()
+    first = []
+
+    def clock():
+        if threading.current_thread().name not in ("MainThread", "consumer") and not first:
+            first.append(1)  # the reader stamps e1 at t=5, then stalls before queueing it
+            stamping.set()
+            assert go.wait(5)
+            return 5.0
+        return t["v"]
+    responses = [_Stream(_sse("id1", _event("e1")))]
+    gen = rs.windows(10, get=lambda url, headers, **kw: responses.pop(0), clock=clock, sleep=lambda s: None)
+    out = []
+    consumer = threading.Thread(target=lambda: out.append(next(gen)), name="consumer")
+    consumer.start()
+    assert stamping.wait(5)
+    t["v"] = 11.0          # the cutoff passes while e1 is still in flight
+    consumer.join(0.8)     # the consumer must wait for it, not close window 1 empty
+    go.set()
+    consumer.join(5)
+    assert list(out[0][0]["meta_id"]) == ["e1"]
+    gen.close()
+
+
+def test_a_timed_capture_processes_every_window_it_collected(monkeypatch):
+    store, intent = SentinelStore(":memory:"), load_intent("wiki_rc")
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    frame = rs.wiki_frame([_event(f"e{i}") for i in range(600)])
+    stream = [(frame, 0, t0 + timedelta(minutes=k)) for k in range(1, 6)]  # 2 and 3 were due at once
+    assert live.run_wiki(store, intent, 60, 3, stream=iter(stream)) == 3
 
 
 def test_an_unpublished_empty_day_is_never_complete_or_cached(monkeypatch, tmp_path):
@@ -420,12 +462,19 @@ def test_a_run_that_stops_after_saving_a_stage_leaves_nothing_behind(monkeypatch
     d = date(2026, 11, 1)
     m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 50)), "r1", rs.day_end_utc(d), day=d.toordinal())
 
-    def boom(*a, **k):
-        raise RuntimeError("stopped after the first stage was saved")
-    monkeypatch.setattr(orchestrator, "run_detection", boom)
+    real, saved = orchestrator.run_detection, []
+
+    def detect(metrics, *a, **k):
+        if metrics.stage == "nyc311_typed":  # the raw stage is already saved by now
+            saved.append((len(store.get_recent_metrics("nyc311", "nyc311_raw")),
+                          len(store.get_batch("nyc311_raw", "r1"))))
+            raise RuntimeError("stopped after the first stage was saved")
+        return real(metrics, *a, **k)
+    monkeypatch.setattr(orchestrator, "run_detection", detect)
     with pytest.raises(RuntimeError):
         orchestrator.process_run(m, store, intent)
-    assert store.get_recent_metrics("nyc311", "nyc311_raw") == []  # no partial baseline for the retry
+    assert saved == [(1, 50)]
+    assert store.get_recent_metrics("nyc311", "nyc311_raw") == []  # rolled back: no partial baseline
     assert len(store.get_batch("nyc311_raw", "r1")) == 0
 
 
@@ -442,5 +491,9 @@ def test_one_failing_day_does_not_stop_the_rest_of_the_range(fake_311, monkeypat
             raise RuntimeError(f"311 day {d} returned no rows; not caching it")
         return fetch(d)
     monkeypatch.setattr(live, "fetch_day", flaky)
-    assert live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5)) == 4
-    assert bad.toordinal() not in store.run_days("nyc311")
+    failed = []
+    assert live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5),
+                                  failed=failed) == 4
+    assert failed == [bad] and bad.toordinal() not in store.run_days("nyc311")
+    with pytest.raises(RuntimeError, match="1 complete day"):  # the one-shot CLI exits nonzero
+        live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5))

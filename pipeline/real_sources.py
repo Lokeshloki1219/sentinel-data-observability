@@ -223,9 +223,11 @@ def windows(
     """
     q: "queue.Queue[Tuple[float, Any]]" = queue.Queue(maxsize=_QUEUE_MAX)
     stop = threading.Event()
+    publish = threading.Lock()  # held while an event is stamped and queued
     seen: "collections.OrderedDict[str, None]" = collections.OrderedDict()
     window_end = clock() + seconds
-    threading.Thread(target=_read_stream, args=(get, clock, sleep, q, stop), daemon=True).start()
+    threading.Thread(target=_read_stream, args=(get, clock, sleep, q, stop, publish),
+                     daemon=True).start()
     held: Optional[Tuple[float, Any]] = None  # taken from the queue, belongs to a later window
     try:
         while True:
@@ -236,8 +238,9 @@ def windows(
                     try:
                         held = q.get(timeout=max(0.0, min(window_end - clock(), 0.5)))
                     except queue.Empty:
-                        if clock() >= window_end:
-                            break
+                        with publish:  # no event can be stamped before the cutoff and still be in flight
+                            if q.empty() and clock() >= window_end:
+                                break
                         continue
                 arrived, item = held
                 if arrived >= window_end:
@@ -255,16 +258,16 @@ def windows(
         stop.set()
 
 
-def _read_stream(get, clock, sleep, q: "queue.Queue[Tuple[float, Any]]", stop: threading.Event) -> None:
+def _read_stream(get, clock, sleep, q: "queue.Queue[Tuple[float, Any]]", stop: threading.Event,
+                 publish: threading.Lock) -> None:
     """Reader thread: put ``(arrival time, event)``; ``None`` marks a reconnect, an exception ends."""
     def put(item: Any) -> None:
-        stamped = (clock(), item)
         while not stop.is_set():
-            try:
-                q.put(stamped, timeout=1)
-                return
-            except queue.Full:  # the consumer is far behind: stop reading (TCP holds the rest)
-                pass
+            with publish:
+                if not q.full():
+                    q.put_nowait((clock(), item))
+                    return
+            stop.wait(0.1)  # the consumer is far behind: stop reading (TCP holds the rest)
 
     last_id: Optional[str] = None
     failures = 0

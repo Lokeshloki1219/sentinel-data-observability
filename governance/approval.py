@@ -47,6 +47,11 @@ def process_resolution(
     memory_store,
 ) -> Incident:
     """Record a human decision and route it by decision/reason code."""
+    with store.transaction():  # the status read and write below must not interleave with an execution
+        return _process_resolution(resolution, incident, store, memory_store)
+
+
+def _process_resolution(resolution: Resolution, incident: Incident, store, memory_store) -> Incident:
     incident.resolution = resolution
     store.save_resolution(resolution)
 
@@ -102,6 +107,12 @@ def execute_approved_action(
     operator: str,
 ) -> Dict[str, Any]:
     """Run an approved action; mark ``acted`` only if it actually succeeded."""
+    # One transaction: the action and the record that makes it undoable land together or not at all.
+    with store.transaction():
+        return _execute_approved_action(incident, action_type, target, executor, store, operator)
+
+
+def _execute_approved_action(incident, action_type, target, executor, store, operator) -> Dict[str, Any]:
     result = executor.execute(action_type, target, incident.run_id)
     detail = {**result, "operator": operator}
     current = store.get_incident(incident.incident_id)
@@ -114,11 +125,7 @@ def execute_approved_action(
         incident.status = IncidentStatus.acted
         incident.executed_action = SuggestedAction(type=action_type, target=target,
                                                    rationale=f"approved by {operator}")
-        try:  # saved before the audit write: a failed log can't lose Undo
-            store.update_incident(incident)
-        except Exception:  # unrecorded, the action could never be undone: reverse it now
-            executor.undo(action_type, target, incident.run_id)
-            raise
+        store.update_incident(incident)
         log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
     else:
         if incident.status != IncidentStatus.acted:  # a stale second approval must not undo a success

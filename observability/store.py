@@ -59,6 +59,7 @@ class SentinelStore:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
+        self._tx_depth = 0  # transaction() nesting: only the outermost one commits
         try:
             self.con = duckdb.connect(db_path)
         except duckdb.IOException as exc:
@@ -86,7 +87,24 @@ class SentinelStore:
 
     @contextmanager
     def transaction(self):
-        """BEGIN … COMMIT under the lock; ROLLBACK on any error."""
+        """BEGIN … COMMIT under the lock; ROLLBACK on any error. Nested calls join the outer one."""
+        with self._lock:
+            if self._tx_depth:
+                self._tx_depth += 1
+                try:
+                    yield
+                finally:
+                    self._tx_depth -= 1
+                return
+            self._tx_depth = 1
+            try:
+                with self._own_transaction():
+                    yield
+            finally:
+                self._tx_depth = 0
+
+    @contextmanager
+    def _own_transaction(self):
         with self._lock:
             self.con.execute("BEGIN TRANSACTION")
             try:
@@ -246,12 +264,28 @@ class SentinelStore:
                 self.con.execute(
                     f"CREATE TABLE IF NOT EXISTS {table} AS SELECT * FROM _incoming_batch WHERE 1=0"
                 )
+                self._check_insertable(table, df)
                 # BY NAME: columns match on name, not position (a reordered
                 # batch can't silently land values in the wrong columns).
                 self.con.execute(f"INSERT INTO {table} BY NAME SELECT * FROM _incoming_batch")
             finally:
                 self.con.unregister("_incoming_batch")
         logger.debug("Saved %d rows to warehouse table '%s' (run=%s)", len(df), table, run_id)
+
+    def _check_insertable(self, table: str, df: "pd.DataFrame") -> None:
+        """Raise before an INSERT that would fail: inside a transaction, DuckDB aborts the
+        whole transaction on a failed statement, even when the caller catches the error."""
+        types = dict(self.con.execute(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = ?",
+            [table]).fetchall())
+        extra = [c for c in df.columns if c not in types]
+        if extra:
+            raise ValueError(f"columns {extra} are not in table {table}")
+        for col in df.columns:
+            q = '"' + str(col).replace('"', '""') + '"'
+            if self.con.execute(f"SELECT count(*) FROM _incoming_batch WHERE {q} IS NOT NULL "
+                                f"AND TRY_CAST({q} AS {types[col]}) IS NULL").fetchone()[0]:
+                raise ValueError(f"values in {col} don't fit {table}.{col} ({types[col]})")
 
     def get_batch(self, stage: str, run_id: str) -> "pd.DataFrame":
         """Return the rows of *stage* produced by *run_id* (empty if none)."""

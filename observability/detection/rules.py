@@ -22,6 +22,7 @@ import numpy as np
 
 from config import config
 from observability.detection.statistical import (
+    align_profiles,
     compute_psi,
     compute_zscore,
 )
@@ -386,21 +387,18 @@ def check_distribution(
         if cur_dist is None:
             continue
 
-        # Build an averaged baseline from history
-        baseline: Dict[str, float] = {}
-        count = 0
-        for h in history:
-            hdist = h.categorical_dist.get(col)
-            if hdist is None:
-                continue
-            count += 1
-            for k, v in hdist.items():
-                baseline[k] = baseline.get(k, 0.0) + v
-        if count == 0:
+        # Build an averaged baseline from history, aligned first: averaging truncated
+        # profiles would halve a category listed in only half the runs.
+        hdists = [h.categorical_dist[col] for h in history if col in h.categorical_dist]
+        if not hdists:
             continue
-        baseline = {k: v / count for k, v in baseline.items()}
+        aligned_cur, *hdists = align_profiles([cur_dist, *hdists])
+        baseline: Dict[str, float] = {}
+        for hdist in hdists:
+            for k, v in hdist.items():
+                baseline[k] = baseline.get(k, 0.0) + v / len(hdists)
 
-        psi = compute_psi(cur_dist, baseline)
+        psi = compute_psi(aligned_cur, baseline)
         if psi < _PSI_THRESHOLD:  # spec §11: anomaly if PSI ≥ 0.2
             continue
 

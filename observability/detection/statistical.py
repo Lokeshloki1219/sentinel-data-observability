@@ -58,6 +58,38 @@ def compute_zscore(current: float, history: List[float]) -> float:
     return (current - mu) / sigma
 
 
+def align_profiles(profiles: List[Dict[str, float]]) -> List[Dict[str, float]]:
+    """Give truncated profiles (top categories + "other") the same categories.
+
+    A category a profile doesn't list is hiding in its "other" bucket at no more than
+    the profile's smallest listed share. It is estimated at the share the other profiles
+    list for it, capped by that bound and by what is left of "other". A category crossing
+    the top-N cut-off then isn't mistaken for drift, while a large category that appears,
+    vanishes or is renamed can't hide: it is far above the bound.
+    """
+    if not any(_OTHER in p for p in profiles):
+        return profiles
+    seen: Dict[str, List[float]] = {}
+    for p in profiles:
+        for k, v in p.items():
+            if k != _OTHER:
+                seen.setdefault(k, []).append(v)
+    typical = {k: sum(v) / len(v) for k, v in seen.items()}
+    out = []
+    for p in profiles:
+        q = {k: v for k, v in p.items() if k != _OTHER}
+        if _OTHER in p:  # an untruncated profile lists everything it has: missing means 0
+            left = p[_OTHER]
+            bound = min(q.values(), default=left)
+            for k in sorted(typical, key=typical.get, reverse=True):
+                if k not in q:
+                    q[k] = min(typical[k], bound, left)
+                    left -= q[k]
+            q[_OTHER] = left
+        out.append(q)
+    return out
+
+
 def compute_psi(
     current_dist: Dict[str, float],
     baseline_dist: Dict[str, float],
@@ -90,23 +122,7 @@ def compute_psi(
         - > 0.25  → significant shift
     """
     if _OTHER in current_dist or _OTHER in baseline_dist:
-        # Truncated profiles (top categories + "other") pick their top per run, so a category
-        # near the cut-off can switch buckets on a tiny count change. A category listed on one
-        # side only is folded into "other" on both sides when it is small enough to be hiding
-        # in the other side's "other" (no larger than the smallest category that side lists).
-        # A large category that appears, vanishes or is renamed stays explicit and still scores.
-        def smallest(d: Dict[str, float]) -> float:
-            listed = [v for k, v in d.items() if k != _OTHER]
-            return min(listed) if _OTHER in d and listed else -1.0  # no "other": nothing hides
-
-        hidden = ({k for k, v in baseline_dist.items() if k not in current_dist and v <= smallest(current_dist)}
-                  | {k for k, v in current_dist.items() if k not in baseline_dist and v <= smallest(baseline_dist)})
-        hidden.discard(_OTHER)
-
-        def fold(d: Dict[str, float]) -> Dict[str, float]:
-            return {**{k: v for k, v in d.items() if k not in hidden and k != _OTHER},
-                    _OTHER: d.get(_OTHER, 0.0) + sum(v for k, v in d.items() if k in hidden)}
-        current_dist, baseline_dist = fold(current_dist), fold(baseline_dist)
+        current_dist, baseline_dist = align_profiles([current_dist, baseline_dist])
 
     all_keys = set(current_dist.keys()) | set(baseline_dist.keys())
     if not all_keys:

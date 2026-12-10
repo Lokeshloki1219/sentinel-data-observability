@@ -98,14 +98,22 @@ def process_311_day(store, intent, d: date, run_kw: Optional[dict] = None,
                           day=None if fault else d.toordinal(), fault_spec=fault)
     _add_fetch_signal(manifest, "nyc311_raw", retries, time.perf_counter() - t0)
     incidents = process_run(manifest, store, intent, **(run_kw or {}))
-    print(f"{d}  rows={len(batch):>6}  retries={retries}  incidents={len(incidents)}"
-          + (f"  [fault {fault.fault_type}]" if fault else ""))
+    try:  # the day is committed: a broken stdout must not make it look failed
+        print(f"{d}  rows={len(batch):>6}  retries={retries}  incidents={len(incidents)}"
+              + (f"  [fault {fault.fault_type}]" if fault else ""))
+    except OSError:
+        pass
     return incidents
 
 
 def process_311_range(store, intent, start: date, end: date, run_kw: Optional[dict] = None,
-                      fault: Optional[FaultSpec] = None) -> int:
-    """Process every complete day in ``[start, end]`` not already in the store. Returns runs made."""
+                      fault: Optional[FaultSpec] = None, failed: Optional[list] = None) -> int:
+    """Process every complete day in ``[start, end]`` not already in the store. Returns runs made.
+
+    A day that fails is logged and the rest go on; the failed days are added to *failed*,
+    or, without that list, raised as one error at the end (a nonzero exit for the CLI).
+    """
+    errors: list = [] if failed is None else failed
     counts = daily_counts(start - timedelta(days=14), end + timedelta(days=2))
     done = store.run_days("nyc311")
     made = 0
@@ -121,7 +129,10 @@ def process_311_range(store, intent, start: date, end: date, run_kw: Optional[di
                 made += 1
             except Exception:  # one bad day (e.g. an empty answer) must not block the others
                 logger.exception("%s failed; it stays unrecorded and is retried later", d)
+                errors.append(d)
         d += timedelta(days=1)
+    if failed is None and errors:
+        raise RuntimeError(f"{len(errors)} complete day(s) failed to ingest: {', '.join(map(str, errors))}")
     return made
 
 
@@ -148,9 +159,12 @@ def watch_311(store, intent, run_kw: Optional[dict] = None, interval_s: int = 36
         now = pd.Timestamp.now(tz="UTC").to_pydatetime()
         today = pd.Timestamp.now(tz=NYC_TZ).date()
         try:
-            process_311_range(store, intent, today - timedelta(days=14), today - timedelta(days=1), run_kw)
+            failed: list = []
+            process_311_range(store, intent, today - timedelta(days=14), today - timedelta(days=1), run_kw,
+                              failed=failed)
             for back in range(1, 15):
-                late_run(store, intent, today - timedelta(days=back), now, run_kw)
+                if today - timedelta(days=back) not in failed:  # published, just not ingested yet: not late
+                    late_run(store, intent, today - timedelta(days=back), now, run_kw)
         except Exception:
             logger.exception("Watch tick failed; trying again next tick")
         time.sleep(interval_s)
@@ -160,7 +174,9 @@ def watch_311(store, intent, run_kw: Optional[dict] = None, interval_s: int = 36
 
 def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: Optional[dict] = None,
              fault: Optional[FaultSpec] = None, stream=None) -> int:
-    stop = time.time() + minutes * 60 if minutes else None
+    # The duration counts windows, not wall time: windows collected while a slow run was
+    # processed are still drained, and none ending after the duration is waited for.
+    left = max(1, round(minutes * 60 / window_s)) if minutes else None
     done = store.run_days("wiki_rc")
     made = 0
     for batch, reconnects, window_end in (stream if stream is not None else windows(window_s)):
@@ -176,8 +192,10 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
             print(f"{window_end:%H:%M:%S}  rows={len(batch):>5}  reconnects={reconnects}  "
                   f"incidents={len(incidents)}  ({time.perf_counter() - t0:.2f}s)")
             fault = None  # a test fault applies to one window
-        if stop and time.time() >= stop:
-            break
+        if left is not None:
+            left -= 1
+            if left == 0:
+                break
     return made
 
 

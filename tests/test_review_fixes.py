@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pandas as pd
+import pytest
+
+from action.executor import ActionExecutor
 from governance.approval import _route_rejection, execute_approved_action, process_resolution
 from governance.audit import log_event, verify_audit_chain
 from governance.suppression import create_suppression_from_incident, rule_suppresses
@@ -131,21 +136,92 @@ def test_a_stale_approval_form_keeps_a_done_quarantine_undoable():
     assert after.status == IncidentStatus.acted and after.executed_action is not None
 
 
-def test_a_quarantine_that_cannot_be_recorded_is_reversed():
+def _store_with_rows():
     s = SentinelStore(":memory:")
-    s.save_incident(_incident("i", [_anom()]))
-    undone = []
-    ex = SimpleNamespace(execute=lambda *a: {"success": True},
-                         undo=lambda *a: undone.append(a) or {"success": True})
+    s.save_batch("raw_transactions", "r", pd.DataFrame({"a": range(5)}))
+    s.save_incident(_incident("i", [_anom()], status=IncidentStatus.awaiting_approval))
+    return s
+
+
+def test_a_quarantine_that_cannot_be_recorded_is_rolled_back():
+    s = _store_with_rows()
 
     def broken(_):
         raise RuntimeError("disk full")
     s.update_incident = broken
-    try:
-        execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "bob")
-    except RuntimeError:
-        pass
-    assert undone == [(ActionType.quarantine_batch, "raw_transactions", "r")]
+    with pytest.raises(RuntimeError):
+        execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions",
+                                ActionExecutor(s), s, "bob")
+    assert s.count_batch_rows("raw_transactions", "r") == 5  # nothing quarantined without its Undo record
+    assert s.count_batch_rows("raw_transactions", "r", quarantined=True) == 0
+
+
+def test_a_concurrent_stale_approval_cannot_overwrite_an_execution():
+    s = _store_with_rows()
+    stale = s.get_incident("i")
+    real_get, paused = s.get_incident, []
+    b_read, a_done = threading.Event(), threading.Event()
+
+    def get_incident(iid):  # B pauses between reading the status and writing it back
+        inc = real_get(iid)
+        if threading.current_thread().name == "B" and not paused:
+            paused.append(1)
+            b_read.set()
+            a_done.wait(1)
+        return inc
+    s.get_incident = get_incident
+
+    def approve_b():
+        res = Resolution(incident_id="i", decision=DecisionType.approved, decided_by="bob")
+        updated = process_resolution(res, stale, s, None)
+        execute_approved_action(updated, ActionType.quarantine_batch, "raw_transactions", ActionExecutor(s), s, "bob")
+
+    b = threading.Thread(target=approve_b, name="B")
+    b.start()
+    assert b_read.wait(5)
+    execute_approved_action(real_get("i"), ActionType.quarantine_batch, "raw_transactions",
+                            ActionExecutor(s), s, "ann")
+    a_done.set()
+    b.join(5)
+    after = real_get("i")
+    assert after.status == IncidentStatus.acted and after.executed_action is not None
+
+
+def test_a_rejected_optional_insert_does_not_abort_the_run_transaction():
+    s = SentinelStore(":memory:")
+    s.save_batch("fraud_scoring_features", "r1", pd.DataFrame({"isFraud": [0, 1]}))
+    with s.transaction():
+        with pytest.raises(ValueError, match="don't fit"):
+            s.save_batch("fraud_scoring_features", "r2", pd.DataFrame({"isFraud": [1e20]}))
+        log_event(s, AuditEvent.anomaly_detected, detail={"still": "working"})
+    assert verify_audit_chain(s)[0]
+
+
+def _psi_case(cur, runs):
+    from observability.detection.rules import check_distribution
+    m = lambda d: SimpleNamespace(run_id="r", dataset="nyc311", stage="nyc311_typed",  # noqa: E731
+                                  numeric_stats={}, categorical_dist={"complaint_type": d})
+    return check_distribution(m(cur), [m(r) for r in runs], ["complaint_type"])
+
+
+def test_psi_ignores_a_near_tie_swapping_across_the_cutoff():
+    n = 48 * 201 + 202 + 198
+    fixed = {f"c{i}": 201 / n for i in range(48)}
+    before = fixed | {"A": 202 / n, "__other__": 198 / n}
+    after = fixed | {"B": 202 / n, "__other__": 198 / n}
+    assert compute_psi(after, before) < 0.01
+
+
+def test_psi_baseline_averaging_does_not_halve_fringe_categories():
+    n = 1082
+    stable = {f"s{i}": 21 / n for i in range(47)}
+    r1 = stable | {"A": 20 / n, "B": 20 / n, "__other__": 55 / n}   # C19 D18 E18 folded
+    r2 = stable | {"A": 20 / n, "E": 20 / n, "__other__": 55 / n}   # B18 C19 D18 folded
+    cur = stable | {"C": 20 / n, "D": 20 / n, "__other__": 55 / n}  # A19 B18 E18 folded
+    assert _psi_case(cur, [r1, r2] * 15) == []
+    renamed = {f"s{i}": 0.01 for i in range(47)} | {"NEW": 0.45, "x": 0.01, "__other__": 0.06}
+    usual = {f"s{i}": 0.01 for i in range(47)} | {"OLD": 0.45, "x": 0.01, "__other__": 0.06}
+    assert _psi_case(renamed, [usual] * 30)  # a real change still alerts
 
 
 def test_a_slowdown_is_not_cleared_without_enough_history_to_judge_it():
