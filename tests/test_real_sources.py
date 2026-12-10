@@ -585,6 +585,19 @@ def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history()
     assert not _still_anomalous(symptom("distribution.borough", CheckType.distribution), run(13, 6000),
                                 before, intent, None)
 
+    def profiled(d, numeric, categorical):  # column m profiled as a number and/or a category
+        r = run(d, 6000)
+        r.numeric_stats = {"m": None} if numeric else {}
+        r.categorical_dist = {"m": {"A": 1.0}} if categorical else {}
+        return r
+    weekdays, drift_m = (12, 11, 10, 9, 6, 5, 4, 3, 2), symptom("distribution.m", CheckType.distribution)
+    # a categorical run with only numeric history: no categorical comparison is possible
+    assert _still_anomalous(drift_m, profiled(13, False, True), [profiled(d, True, False) for d in weekdays],
+                            intent, None)
+    # a numeric run with 4 numeric profiles and 1 categorical: still too few numeric profiles
+    mixed = [profiled(d, i < 4, i == 4) for i, d in enumerate(weekdays)]
+    assert _still_anomalous(drift_m, profiled(13, True, False), mixed, intent, None)
+
 
 def test_an_unknown_baseline_zone_fails_at_load():
     with pytest.raises(ValueError):
