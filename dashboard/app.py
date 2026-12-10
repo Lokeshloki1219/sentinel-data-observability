@@ -221,18 +221,15 @@ def _operator() -> str:
 
 def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
     """rerun_job hook: re-execute the pipeline for the run's logical day (no fault)."""
-    from datetime import timedelta
 
     def rerun(stage: str, run_id: str) -> dict:
         run = store.get_run(run_id)
-        if run is None or run.get("day") is None:
-            raise RuntimeError(f"Run '{run_id}' has no recorded day; cannot re-run it")
-        if run["dataset"] != "transactions":  # run_pipeline generates demo data; real days come from scripts/live.py
+        source = (run or {}).get("source") or {}
+        if source.get("kind") != "demo" or source.get("day") is None:
+            # run_pipeline generates demo data; real days come from scripts/live.py
             raise RuntimeError("Re-run works only for the demo pipeline; use scripts/live.py for real data")
-        manifest = run_pipeline(day=int(run["day"]))
-        manifest["rerun_of"] = run_id
-        # Same logical day, placed just after the original on the run clock.
-        manifest["reference_now"] = manifest["reference_now"] + timedelta(minutes=1)
+        # Same period, so the store records it as the next attempt of the run's day.
+        manifest = run_pipeline(day=int(source["day"]))
         # No sweep here: approval must first record the executed rerun (fix credit), then sweeps.
         incs = process_run(manifest, store, load_intent(run["dataset"]),
                            memory_store=memory_store, reporter=None, auto_resolve=False)

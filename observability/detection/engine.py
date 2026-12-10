@@ -57,6 +57,7 @@ def run_detection(
     intent: IntentConfig,
     op: Optional[OperationalSignals] = None,
     raw_out: Optional[List[Anomaly]] = None,
+    probe: bool = False,
 ) -> List[Anomaly]:
     """Execute the full detection pipeline for one run.
 
@@ -75,16 +76,19 @@ def run_detection(
     raw_out : list, optional
         Receives the non-suppressed *raw* anomalies (before debounce).  A run
         with any is kept out of future baselines by the caller.
+    probe : bool
+        A test or placeholder run: it reads the debounce streaks but never changes them.
 
     Returns
     -------
     list[Anomaly]
         Escalated, de-duplicated anomalies ready for incident creation.
     """
-    # Baselines use only runs that raised no anomalies (no baseline poisoning);
-    # this also makes the schema "prev" the last known-good schema.
-    recent: List[RunMetrics] = store.get_recent_metrics(
-        metrics.dataset, metrics.stage, baseline_fetch_n(intent), baseline_only=True
+    # Baselines use only earlier periods' delivered runs that raised no anomalies (no baseline
+    # poisoning, and a backfilled day isn't judged by later days); this also makes the schema
+    # "prev" the last known-good schema.
+    recent: List[RunMetrics] = store.get_metrics_before(
+        metrics.dataset, metrics.stage, metrics.ts_run, baseline_fetch_n(intent), baseline_only=True
     )
     prev_metrics = recent[0] if recent else None
     history = same_day_kind(recent, metrics.ts_run, intent)  # statistical baseline
@@ -127,7 +131,8 @@ def run_detection(
 
     if not raw_anomalies:
         # A clean run breaks every streak — debounce means *consecutive* runs.
-        store.clear_anomaly_streaks(metrics.dataset, metrics.stage, keep_metrics=[])
+        if not probe:
+            store.clear_anomaly_streaks(metrics.dataset, metrics.stage, keep_metrics=[])
         logger.debug(
             "No anomalies detected for %s/%s run=%s",
             metrics.dataset,
@@ -145,7 +150,7 @@ def run_detection(
     )
 
     # ── 2. Debounce ────────────────────────────────────────────────────
-    escalated = debounce(raw_anomalies, history, store)
+    escalated = debounce(raw_anomalies, history, store, probe=probe)
 
     # ── 3. Suppress ────────────────────────────────────────────────────
     rules = store.get_active_suppressions(metrics.dataset)
@@ -186,6 +191,7 @@ def debounce(
     anomalies: List[Anomaly],
     history: List[RunMetrics],
     store: SentinelStore,
+    probe: bool = False,
 ) -> List[Anomaly]:
     """Apply debounce logic to raw anomalies (spec §11).
 
@@ -214,15 +220,18 @@ def debounce(
     prior_streaks = store.get_anomaly_streaks(dataset, stage)
     current_metrics = [a.metric for a in anomalies]
 
-    # Break streaks for metrics that recovered (anomalous before, not now).
-    store.clear_anomaly_streaks(dataset, stage, keep_metrics=current_metrics)
+    # Break streaks for metrics that recovered (anomalous before, not now). A probe only reads:
+    # a test run must not change whether a real run's alert fires.
+    if not probe:
+        store.clear_anomaly_streaks(dataset, stage, keep_metrics=current_metrics)
 
     escalated: List[Anomaly] = []
     for anomaly in anomalies:
         new_streak = prior_streaks.get(anomaly.metric, 0) + 1
-        store.set_anomaly_streak(
-            dataset, stage, anomaly.metric, new_streak, anomaly.run_id
-        )
+        if not probe:
+            store.set_anomaly_streak(
+                dataset, stage, anomaly.metric, new_streak, anomaly.run_id
+            )
 
         if anomaly.severity_hint in (SeverityLevel.high, SeverityLevel.critical):
             anomaly.escalated = True

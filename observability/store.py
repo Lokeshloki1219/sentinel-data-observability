@@ -14,10 +14,12 @@ connections are not safe for concurrent use from several threads.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 import duckdb
@@ -37,6 +39,22 @@ logger = logging.getLogger(__name__)
 
 # Seed for the first link of the audit hash chain.
 AUDIT_GENESIS_HASH = "0" * 64
+
+# A run that is neither a test probe nor replaced by a later attempt of its period.
+# Metrics saved without a runs row (unit tests) count as eligible.
+_ELIGIBLE = "COALESCE(r.probe, FALSE) = FALSE AND COALESCE(r.superseded, FALSE) = FALSE"
+
+# Moments, not wall times: TIMESTAMP columns made DuckDB store the computer's local time.
+_TZ_COLUMNS = [
+    ("run_metrics", "ts_run", "CAST(json_extract_string(data, '$.ts_run') AS TIMESTAMPTZ)"),
+    ("audit_log", "ts", "CAST(ts AS TIMESTAMPTZ)"),  # written in this computer's zone
+    ("resolution_log", "decided_at", "CAST(decided_at AS TIMESTAMPTZ)"),
+]
+
+
+def to_utc(dt: datetime) -> datetime:
+    """A timezone-aware UTC datetime; a naive one is read as UTC."""
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def audit_entry_hash(prev_hash: str, entry_json: str) -> str:
@@ -132,7 +150,7 @@ class SentinelStore:
                 run_id    VARCHAR NOT NULL,
                 dataset   VARCHAR NOT NULL,
                 stage     VARCHAR NOT NULL,
-                ts_run    TIMESTAMP NOT NULL,
+                ts_run    TIMESTAMPTZ NOT NULL,
                 data      JSON NOT NULL,
                 PRIMARY KEY (run_id, stage)
             )
@@ -164,7 +182,7 @@ class SentinelStore:
             """
             CREATE TABLE IF NOT EXISTS audit_log (
                 entry_id    VARCHAR NOT NULL PRIMARY KEY,
-                ts          TIMESTAMP NOT NULL,
+                ts          TIMESTAMPTZ NOT NULL,
                 incident_id VARCHAR,
                 event       VARCHAR NOT NULL,
                 actor       VARCHAR NOT NULL,
@@ -210,7 +228,7 @@ class SentinelStore:
                 incident_id   VARCHAR NOT NULL,
                 decision      VARCHAR NOT NULL,
                 reason        VARCHAR NOT NULL,
-                decided_at    TIMESTAMP NOT NULL,
+                decided_at    TIMESTAMPTZ NOT NULL,
                 data          JSON NOT NULL
             )
             """,
@@ -238,7 +256,101 @@ class SentinelStore:
         ]
         for ddl in ddl_statements:
             self._execute(ddl)
+        with self.transaction():
+            self._upgrade()
+        # After the commit: DuckDB can't build an index over rows updated in the same transaction.
+        self._execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_attempt ON runs (dataset, period_end, attempt)")
         logger.info("SentinelStore tables initialised at %s", self.db_path)
+
+    def _upgrade(self) -> None:
+        """Bring a file written by older code up to date. Every step is safe to repeat, so rows
+        that older code adds later are filled at the next open."""
+        for table, column, using in _TZ_COLUMNS:
+            kind = self._fetchall(
+                "SELECT data_type FROM information_schema.columns WHERE table_name = ? AND column_name = ?",
+                [table, column])
+            if kind and kind[0][0] == "TIMESTAMP":
+                self._execute(f"ALTER TABLE {table} ALTER {column} SET DATA TYPE TIMESTAMPTZ USING {using}")
+        for column, kind in (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"),
+                             ("attempt", "INTEGER"), ("seq", "BIGINT"), ("probe", "BOOLEAN"),
+                             ("superseded", "BOOLEAN"), ("source", "JSON")):
+            self._execute(f"ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {kind}")
+        self._fill_old_runs()
+
+    def _fill_old_runs(self) -> None:
+        """Give runs recorded by older code (``seq IS NULL``) their period, attempt and order."""
+        rows = self._fetchall(
+            """
+            SELECT r.run_id, r.dataset, r.day, r.fault_injected, r.rerun_of,
+                   (SELECT MIN(CAST(json_extract_string(m.data, '$.ts_run') AS TIMESTAMPTZ))
+                      FROM run_metrics m WHERE m.run_id = r.run_id),
+                   (SELECT MIN(CAST(json_extract_string(o.data, '$.started_at') AS TIMESTAMPTZ))
+                      FROM ops_signals o WHERE o.run_id = r.run_id)
+            FROM runs r WHERE r.seq IS NULL
+            """)
+        if not rows:
+            return
+        old = {r[0]: r for r in rows}
+        known = dict(self._fetchall("SELECT run_id, period_end FROM runs WHERE seq IS NOT NULL"))
+
+        def period(rid: str, hops: int = 0) -> Optional[datetime]:
+            # A re-run covers its parent's period (old re-runs were stored one minute later).
+            if rid not in old:
+                return known.get(rid)
+            r = old[rid]
+            own = r[5] and to_utc(r[5])
+            return (period(r[4], hops + 1) or own) if r[4] and hops < 50 else own
+
+        def depth(r) -> int:  # parents before their re-runs
+            n, parent = 0, r[4]
+            while parent in old and n < 50:
+                n, parent = n + 1, old[parent][4]
+            return n
+
+        never = datetime.min.replace(tzinfo=timezone.utc)
+        todo = []
+        for r in rows:
+            # Old placeholders, and test faults beside real data (PaySim fault days are the demo's data).
+            probe = r[0].startswith("late-") or (bool(r[3]) and r[1] != "transactions")
+            todo.append((period(r[0]), probe, r))
+        todo.sort(key=lambda t: (t[0] or never, not t[1], depth(t[2]), t[2][6] or never, t[2][0]))
+
+        seq = self._fetchall("SELECT COALESCE(MAX(seq), 0) FROM runs")[0][0]
+        touched = set()
+        for period_end, probe, r in todo:
+            seq += 1
+            attempt = None
+            if not probe and period_end is not None:
+                attempt = 1 + self._fetchall(
+                    "SELECT COALESCE(MAX(attempt), 0) FROM runs WHERE dataset = ? AND period_end = ?",
+                    [r[1], period_end])[0][0]
+                touched.add((r[1], period_end))
+            source = {"kind": "demo", "day": r[2]} if r[1] == "transactions" else {"kind": "sample"}
+            self._execute(
+                "UPDATE runs SET period_end = ?, delivery_id = ?, attempt = ?, seq = ?, probe = ?, "
+                "superseded = FALSE, source = ? WHERE run_id = ?",
+                [period_end, "late" if r[0].startswith("late-") else r[0], attempt, seq, probe,
+                 json.dumps(source), r[0]])
+            if r[4] and period_end is not None and r[5] is not None and to_utc(r[5]) != period_end:
+                self._set_ts_run(r[0], period_end)
+        for dataset, period_end in touched:
+            self._mark_superseded(dataset, period_end)
+        logger.info("Filled run identity for %d run(s) recorded by older code", len(rows))
+
+    def _mark_superseded(self, dataset: str, period_end: datetime) -> None:
+        """Only the newest attempt of a period counts; older attempts were replaced."""
+        self._execute(
+            "UPDATE runs SET superseded = attempt < (SELECT MAX(attempt) FROM runs "
+            "WHERE dataset = ? AND period_end = ?) WHERE dataset = ? AND period_end = ? "
+            "AND attempt IS NOT NULL", [dataset, period_end, dataset, period_end])
+
+    def _set_ts_run(self, run_id: str, period_end: datetime) -> None:
+        """Move a run's metrics onto its period (column and JSON copy agree: ts_run = period_end)."""
+        for stage, data in self._fetchall("SELECT stage, data FROM run_metrics WHERE run_id = ?", [run_id]):
+            d = json.loads(data)
+            d["ts_run"] = period_end.isoformat()
+            self._execute("UPDATE run_metrics SET ts_run = ?, data = ? WHERE run_id = ? AND stage = ?",
+                          [period_end, json.dumps(d), run_id, stage])
 
     # ── Batch data (warehouse tables) ──────────────────────────────────────
 
@@ -401,21 +513,34 @@ class SentinelStore:
 
     def get_metrics_before(self, dataset: str, stage: str, ts, n: int = 30,
                            baseline_only: bool = False) -> List[RunMetrics]:
-        """Up to *n* runs strictly before *ts* (synthetic run clock), newest first."""
+        """Up to *n* eligible runs of an earlier period than *ts*, newest first (the baseline)."""
         rows = self._fetchall(
-            "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? AND ts_run < ? "
-            + ("AND baseline_ok IS NOT FALSE " if baseline_only else "")
-            + "ORDER BY ts_run DESC LIMIT ?",
-            [dataset, stage, ts, n],
+            "SELECT m.data FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id "
+            f"WHERE m.dataset = ? AND m.stage = ? AND m.ts_run < ? AND {_ELIGIBLE} "
+            + ("AND m.baseline_ok IS NOT FALSE " if baseline_only else "")
+            + "ORDER BY m.ts_run DESC LIMIT ?",
+            [dataset, stage, to_utc(ts), n],
         )
         return [RunMetrics.model_validate_json(r[0]) for r in rows]
 
-    def get_metrics_after(self, dataset: str, stage: str, ts, limit: Optional[int] = None) -> List[RunMetrics]:
-        """Runs strictly after *ts*, newest first (the newest *limit* when given)."""
+    def get_metrics_after_run(self, dataset: str, stage: str, run_id: str, created_at: datetime,
+                              limit: Optional[int] = None) -> List[RunMetrics]:
+        """Eligible runs after the incident run *run_id*, newest first (the newest *limit*).
+
+        "After" = processed later (``seq``) and not an earlier period, so a re-run of the
+        incident's period counts and a backfilled older day or an already-stored later day does
+        not. An unrecorded incident run falls back to everything of a later period than
+        *created_at*.
+        """
         rows = self._fetchall(
-            "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? AND ts_run > ? "
-            "ORDER BY ts_run DESC" + (" LIMIT ?" if limit else ""),
-            [dataset, stage, ts] + ([limit] if limit else []),
+            "WITH inc AS (SELECT COALESCE(MAX(seq), 0) AS seq, MAX(period_end) AS period_end "
+            "             FROM runs WHERE run_id = ?) "
+            "SELECT m.data FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id, inc "
+            f"WHERE m.dataset = ? AND m.stage = ? AND m.run_id <> ? AND {_ELIGIBLE} AND "
+            "  CASE WHEN inc.period_end IS NULL THEN m.ts_run > ? "
+            "       ELSE COALESCE(r.seq, 0) > inc.seq AND m.ts_run >= inc.period_end END "
+            "ORDER BY m.ts_run DESC, r.attempt DESC NULLS LAST" + (" LIMIT ?" if limit else ""),
+            [run_id, dataset, stage, run_id, to_utc(created_at)] + ([limit] if limit else []),
         )
         return [RunMetrics.model_validate_json(r[0]) for r in rows]
 
@@ -650,31 +775,85 @@ class SentinelStore:
 
     # ── Runs ───────────────────────────────────────────────────────────────
 
-    def save_run(self, run_id: str, dataset: str, day: Optional[int],
-                 fault_injected: bool, rerun_of: Optional[str] = None) -> None:
+    def record_run(self, run_id: str, dataset: str, period_end: datetime, *,
+                   delivery_id: Optional[str] = None, probe: bool = False,
+                   fault_injected: bool = False, day: Optional[int] = None,
+                   source: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+        """Record a run before it is processed; the only place attempts are decided.
+
+        Returns None when this delivery is already stored (the caller does nothing). A probe
+        (test fault, "late" placeholder) gets no attempt and replaces nothing. Any other run is
+        the next attempt of its period: earlier attempts are superseded, and ``rerun_of`` is
+        the attempt it replaces. ``seq`` records the processing order.
+        """
+        period_end = to_utc(period_end)
+        if delivery_id is not None and self._fetchall(
+                "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ?",
+                [dataset, period_end, delivery_id]):
+            return None
+        attempt, rerun_of = None, None
+        if not probe:
+            last = self._fetchall(
+                "SELECT run_id, attempt FROM runs WHERE dataset = ? AND period_end = ? "
+                "AND attempt IS NOT NULL ORDER BY attempt DESC LIMIT 1", [dataset, period_end])
+            attempt = last[0][1] + 1 if last else 1
+            rerun_of = last[0][0] if last else None
+        seq = self._fetchall("SELECT COALESCE(MAX(seq), 0) + 1 FROM runs")[0][0]
         self._execute(
-            "INSERT INTO runs (run_id, dataset, day, fault_injected, rerun_of) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT (run_id) DO NOTHING",
-            [run_id, dataset, day, fault_injected, rerun_of],
-        )
+            "INSERT INTO runs (run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, "
+            "attempt, seq, probe, superseded, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?)",
+            [run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, attempt, seq,
+             probe, json.dumps(source or {})])
+        if rerun_of:
+            self._mark_superseded(dataset, period_end)
+        return {"attempt": attempt, "rerun_of": rerun_of, "seq": seq}
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
-        rows = self._fetchall(
-            "SELECT run_id, dataset, day, fault_injected, rerun_of FROM runs WHERE run_id = ?", [run_id]
-        )
+        k = ("run_id", "dataset", "day", "fault_injected", "rerun_of", "period_end", "delivery_id",
+             "attempt", "seq", "probe", "superseded", "source")
+        rows = self._fetchall(f"SELECT {', '.join(k)} FROM runs WHERE run_id = ?", [run_id])
         if not rows:
             return None
-        k = ("run_id", "dataset", "day", "fault_injected", "rerun_of")
-        return dict(zip(k, rows[0]))
+        run = dict(zip(k, rows[0]))
+        run["source"] = json.loads(run["source"]) if run["source"] else {}
+        run["period_end"] = run["period_end"] and to_utc(run["period_end"])
+        return run
 
     def max_run_day(self, dataset: str) -> Optional[int]:
-        rows = self._fetchall("SELECT max(day) FROM runs WHERE dataset = ?", [dataset])
+        """The highest demo day recorded (``source.day``): the dashboard's next PaySim day follows it."""
+        rows = self._fetchall(
+            "SELECT MAX(CAST(json_extract_string(source, '$.day') AS INTEGER)) FROM runs WHERE dataset = ?",
+            [dataset])
         return rows[0][0] if rows else None
 
-    def run_days(self, dataset: str) -> set:
-        """Days already processed (membership, not max: a late day can arrive after later ones)."""
-        return {r[0] for r in self._fetchall(
-            "SELECT day FROM runs WHERE dataset = ? AND day IS NOT NULL", [dataset])}
+    def has_period(self, dataset: str, start: datetime, end: datetime) -> bool:
+        """True when a delivered (eligible) run's period ends in ``(start, end]``."""
+        return bool(self._fetchall(
+            f"SELECT 1 FROM runs r WHERE r.dataset = ? AND r.period_end > ? AND r.period_end <= ? "
+            f"AND {_ELIGIBLE} LIMIT 1", [dataset, to_utc(start), to_utc(end)]))
+
+    def count_runs(self, dataset: str) -> int:
+        """Delivered (eligible) runs of *dataset*."""
+        return self._fetchall(f"SELECT COUNT(*) FROM runs r WHERE r.dataset = ? AND {_ELIGIBLE}",
+                              [dataset])[0][0]
+
+    def previous_run(self, run_id: str) -> Optional[str]:
+        """The run whose open incidents a recurring symptom of *run_id* joins.
+
+        A re-run's previous run is the attempt it replaced; any other run's is the latest
+        eligible run of an earlier period. A probe has none (its symptoms join nothing).
+        """
+        run = self._fetchall("SELECT dataset, period_end, probe, rerun_of FROM runs WHERE run_id = ?",
+                             [run_id])
+        if not run or run[0][2]:
+            return None
+        dataset, period_end, _, rerun_of = run[0]
+        if rerun_of:
+            return rerun_of
+        rows = self._fetchall(
+            f"SELECT r.run_id FROM runs r WHERE r.dataset = ? AND r.period_end < ? AND {_ELIGIBLE} "
+            "ORDER BY r.period_end DESC, r.attempt DESC LIMIT 1", [dataset, period_end])
+        return rows[0][0] if rows else None
 
     # ── Anomaly streaks (debounce, Section 11) ──────────────────────────────
 

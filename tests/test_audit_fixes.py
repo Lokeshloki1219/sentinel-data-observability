@@ -340,7 +340,6 @@ def test_rerun_job_executes_a_real_new_run():
 
     def rerun(stage, rid):
         m = run_pipeline(s.get_run(rid)["day"], num_rows=2000)
-        m["rerun_of"] = rid
         process_run(m, s, load_intent("transactions"), auto_resolve=False)
         return {"new_run_id": m["run_id"]}
 

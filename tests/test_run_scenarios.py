@@ -1,0 +1,326 @@
+"""Run-model scenarios (plan PR 1): identity, re-runs, probes, time and the upgrade of old files.
+
+Each test is one sequence from the plan's Scenarios table; its number is in the test name.
+"""
+
+import json
+import sys
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, ".")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import live  # noqa: E402  (scripts/live.py)
+
+import pipeline.real_sources as rs  # noqa: E402
+from governance.audit import verify_audit_chain  # noqa: E402
+from intent.parser import load_intent  # noqa: E402
+from observability.detection.engine import debounce  # noqa: E402
+from observability.store import SentinelStore  # noqa: E402
+from orchestrator import observe_run, process_run  # noqa: E402
+from pipeline.faults import FaultSpec  # noqa: E402
+from pipeline.flows import reference_now_for_day, run_pipeline, run_stages  # noqa: E402
+from schemas import Anomaly, CheckType, IncidentStatus, SeverityLevel  # noqa: E402
+from tests import old_db, test_real_sources  # noqa: E402
+
+_SIZES = test_real_sources._SIZES
+fake_311 = test_real_sources.fake_311  # the fixture, shared
+
+PAYSIM = load_intent("transactions")
+DROP = FaultSpec("row_drop", "", {"drop_pct": 0.6}, seed=7)
+
+
+def day(store, d, fault=None, auto_resolve=True, **manifest_keys):
+    """Process PaySim day *d*; returns (run_id, incidents)."""
+    m = run_pipeline(d, fault_spec=fault, num_rows=2000)
+    m.update(manifest_keys)
+    return m["run_id"], process_run(m, store, PAYSIM, reporter=None, auto_resolve=auto_resolve)
+
+
+def clean_days(store, days, **kw):
+    for d in days:
+        day(store, d, **kw)
+
+
+def status(store, incident) -> IncidentStatus:
+    return store.get_incident(incident.incident_id).status
+
+
+def baseline_periods(store, d) -> list:
+    before = store.get_metrics_before("transactions", "raw_transactions", reference_now_for_day(d), 30)
+    return [m.ts_run for m in before]
+
+
+# ── Identity and re-runs ───────────────────────────────────────────────────
+
+def test_01_same_delivery_twice_is_one_run():
+    s = SentinelStore(":memory:")
+    for _ in range(2):
+        day(s, 0, delivery_id="inv-1")
+    assert s.count_runs("transactions") == 1
+
+
+def test_02_new_delivery_for_a_period_is_the_next_attempt():
+    s = SentinelStore(":memory:")
+    first, _ = day(s, 0)
+    second, _ = day(s, 0)
+    run = s.get_run(second)
+    assert (run["attempt"], run["rerun_of"]) == (2, first)
+    assert s.get_run(first)["superseded"] and not run["superseded"]
+
+
+def test_03_two_clean_attempts_take_one_baseline_slot():
+    s = SentinelStore(":memory:")
+    clean_days(s, [0, 1, 2, 1])
+    periods = baseline_periods(s, 3)
+    assert len(periods) == 3 and periods.count(reference_now_for_day(1)) == 1
+
+
+def test_04_backfilled_day_has_no_later_days_in_its_baseline():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(1, 11))
+    assert baseline_periods(s, 0) == []
+
+
+def test_05_fault_probe_keeps_the_real_day_in_the_baseline():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(6))
+    probe, _ = day(s, 3, fault=DROP, probe=True)
+    assert s.get_run(probe)["attempt"] is None
+    assert reference_now_for_day(3) in baseline_periods(s, 6)
+    real = [r for r in s._fetchall("SELECT run_id FROM runs WHERE NOT probe AND day = 3")]
+    assert len(real) == 1 and not s.get_run(real[0][0])["superseded"]
+
+
+def test_06_clean_rerun_counts_toward_closing_the_incident():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(7))         # (clean day 6 itself drifts a little, so D = 7 here)
+    _, (inc,) = day(s, 7, fault=DROP)
+    day(s, 7)                       # the re-run of D: attempt 2, clean
+    day(s, 8)
+    assert status(s, inc) != IncidentStatus.resolved
+    day(s, 9)
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_07_rerun_that_fails_again_joins_its_incident():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(6))
+    _, (inc,) = day(s, 6, fault=DROP)
+    rerun, new = day(s, 6, fault=DROP)
+    assert new == [] and len(s.get_open_incidents()) == 1
+    assert rerun in {a.run_id for a in s.get_incident(inc.incident_id).anomalies}
+
+
+def test_07a_rerun_of_an_old_day_joins_its_own_incident_not_a_newer_one():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(6), auto_resolve=False)
+    _, (old,) = day(s, 6, fault=DROP, auto_resolve=False)
+    clean_days(s, range(7, 11), auto_resolve=False)
+    _, (newer,) = day(s, 11, fault=DROP, auto_resolve=False)
+    rerun, new = day(s, 6, fault=DROP, auto_resolve=False)
+    assert new == []
+    assert rerun in {a.run_id for a in s.get_incident(old.incident_id).anomalies}
+    assert rerun not in {a.run_id for a in s.get_incident(newer.incident_id).anomalies}
+
+
+def test_07b_late_day_does_not_join_a_later_days_incident():
+    s = SentinelStore(":memory:")
+    clean_days(s, [0, 1, 2, 3, 4, 6, 7], auto_resolve=False)
+    _, (later,) = day(s, 8, fault=DROP, auto_resolve=False)
+    late, new = day(s, 5, fault=DROP, auto_resolve=False)
+    assert new and late not in {a.run_id for a in s.get_incident(later.incident_id).anomalies}
+
+
+def test_08_09_probe_incident_waits_for_new_runs_then_closes_with_the_real_day():
+    s = SentinelStore(":memory:")
+    clean_days(s, [0, 1, 2, 3, 4, 6, 7, 8])       # D=5 is missing, D+1..D+3 are stored
+    _, (inc,) = day(s, 5, fault=DROP, probe=True)
+    assert status(s, inc) != IncidentStatus.resolved  # stored later days were processed earlier
+    day(s, 5)                                         # D arrives
+    day(s, 9)
+    assert status(s, inc) != IncidentStatus.resolved
+    day(s, 10)
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_10_late_delivery_is_recorded_once():
+    s = SentinelStore(":memory:")
+    end = rs.day_end_utc(date(2026, 12, 5))
+    assert s.record_run("a", "nyc311", end, delivery_id="late", probe=True) is not None
+    assert s.record_run("b", "nyc311", end, delivery_id="late", probe=True) is None
+
+
+def test_15_dst_day_is_not_counted_done_by_the_day_before():
+    s = SentinelStore(":memory:")
+    s.record_run("r", "nyc311", rs.day_end_utc(date(2027, 3, 13)))
+    assert live._delivered(s, date(2027, 3, 13)) and not live._delivered(s, date(2027, 3, 14))
+
+
+def test_16_short_wiki_windows_are_all_kept():
+    s = SentinelStore(":memory:")
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    stream = [(rs.wiki_frame([]), 0, t0 + timedelta(seconds=30 * k)) for k in range(1, 7)]
+    assert live.run_wiki(s, load_intent("wiki_rc"), 30, None, stream=stream) == 6
+    assert s.count_runs("wiki_rc") == 6
+
+
+def test_17_direct_process_run_incident_closes_after_three_clean_runs():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(6))
+    _, (inc,) = day(s, 6, fault=DROP)
+    clean_days(s, [7, 8])
+    assert status(s, inc) != IncidentStatus.resolved
+    day(s, 9)
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_18_observe_run_periods_and_defaults():
+    s = SentinelStore(":memory:")
+    stages = run_pipeline(0, num_rows=2000)["batches"]
+    for text in ("2024-01-02T00:00:00Z", "2024-01-02T00:00:00+00:00"):
+        observe_run(s, PAYSIM, period_end=datetime.fromisoformat(text), stages=stages, delivery_id="d1")
+    assert s.count_runs("transactions") == 1
+    assert not s._has_table("raw_transactions")  # no copy of the team's rows by default
+    with pytest.raises(ValueError, match="timezone-aware"):
+        observe_run(s, PAYSIM, period_end=datetime(2024, 1, 3), stages=stages)
+
+
+def test_19_superseded_failed_attempt_is_never_counted():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(7))
+    _, (inc,) = day(s, 7, fault=DROP)
+    day(s, 7, fault=DROP)            # attempt 2 fails again
+    day(s, 7)                        # attempt 3 clean
+    day(s, 8)
+    assert status(s, inc) != IncidentStatus.resolved
+    day(s, 9)
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_20_probe_incident_does_not_absorb_the_next_real_symptom():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(6))
+    day(s, 5, fault=DROP, probe=True)
+    _, real = day(s, 6, fault=DROP)
+    assert real, "the real drop opens its own incident and alerts"
+
+
+def _medium(run_id, metric="null_rate.amount"):
+    return Anomaly(anomaly_id=uuid.uuid4().hex, run_id=run_id, dataset="transactions",
+                   stage="raw_transactions", metric=metric, check_type=CheckType.null_rate,
+                   observed=0.2, expected=0.0, deviation=2.0, severity_hint=SeverityLevel.medium,
+                   detected_at=datetime.now(timezone.utc))
+
+
+def test_21_probe_does_not_reset_a_real_streak():
+    s = SentinelStore(":memory:")
+    assert debounce([_medium("D")], [], s) == []
+    debounce([_medium("P", metric="volume.row_count")], [], s, probe=True)
+    assert debounce([_medium("D1")], [], s), "the second real drift in a row alerts"
+
+
+def test_22_probe_with_the_drift_alerts_but_leaves_the_streak():
+    s = SentinelStore(":memory:")
+    debounce([_medium("D")], [], s)
+    assert debounce([_medium("P")], [], s, probe=True)
+    assert s.get_anomaly_streaks("transactions", "raw_transactions") == {"null_rate.amount": 1}
+
+
+# ── Upgrading files written by older code ──────────────────────────────────
+
+START = date(2026, 11, 1)  # DST ends that day: its NYC midnight is 05:00Z, Chicago 23:00
+
+
+@pytest.fixture
+def old_311(tmp_path, monkeypatch, fake_311):
+    """An old-format 311 file: 6 days, a late placeholder for D7, test faults on D2 (stored)
+    and D8 (never delivered), written on a computer in Chicago."""
+    old_db.in_chicago(monkeypatch)
+    path = str(tmp_path / "real.duckdb")
+    s, intent = SentinelStore(path), load_intent("nyc311")
+    for k in range(9):
+        fake_311[START + timedelta(days=k)] = _SIZES[k]
+    for k in range(6):
+        live.process_311_day(s, intent, START + timedelta(days=k))
+    late = START + timedelta(days=7)
+    process_run(run_stages("nyc311", rs.nyc311_frame([]), f"late-{late}", rs.day_end_utc(late)),
+                s, intent)  # older code: a normal run with no day
+    for k in (2, 8):
+        live.process_311_day(s, intent, START + timedelta(days=k), fault=DROP)
+    s.con.close()
+    old_db.downgrade(path)
+    return path
+
+
+def test_11_13_old_file_upgrades_in_place(old_311, fake_311):
+    stored = old_db.sql(old_311, "SELECT ts_run, data FROM run_metrics ORDER BY ts_run LIMIT 1")[0]
+    assert stored[0].isoformat() != json.loads(stored[1])["ts_run"][:19]  # local time, not UTC
+
+    s, intent = SentinelStore(old_311), load_intent("nyc311")
+    assert s._fetchall("SELECT COUNT(*) FROM run_metrics WHERE ts_run <> "
+                       "CAST(json_extract_string(data, '$.ts_run') AS TIMESTAMPTZ)")[0][0] == 0
+    assert s._fetchall("SELECT COUNT(*) FROM audit_log WHERE ts <> "
+                       "CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ)")[0][0] == 0
+    assert verify_audit_chain(s)[0]
+    assert all(live._delivered(s, START + timedelta(days=k)) for k in range(6))
+    assert not live._delivered(s, START + timedelta(days=7))  # only the placeholder
+    assert not live._delivered(s, START + timedelta(days=8))  # only a test fault
+
+    assert live.process_311_range(s, intent, START, START + timedelta(days=5)) == 0
+    late = START + timedelta(days=7)
+    assert s.get_run(f"late-{late}")["delivery_id"] == "late"
+    assert not live.late_run(s, intent, late, rs.day_end_utc(late) + timedelta(days=30))
+    fake_311[START + timedelta(days=9)] = _SIZES[9]  # day 8 is complete once day 9 starts
+    assert live.process_311_range(s, intent, START + timedelta(days=8), START + timedelta(days=8)) == 1
+    assert s.get_audit_rows(5), "the audit tab reads TIMESTAMPTZ values (pytz installed)"
+
+
+def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkeypatch):
+    from dashboard.app import _make_rerun_fn
+    old_db.in_chicago(monkeypatch)
+    path = str(tmp_path / "sentinel.duckdb")
+    s = SentinelStore(path)
+    parent, _ = day(s, 1)
+    clean_days(s, [0, 2])
+    m = run_pipeline(1, num_rows=2000)
+    m["reference_now"] += timedelta(minutes=1)  # how the old dashboard stored a re-run
+    process_run(m, s, PAYSIM, reporter=None)
+    s.con.close()
+    old_db.downgrade(path)
+    old_db.sql(path, "UPDATE runs SET rerun_of = ? WHERE run_id = ?", [parent, m["run_id"]])
+
+    s = SentinelStore(path)
+    run = s.get_run(m["run_id"])
+    assert (run["attempt"], run["period_end"]) == (2, reference_now_for_day(1))
+    assert s.get_run(parent)["superseded"] and run["source"] == {"kind": "demo", "day": 1}
+    assert s._fetchall("SELECT COUNT(DISTINCT ts_run) FROM run_metrics WHERE run_id IN (?, ?)",
+                       [parent, m["run_id"]])[0][0] == 1
+
+    new = _make_rerun_fn(s, None)("raw_transactions", m["run_id"])["new_run_id"]
+    assert (s.get_run(new)["source"], s.get_run(new)["attempt"]) == ({"kind": "demo", "day": 1}, 3)
+
+
+def test_12c_older_branches_still_see_done_days(fake_311):
+    s, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    fake_311[START] = _SIZES[0]
+    live.process_311_day(s, intent, START)
+    assert s._fetchall("SELECT day FROM runs")[0][0] == START.toordinal()
+
+
+def test_14_run_added_by_older_code_is_filled_on_the_next_open(old_311):
+    SentinelStore(old_311).con.close()  # upgrade
+    data = json.loads(old_db.sql(old_311, "SELECT data FROM run_metrics LIMIT 1")[0][0])
+    when = rs.day_end_utc(START + timedelta(days=20))
+    data.update(run_id="oldcode", ts_run=when.isoformat())
+    old_db.sql(old_311, "INSERT INTO run_metrics (run_id, dataset, stage, ts_run, data) VALUES (?, ?, ?, ?, ?)",
+               ["oldcode", "nyc311", data["stage"], when, json.dumps(data)])
+    old_db.sql(old_311, "INSERT INTO runs (run_id, dataset, day, fault_injected) VALUES (?, ?, ?, ?)",
+               ["oldcode", "nyc311", (START + timedelta(days=20)).toordinal(), False])
+    s = SentinelStore(old_311)
+    run = s.get_run("oldcode")
+    assert run["seq"] and (run["period_end"], run["attempt"]) == (when, 1)

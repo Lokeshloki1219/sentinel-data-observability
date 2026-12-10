@@ -262,7 +262,8 @@ def test_restarted_consumer_still_processes_new_windows():
     t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
     w = [(frame, 0, t0 + timedelta(minutes=k)) for k in range(3)]
     assert live.run_wiki(store, intent, 60, None, stream=w[:2]) == 2
-    assert live.run_wiki(store, intent, 60, None, stream=w) == 1  # restart: only the new window
+    assert live.run_wiki(store, intent, 60, None, stream=w[2:]) == 1  # a restart starts new windows
+    assert store.count_runs("wiki_rc") == 3
 
 
 def test_late_day_alerts_once_is_processed_when_it_arrives_and_resolves_after_three_days(fake_311, tmp_path):
@@ -291,10 +292,8 @@ def test_late_day_alerts_once_is_processed_when_it_arrives_and_resolves_after_th
     fake_311[start + timedelta(days=9)] = _SIZES[9]
     fake_311[start + timedelta(days=10)] = _SIZES[10]
     live.process_311_range(store, intent, start, start + timedelta(days=8))
-    assert late.toordinal() in store.run_days("nyc311")  # membership: processed although D+2 was done
-    assert store.get_incident(inc_id).status != IncidentStatus.resolved  # D's own run is stamped end of D
-
-    live.process_311_day(store, intent, start + timedelta(days=9))  # third run after the incident
+    assert live._delivered(store, late)  # processed although D+2 was done
+    # D's own run is the third clean run processed after the placeholder
     assert store.get_incident(inc_id).status == IncidentStatus.resolved
 
     summary = live.report(store, "nyc311", tmp_path / "alerts.csv")
@@ -344,10 +343,10 @@ def test_report_leaves_out_test_fault_incidents(fake_311, tmp_path):
 def test_dashboard_rerun_refuses_real_data_runs():
     from dashboard.app import _make_rerun_fn
     store = SentinelStore(":memory:")
-    store.save_run("r311", "nyc311", date(2026, 12, 1).toordinal(), False, None)
+    store.record_run("r311", "nyc311", rs.day_end_utc(date(2026, 12, 1)), source={"kind": "sample"})
     with pytest.raises(RuntimeError, match="demo pipeline"):
         _make_rerun_fn(store, None)("nyc311_raw", "r311")
-    assert store.max_run_day("nyc311") == date(2026, 12, 1).toordinal()  # no fake run was added
+    assert store.count_runs("nyc311") == 1  # no fake run was added
 
 
 def test_day_and_late_runs_get_memory_slack_and_reporter(fake_311, monkeypatch):
@@ -463,7 +462,7 @@ def test_run_is_recorded_only_after_processing(monkeypatch):
     monkeypatch.setattr(orchestrator, "compute_metrics", boom)
     with pytest.raises(RuntimeError):
         orchestrator.process_run(m, store, intent)
-    assert d.toordinal() not in store.run_days("nyc311")  # the day will be retried
+    assert not live._delivered(store, d)  # the day will be retried
 
 
 def test_a_run_that_stops_after_saving_a_stage_leaves_nothing_behind(monkeypatch):
@@ -504,7 +503,7 @@ def test_one_failing_day_does_not_stop_the_rest_of_the_range(fake_311, monkeypat
     failed = []
     assert live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5),
                                   failed=failed) == 4
-    assert failed == [bad] and bad.toordinal() not in store.run_days("nyc311")
+    assert failed == [bad] and not live._delivered(store, bad)
     with pytest.raises(RuntimeError, match="1 complete day"):  # the one-shot CLI exits nonzero
         live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5))
 

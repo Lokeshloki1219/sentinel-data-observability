@@ -145,15 +145,15 @@ def _still_anomalous(
     return any(x is not None and x.metric == a.metric for x in found)
 
 
-def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
+def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
     # Newest first, bounded: a week's worth of k-windows reaches past unjudgeable weekdays.
     # shortcut: with sub-daily runs the newest k*7 can all be unjudgeable weekdays, so the incident
     # waits for its own day kind to come round (never closes early); page further back if that delay matters.
-    post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k * 7)
+    post = store.get_metrics_after_run(a.dataset, a.stage, incident.run_id, incident.created_at, limit=k * 7)
     if len(post) < k:
         return None
-    before = store.get_metrics_before(a.dataset, a.stage, created_at, baseline_fetch_n(intent),
+    before = store.get_metrics_before(a.dataset, a.stage, incident.created_at, baseline_fetch_n(intent),
                                       baseline_only=True)
     # Judge the newest k runs that can be judged: a weekend incident with too few earlier weekdays
     # is closed by weekend runs, not held open by every weekday in a three-day window.
@@ -195,7 +195,7 @@ def check_auto_resolution(
                 else _load_intent_cached(incident.dataset)
             # A sustained symptom is attached once per run: judge each (stage, check, metric) once.
             symptoms = {(a.stage, a.check_type, a.metric): a for a in incident.anomalies}
-            verdicts = [_anomaly_cleared(a, incident.created_at, inc_intent, store, k)
+            verdicts = [_anomaly_cleared(a, incident, inc_intent, store, k)
                         for a in symptoms.values()]
         except Exception:
             logger.exception("Auto-resolution check failed for %s", incident.incident_id)

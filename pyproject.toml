@@ -14,6 +14,7 @@ dependencies = [
     # --- Data & Pipeline ---
     "pandas>=2.2,<3",
     "duckdb>=1.1,<2",
+    "pytz>=2024.1",  # DuckDB returns TIMESTAMPTZ values through pytz
     "numpy>=1.26,<2",
 
     # --- LLM ---
