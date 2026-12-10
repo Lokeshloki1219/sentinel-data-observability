@@ -21,9 +21,12 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List
+
+import numpy as np
 
 from config import config
+from observability.detection.statistical import compute_zscore
 from schemas import (
     Anomaly,
     CheckType,
@@ -32,7 +35,6 @@ from schemas import (
     OperationalSignals,
     SeverityLevel,
 )
-from observability.detection.statistical import compute_zscore
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +114,10 @@ def check_operational(
                     if h.duration_seconds is not None]
             if len(hist) >= config.MIN_BASELINE:
                 z = compute_zscore(op.duration_seconds, hist)
-                if z >= 3.0:   # only *slower* than baseline is interesting
+                med = float(np.median(hist))
+                # z alone fires on millisecond jitter; also require a material slowdown
+                material = op.duration_seconds > max(2 * med, med + 1.0)
+                if z >= 3.0 and material:   # only *slower* than baseline matters
                     anomalies.append(_anom(
                         op, dataset, "slow",
                         observed=round(op.duration_seconds, 2),
@@ -125,7 +130,7 @@ def check_operational(
         anomalies.append(_anom(
             op, dataset, "retry_storm",
             observed=op.retries, expected=f"<= {intent.max_retries}",
-            deviation=float(op.retries),
+            deviation=round(op.retries / max(intent.max_retries, 1), 3),
             severity=SeverityLevel.medium if op.retries <= intent.max_retries + 2
             else SeverityLevel.high,
         ))

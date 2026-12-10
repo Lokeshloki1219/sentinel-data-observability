@@ -13,13 +13,15 @@ typed_confirmation).  blocked actions are never executed by Sentinel."
 
 from __future__ import annotations
 
+import hmac
+
+from action.registry import is_blocked
 from schemas import (
     ActionDefinition,
     Criticality,
     GateType,
     RiskTier,
 )
-from action.registry import is_blocked
 
 
 def evaluate_gate(
@@ -76,3 +78,21 @@ def evaluate_gate(
             gate = GateType.typed_confirmation
 
     return gate
+
+
+def confirmation_phrase(incident_id: str) -> str:
+    """What the approver must type for a ``typed_confirmation`` gate."""
+    return incident_id[:8]
+
+
+def confirmation_ok(gate: GateType, incident_id: str, typed: str) -> bool:
+    """Whether the approval gate is satisfied.
+
+    ``one_click`` needs nothing; ``typed_confirmation`` needs the exact short
+    incident id; ``blocked`` can never be approved.
+    """
+    if gate == GateType.blocked:
+        return False
+    if gate == GateType.one_click:
+        return True
+    return hmac.compare_digest((typed or "").strip(), confirmation_phrase(incident_id))

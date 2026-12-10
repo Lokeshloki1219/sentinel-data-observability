@@ -9,20 +9,23 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 import numpy as np
-from scipy import stats as sp_stats
+
+_OTHER = "__other__"  # the bucket observability.metrics folds rare categories into
 
 logger = logging.getLogger(__name__)
 
-# Small constant to avoid log(0) / division-by-zero in PSI calculation.
-_EPS = 1e-10
+# Floor for empty categories in PSI (the usual 1e-4): a tiny epsilon makes a
+# brand-new rare category alone look like massive drift.
+_EPS = 1e-4
 
-# Sentinel z-score for a maximal (degenerate) deviation: history has zero
-# variance but the current value differs.  A large *finite* value keeps the
-# deviation JSON-serialisable (unlike ``inf``) while guaranteeing escalation.
-_DEGENERATE_Z = 100.0
+# Sigma floor for (near-)constant histories: 1% of the baseline level, or an
+# absolute 1e-3 for rates near zero — so a constant series does not turn every
+# tiny change into an "infinite" z-score.
+_REL_SIGMA_FLOOR = 0.01
+_ABS_SIGMA_FLOOR = 1e-3
 
 
 def compute_zscore(current: float, history: List[float]) -> float:
@@ -39,21 +42,54 @@ def compute_zscore(current: float, history: List[float]) -> float:
     Returns
     -------
     float
-        The z-score.  Returns ``0.0`` when *history* is too short.  When the
-        history has zero variance, returns ``0.0`` if *current* equals the
-        constant baseline, otherwise a large signed sentinel (a constant
-        series that suddenly changes is maximally anomalous).
+        The z-score.  Returns ``0.0`` when *history* is too short or
+        *current* equals the baseline mean.  sigma is floored at
+        ``max(1% of |mean|, 1e-3)`` so a (near-)constant history yields a
+        large-but-proportionate score instead of an infinite one.
     """
     if len(history) < 2:
         return 0.0
     arr = np.array(history, dtype=np.float64)
     mu = float(np.mean(arr))
     sigma = float(np.std(arr, ddof=1))
-    if sigma == 0.0:
-        if math.isclose(current, mu):
-            return 0.0
-        return math.copysign(_DEGENERATE_Z, current - mu)
+    if math.isclose(current, mu):
+        return 0.0
+    sigma = max(sigma, _REL_SIGMA_FLOOR * abs(mu), _ABS_SIGMA_FLOOR)
     return (current - mu) / sigma
+
+
+def align_profiles(profiles: List[Dict[str, float]]) -> List[Dict[str, float]]:
+    """Give truncated profiles (top categories + "other") the same categories.
+
+    A category a profile doesn't list is hiding in its "other" bucket at no more than
+    the profile's smallest listed share. It is estimated at the share the other profiles
+    list for it, capped by that bound; together the estimates share out what is in "other".
+    A category crossing the top-N cut-off then isn't mistaken for drift, while a large
+    category that appears, vanishes or is renamed can't hide: it is far above the bound.
+    """
+    if not any(_OTHER in p for p in profiles):
+        return profiles
+    seen: Dict[str, List[float]] = {}
+    for p in profiles:
+        for k, v in p.items():
+            if k != _OTHER:
+                seen.setdefault(k, []).append(v)
+    typical = {k: sum(v) / len(v) for k, v in seen.items()}
+    out = []
+    for p in profiles:
+        q = {k: v for k, v in p.items() if k != _OTHER}
+        if _OTHER in p:  # an untruncated profile lists everything it has: missing means 0
+            left = p[_OTHER]
+            bound = min(q.values(), default=left)
+            est = {k: min(t, bound) for k, t in typical.items() if k not in q}
+            total = sum(est.values())
+            # Share "other" across all missing categories in proportion, not first-come:
+            # several categories crossing the cut-off together must not leave some at zero.
+            scale = min(1.0, left / total) if total > 0 else 1.0
+            q.update({k: v * scale for k, v in est.items()})
+            q[_OTHER] = left - total * scale
+        out.append(q)
+    return out
 
 
 def compute_psi(
@@ -87,6 +123,9 @@ def compute_psi(
         - 0.10–0.25 → moderate shift
         - > 0.25  → significant shift
     """
+    if _OTHER in current_dist or _OTHER in baseline_dist:
+        current_dist, baseline_dist = align_profiles([current_dist, baseline_dist])
+
     all_keys = set(current_dist.keys()) | set(baseline_dist.keys())
     if not all_keys:
         return 0.0
@@ -98,29 +137,3 @@ def compute_psi(
         psi += (p - q) * np.log(p / q)
 
     return float(psi)
-
-
-def compute_ks_test(
-    current_values: List[float],
-    baseline_values: List[float],
-) -> Tuple[float, float]:
-    """Run a two-sample Kolmogorov–Smirnov test.
-
-    Parameters
-    ----------
-    current_values : list[float]
-        Observed sample.
-    baseline_values : list[float]
-        Reference / baseline sample.
-
-    Returns
-    -------
-    tuple[float, float]
-        ``(ks_statistic, p_value)``.  A small *p_value* (< 0.05) suggests
-        the two samples come from different distributions.
-    """
-    if len(current_values) < 2 or len(baseline_values) < 2:
-        return 0.0, 1.0
-
-    stat, p_value = sp_stats.ks_2samp(current_values, baseline_values)
-    return float(stat), float(p_value)

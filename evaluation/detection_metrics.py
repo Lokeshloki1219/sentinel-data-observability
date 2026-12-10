@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Set, Tuple
 
-
 # The check-type(s) that a correctly-working detector should fire for each
 # injected fault.  A run only counts as a true positive when a *matching*
 # check fires — an anomaly of the wrong type does not earn credit.

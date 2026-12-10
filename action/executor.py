@@ -2,216 +2,119 @@
 Sentinel — Action Executor (§12).
 
 Executes approved actions and provides undo capabilities.
-Sandboxed to orchestrator + warehouse operations only.
+Sandboxed to orchestrator + warehouse operations only: every target is checked
+against the pipeline's stage allow-list before any SQL runs, because targets can
+originate from LLM output (untrusted).
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict
-
-import duckdb
+from typing import Any, Callable, Dict, Iterable, Optional
 
 from schemas import ActionType
 
 logger = logging.getLogger(__name__)
 
 
+def _default_stages() -> tuple:
+    from pipeline.flows import PIPELINE_STAGES  # lazy: keeps executor import-light
+    return PIPELINE_STAGES
+
+
 class ActionExecutor:
     """Executes approved actions against the warehouse / orchestrator."""
 
-    def __init__(self, store) -> None:
+    def __init__(
+        self,
+        store,
+        allowed_stages: Optional[Iterable[str]] = None,
+        rerun_fn: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+    ) -> None:
         """
         Args:
             store: SentinelStore instance for warehouse operations.
+            allowed_stages: Stage tables actions may touch (default: the pipeline's stages).
+            rerun_fn: ``rerun_fn(stage, run_id) -> dict`` that re-executes the
+                pipeline for that run; without it ``rerun_job`` fails (it never
+                pretends to succeed).
         """
         self._store = store
+        self._allowed = frozenset(allowed_stages if allowed_stages is not None else _default_stages())
+        self._rerun_fn = rerun_fn
 
     # ── public API ────────────────────────────────────────────────────
 
+    def is_valid_target(self, target: str) -> bool:
+        return target in self._allowed
+
     def execute(self, action_type: ActionType, target: str, run_id: str) -> Dict[str, Any]:
-        """Execute an approved action.
-
-        Args:
-            action_type: The type of action to execute.
-            target: Action target (job name, batch id, etc.).
-            run_id: The run that triggered the incident.
-
-        Returns:
-            Dict with execution result details.
-        """
+        """Execute an approved action. Never raises; returns ``success`` False on any failure."""
         handler = {
             ActionType.rerun_job: self._execute_rerun_job,
             ActionType.quarantine_batch: self._execute_quarantine_batch,
         }.get(action_type)
-
-        if handler is None:
-            return {
-                "success": False,
-                "action_type": action_type.value,
-                "error": f"No executor implemented for action type '{action_type.value}'",
-            }
-
-        try:
-            result = handler(target, run_id)
-            result["success"] = True
-            result["action_type"] = action_type.value
-            result["executed_at"] = datetime.now(timezone.utc).isoformat()
-            logger.info("Action executed: %s target=%s run=%s", action_type.value, target, run_id)
-            return result
-        except Exception as exc:
-            logger.exception("Action execution failed: %s", action_type.value)
-            return {
-                "success": False,
-                "action_type": action_type.value,
-                "error": str(exc),
-            }
+        return self._run(handler, action_type, target, run_id, "executed_at")
 
     def undo(self, action_type: ActionType, target: str, run_id: str) -> Dict[str, Any]:
-        """Reverse a previously executed action.
-
-        Args:
-            action_type: The type of action to undo.
-            target: Action target (job name, batch id, etc.).
-            run_id: The original run id.
-
-        Returns:
-            Dict with undo result details.
-        """
+        """Reverse a previously executed action (only quarantine is reversible)."""
         handler = {
-            ActionType.rerun_job: self._undo_rerun_job,
             ActionType.quarantine_batch: self._undo_quarantine_batch,
         }.get(action_type)
+        return self._run(handler, action_type, target, run_id, "undone_at")
 
+    def _run(self, handler, action_type: ActionType, target: str, run_id: str, ts_key: str) -> Dict[str, Any]:
+        base = {"success": False, "action_type": action_type.value, "target": target, "run_id": run_id}
         if handler is None:
-            return {
-                "success": False,
-                "action_type": action_type.value,
-                "error": f"No undo implemented for action type '{action_type.value}'",
-            }
-
+            return {**base, "error": f"No handler implemented for '{action_type.value}' here"}
+        if not self.is_valid_target(target):
+            logger.warning("Rejected action %s: target %r is not a pipeline stage", action_type.value, target)
+            return {**base, "error": f"Target {target!r} is not an allowed pipeline stage"}
         try:
             result = handler(target, run_id)
-            result["success"] = True
-            result["action_type"] = action_type.value
-            result["undone_at"] = datetime.now(timezone.utc).isoformat()
-            logger.info("Action undone: %s target=%s run=%s", action_type.value, target, run_id)
-            return result
         except Exception as exc:
-            logger.exception("Action undo failed: %s", action_type.value)
-            return {
-                "success": False,
-                "action_type": action_type.value,
-                "error": str(exc),
-            }
+            logger.exception("Action %s failed", action_type.value)
+            return {**base, "error": str(exc)}
+        logger.info("Action %s (%s) target=%s run=%s", action_type.value, ts_key, target, run_id)
+        return {**base, **result, "success": True, ts_key: datetime.now(timezone.utc).isoformat()}
 
     # ── rerun_job ─────────────────────────────────────────────────────
 
     def _execute_rerun_job(self, target: str, run_id: str) -> Dict[str, Any]:
-        """Re-trigger a pipeline job.
-
-        In a production system this would call the orchestrator API
-        (Prefect / Airflow). Here we log the intent and record it.
-        """
-        logger.info("RERUN_JOB: Re-triggering job '%s' for run '%s'", target, run_id)
-        return {
-            "description": f"Re-triggered job '{target}'",
-            "target": target,
-            "run_id": run_id,
-            "note": "In production, this calls the orchestrator API to re-trigger the job.",
-        }
-
-    def _undo_rerun_job(self, target: str, run_id: str) -> Dict[str, Any]:
-        """Undo a rerun — effectively a no-op since the job already ran."""
-        logger.info("UNDO RERUN_JOB: No-op — job '%s' already executed.", target)
-        return {
-            "description": f"No-op: job '{target}' already executed and cannot be un-run.",
-            "target": target,
-            "run_id": run_id,
-        }
+        """Re-execute the pipeline for the run (via the injected orchestrator hook)."""
+        if self._rerun_fn is None:
+            raise RuntimeError("rerun_job is not wired to an orchestrator in this context")
+        result = self._rerun_fn(target, run_id)
+        return {"description": f"Re-ran pipeline for run '{run_id}' (stage '{target}')", **result}
 
     # ── quarantine_batch ──────────────────────────────────────────────
 
+    def _cascade(self, target: str) -> list:
+        """*target* plus every allowed stage derived from it (bad rows flow downstream)."""
+        from pipeline.flows import downstream_stages  # lazy, as _default_stages
+        if target not in self._allowed:
+            return [target]
+        return [s for s in downstream_stages(target) if s in self._allowed]
+
     def _execute_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
-        """Move flagged batch rows to a quarantine table in DuckDB.
-
-        'target' is the source table name (e.g. 'raw_transactions').
-        Rows matching the run_id are moved to '<table>_quarantine'.
-        """
-        conn: duckdb.DuckDBPyConnection = self._store.conn
-        source_table = target
-        quarantine_table = f"{source_table}_quarantine"
-
-        # Ensure the quarantine table exists with the same schema
-        conn.execute(
-            f"CREATE TABLE IF NOT EXISTS {quarantine_table} AS "
-            f"SELECT * FROM {source_table} WHERE 1=0"
-        )
-
-        # Move rows: insert into quarantine, then delete from source
-        moved = conn.execute(
-            f"INSERT INTO {quarantine_table} SELECT * FROM {source_table} "
-            f"WHERE run_id = ?",
-            [run_id],
-        ).fetchone()
-
-        conn.execute(
-            f"DELETE FROM {source_table} WHERE run_id = ?",
-            [run_id],
-        )
-
-        row_count = conn.execute(
-            f"SELECT COUNT(*) FROM {quarantine_table} WHERE run_id = ?",
-            [run_id],
-        ).fetchone()[0]
-
-        logger.info(
-            "QUARANTINE_BATCH: Moved %d rows from '%s' to '%s' for run '%s'",
-            row_count, source_table, quarantine_table, run_id,
-        )
+        """Atomically move one run's rows of *target* and its downstream stages to quarantine."""
+        stages = self._cascade(target)
+        moved = self._store.quarantine_rows(stages, run_id)
+        if moved == 0:
+            raise RuntimeError(f"No rows of run '{run_id}' found in '{target}' — nothing quarantined")
         return {
-            "description": f"Quarantined {row_count} rows from '{source_table}'",
-            "target": source_table,
-            "quarantine_table": quarantine_table,
-            "run_id": run_id,
-            "rows_moved": row_count,
+            "description": f"Quarantined {moved} rows from {', '.join(stages)}",
+            "stages": stages,
+            "rows_moved": moved,
         }
 
     def _undo_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
-        """Un-quarantine: move rows back from quarantine table to source.
-
-        This is the explicit undo for quarantine_batch per spec §12.
-        """
-        conn: duckdb.DuckDBPyConnection = self._store.conn
-        source_table = target
-        quarantine_table = f"{source_table}_quarantine"
-
-        # Move rows back: insert into source, delete from quarantine
-        conn.execute(
-            f"INSERT INTO {source_table} SELECT * FROM {quarantine_table} "
-            f"WHERE run_id = ?",
-            [run_id],
-        )
-
-        row_count = conn.execute(
-            f"SELECT COUNT(*) FROM {quarantine_table} WHERE run_id = ?",
-            [run_id],
-        ).fetchone()[0]
-
-        conn.execute(
-            f"DELETE FROM {quarantine_table} WHERE run_id = ?",
-            [run_id],
-        )
-
-        logger.info(
-            "UN-QUARANTINE: Moved %d rows back from '%s' to '%s' for run '%s'",
-            row_count, quarantine_table, source_table, run_id,
-        )
+        """Atomically move the rows back from the quarantine tables."""
+        stages = self._cascade(target)
+        restored = self._store.restore_rows(stages, run_id)
         return {
-            "description": f"Un-quarantined {row_count} rows back to '{source_table}'",
-            "target": source_table,
-            "quarantine_table": quarantine_table,
-            "run_id": run_id,
-            "rows_restored": row_count,
+            "description": f"Un-quarantined {restored} rows back to {', '.join(stages)}",
+            "stages": stages,
+            "rows_restored": restored,
         }

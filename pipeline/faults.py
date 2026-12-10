@@ -29,15 +29,13 @@ The ground-truth label dict conforms to the spec contract::
 from __future__ import annotations
 
 import logging
-import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
-from schemas import CausedBy, JobStatus, OperationalSignals
+from schemas import CausedBy, JobStatus
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +126,7 @@ def _inject_column_null(
 def _inject_schema_change(
     df: pd.DataFrame, spec: FaultSpec, rng: np.random.Generator
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
-    """Drop or rename a column to simulate a schema change."""
+    """Drop, rename, add or retype a column to simulate a schema change."""
     action = spec.params.get("action", "drop")
     target_col = spec.target
 
@@ -137,7 +135,13 @@ def _inject_schema_change(
 
     corrupted = df.copy()
 
-    if action == "rename":
+    if action == "add":
+        corrupted[target_col + "_new"] = 0
+        detail = {"action": "add", "new_column": target_col + "_new"}
+    elif action == "retype":
+        corrupted[target_col] = corrupted[target_col].astype(str)
+        detail = {"action": "retype", "dtype": "str"}
+    elif action == "rename":
         new_name = spec.params.get("new_name", f"{target_col}_v2")
         corrupted = corrupted.rename(columns={target_col: new_name})
         detail = {"action": "rename", "new_name": new_name}
@@ -172,7 +176,8 @@ def _inject_distribution_shift(
         "fault_type": "distribution_shift",
         "target": target_col,
         "params": {"factor": factor},
-        "caused_by": CausedBy.data_source.value,
+        # a xN rescale of one column is a unit/transform bug in our code
+        "caused_by": CausedBy.pipeline_logic.value,
     }
     logger.info(
         "Injected distribution_shift: multiplied '%s' by %.1f", target_col, factor
@@ -195,7 +200,8 @@ def _inject_stale_data(
         "fault_type": "stale_data",
         "target": "step",
         "params": {"stale_days": stale_days, "step_offset": stale_offset},
-        "caused_by": CausedBy.pipeline_logic.value,
+        # the source delivered old data
+        "caused_by": CausedBy.data_source.value,
     }
     logger.info(
         "Injected stale_data: shifted step back by %d hours (%d days)",
@@ -210,29 +216,17 @@ def _inject_operational_cause(
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """Simulate an upstream job failure that causes a downstream data fault.
 
-    Returns the corrupted batch with an embedded ``OperationalSignals``
-    object stored in the label under ``"operational_signal"``.
+    Applied by :func:`pipeline.flows.run_pipeline` to the *output of the
+    failed target stage*, so stages upstream of it stay clean.  The job
+    failure itself is written onto that stage's real OperationalSignals in
+    the same run (see ``flows._apply_operational_fault``).
     """
     job_status_str = spec.params.get("job_status", "failed")
-    job_status = JobStatus(job_status_str)
+    JobStatus(job_status_str)  # validate
 
     downstream_fault_type = spec.params.get("downstream_fault_type", "row_drop")
     downstream_target = spec.params.get("downstream_target", "rows")
     downstream_params = spec.params.get("downstream_params", {"drop_pct": 0.5})
-
-    # Create the operational signal for the upstream job
-    now = datetime.now(timezone.utc)
-    op_signal = OperationalSignals(
-        run_id=str(uuid.uuid4())[:8],
-        job_name=spec.target,
-        status=job_status,
-        started_at=now - timedelta(minutes=5),
-        ended_at=now,
-        duration_seconds=300.0,
-        retries=2 if job_status == JobStatus.failed else 0,
-        exit_code=1 if job_status == JobStatus.failed else None,
-        upstream_jobs=[],
-    )
 
     # Also inject the downstream data fault
     downstream_spec = FaultSpec(
@@ -251,7 +245,6 @@ def _inject_operational_cause(
             "downstream_fault": downstream_label,
         },
         "caused_by": CausedBy.upstream_job.value,
-        "operational_signal": op_signal,
     }
     logger.info(
         "Injected operational_cause: upstream '%s' %s → downstream %s",

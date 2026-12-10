@@ -8,7 +8,7 @@ LLM sees, so it must be complete and self-contained.
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 from schemas import (
     Anomaly,
@@ -19,7 +19,6 @@ from schemas import (
     ReasoningContext,
     RunMetrics,
 )
-from config import config
 
 
 def assemble_context(
@@ -29,15 +28,16 @@ def assemble_context(
     operational: List[OperationalSignals],
     schema_current: List[ColumnSchema],
     similar_incidents: List[MemoryRecord],
+    operational_history: Optional[List[OperationalSignals]] = None,
+    code_version: str = "",
 ) -> ReasoningContext:
     """Build a :class:`ReasoningContext` from all available signals.
 
     Parameters
     ----------
     anomalies:
-        One or more anomalies detected in a single run/group.  The
-        **first** element is treated as the primary anomaly (the context
-        model accepts a single ``Anomaly``).
+        All anomalies of one run.  The **first** (most upstream) is the
+        primary ``anomaly``; the rest go to ``related_anomalies``.
     intent:
         The ``IntentConfig`` for the dataset under inspection.
     recent_metrics:
@@ -50,6 +50,8 @@ def assemble_context(
     similar_incidents:
         Top-k ``MemoryRecord`` objects retrieved from the vector store
         for contextual grounding.
+    operational_history:
+        Previous runs' ``OperationalSignals`` for the affected stages.
 
     Returns
     -------
@@ -64,6 +66,8 @@ def assemble_context(
         recent_metrics=recent_metrics,
         operational=operational,
         schema_current=schema_current,
-        code_version=config.code_version(),
+        code_version=code_version,
         similar_incidents=similar_incidents,
+        related_anomalies=list(anomalies[1:]),
+        operational_history=operational_history or [],
     )

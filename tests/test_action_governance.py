@@ -5,21 +5,27 @@ Run with:  python tests/smoke_test_extended.py  (or pytest)
 """
 
 import sys
+
 sys.path.insert(0, ".")
 
-from pipeline.flows import run_pipeline
-from pipeline.faults import FaultSpec
-from observability.store import SentinelStore
+from action.executor import ActionExecutor
+from action.registry import get_action
+from governance.approval import process_resolution
+from governance.policy import evaluate_gate
 from intent.parser import load_intent
 from memory.store import MemoryStore
+from observability.store import SentinelStore
 from orchestrator import process_run
+from pipeline.faults import FaultSpec
+from pipeline.flows import run_pipeline
 from schemas import (
-    ActionType, DecisionType, GateType, IncidentStatus, ReasonCode, Resolution,
+    ActionType,
+    DecisionType,
+    GateType,
+    IncidentStatus,
+    ReasonCode,
+    Resolution,
 )
-from action.registry import get_action
-from action.executor import ActionExecutor
-from governance.policy import evaluate_gate
-from governance.approval import process_resolution
 
 
 def _seed_incident(store, memory, intent):
@@ -44,18 +50,19 @@ def test_quarantine_roundtrip():
 
     executor = ActionExecutor(store)
 
-    # The raw batch was persisted by the orchestrator -> quarantine should move rows.
-    before = len(store.get_batch("raw_transactions", run_id))
-    assert before > 0, "Batch rows were not persisted (P0-5 regression)"
+    # Quarantining raw also pulls the rows derived from it in every later stage.
+    from pipeline.flows import PIPELINE_STAGES
+    before = {s: len(store.get_batch(s, run_id)) for s in PIPELINE_STAGES}
+    assert before["raw_transactions"] > 0, "Batch rows were not persisted (P0-5 regression)"
 
     res = executor.execute(ActionType.quarantine_batch, "raw_transactions", run_id)
     assert res["success"], f"Quarantine failed: {res}"
-    assert res["rows_moved"] == before
-    assert len(store.get_batch("raw_transactions", run_id)) == 0
+    assert res["rows_moved"] == sum(before.values())
+    assert all(len(store.get_batch(s, run_id)) == 0 for s in PIPELINE_STAGES)
 
     undo = executor.undo(ActionType.quarantine_batch, "raw_transactions", run_id)
     assert undo["success"], f"Un-quarantine failed: {undo}"
-    assert len(store.get_batch("raw_transactions", run_id)) == before
+    assert {s: len(store.get_batch(s, run_id)) for s in PIPELINE_STAGES} == before
     print("  quarantine + undo round-trip OK")
 
 

@@ -29,14 +29,14 @@ _root = str(Path(__file__).resolve().parent.parent)
 if _root not in sys.path:
     sys.path.insert(0, _root)
 
+from evaluation.detection_metrics import expected_checks_for
 from intent.parser import load_intent
-from observability.store import SentinelStore
-from observability.metrics import compute_metrics
 from observability.detection.engine import run_detection
 from observability.detection.statistical import compute_zscore
-from pipeline.ingest import generate_batch
+from observability.metrics import compute_metrics
+from observability.store import SentinelStore
 from pipeline.faults import FaultSpec, inject_fault
-from evaluation.detection_metrics import expected_checks_for
+from pipeline.ingest import generate_batch
 
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("graduated")
@@ -55,8 +55,10 @@ DIST_FACTORS = [10.0, 3.0, 2.0, 1.5, 1.2, 1.1, 1.05]
 # What "should" be caught, for a per-severity (obvious/moderate/subtle) view.
 def _sev_bucket(z_or_ratio: float) -> str:
     a = abs(z_or_ratio)
-    if a >= 5: return "obvious"
-    if a >= 3: return "moderate"
+    if a >= 5:
+        return "obvious"
+    if a >= 3:
+        return "moderate"
     return "subtle"
 
 
@@ -99,6 +101,7 @@ def run_graduated(output_path: str = "data/graduated_eval.json", verbose: bool =
         clean = generate_batch(day, num_rows=BASE_ROWS)
         corrupted, _label = inject_fault(clean, fault)
         m = _metrics(store, intent, corrupted, f"fault-{day}")
+        store.clear_anomaly_streaks("transactions", STAGE, keep_metrics=[])  # cases are independent
         anoms = run_detection(m, store, intent)          # detect (not persisted)
         exp = expected_checks_for(fault.fault_type)
         matched = [a for a in anoms if a.check_type.value in exp]
@@ -109,7 +112,7 @@ def run_graduated(output_path: str = "data/graduated_eval.json", verbose: bool =
     grad = results["graduated_detection"]
 
     # ── Volume family (continuous z-score → the star of the sweep) ─────
-    vol_rows, sweep_pos = [], []
+    sweep_pos = []
     grad["volume"] = []
     for d in VOLUME_DROPS:
         matched, checks, sev, m = detect(
@@ -210,8 +213,9 @@ def run_suppression_demo(output_path: str = "data/suppression_demo.json", verbos
     on every subsequent run, so the false-positive rate for it falls 1.0 -> 0.0.
     """
     from datetime import datetime, timezone
-    from schemas import Incident, IncidentStatus
+
     from governance.suppression import create_suppression_from_incident
+    from schemas import Incident, IncidentStatus
 
     store = SentinelStore(":memory:")
     intent = load_intent("transactions")
@@ -236,18 +240,25 @@ def run_suppression_demo(output_path: str = "data/suppression_demo.json", verbos
     inc = Incident(incident_id="sup-demo", created_at=datetime.now(timezone.utc),
                    dataset="transactions", stage=STAGE, run_id=m.run_id,
                    anomalies=vol, status=IncidentStatus.open)
-    rule = create_suppression_from_incident(inc, store)
+    (rule,) = create_suppression_from_incident(inc, store)
 
     # Runs 2-6 — same surge, now suppressed → no false positive.
     for day in range(3001, 3006):
         vol, _ = benign_surge(day)
         fp_trend.append(1 if vol else 0)
 
+    # The rule is scoped: a real 50% DROP on the same metric must still fire.
+    m_drop = _metrics(store, intent, generate_batch(3006, num_rows=BASE_ROWS // 2), "drop-3006")
+    drop_caught = any(a.check_type.value == "volume" for a in run_detection(m_drop, store, intent))
+
     result = {
         "fp_trend": fp_trend,
-        "suppression_rule": {"metric": rule.match.metric, "check_type": rule.match.check_type},
+        "suppression_rule": {"metric": rule.match.metric, "check_type": rule.match.check_type,
+                             "stage": rule.stage, "condition": rule.match.condition,
+                             "param": rule.param, "expires_at": rule.expires_at},
         "fp_rate_before": fp_trend[0],
         "fp_rate_after": round(sum(fp_trend[1:]) / len(fp_trend[1:]), 3),
+        "drop_still_detected_after_suppression": drop_caught,
     }
     if verbose:
         print("\n=== Suppression loop (benign +25% volume surge) ===")

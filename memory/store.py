@@ -8,7 +8,7 @@ and retrieval of past incident records (``MemoryRecord``).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 import chromadb
 
@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 class MemoryStore:
     """ChromaDB-backed vector store for incident memory.
 
-    Uses ChromaDB's default embedding function (backed by
-    ``sentence-transformers``) to embed incident summary text
+    Uses ChromaDB's default embedding function (all-MiniLM-L6-v2 run via
+    ONNX Runtime, no torch / sentence-transformers needed) to embed incident summary text
     and support similarity-based retrieval.
     """
 
@@ -84,6 +84,10 @@ class MemoryStore:
             record.incident_id,
             metadata["is_negative"],
         )
+
+    def has_record(self, incident_id: str) -> bool:
+        """True when a record for *incident_id* already exists."""
+        return bool(self._collection.get(ids=[incident_id])["ids"])
 
     def delete_record(self, incident_id: str) -> None:
         """Remove a record from the collection by incident ID.

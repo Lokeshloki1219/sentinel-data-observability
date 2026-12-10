@@ -20,8 +20,8 @@ import anthropic
 from pydantic import ValidationError
 
 from config import config
-from schemas import ReasoningContext, ReasoningOutput
-from reasoning.prompts import SYSTEM_PROMPT, RETRY_INSTRUCTION, build_user_message
+from reasoning.prompts import RETRY_INSTRUCTION, SYSTEM_PROMPT, build_user_message
+from schemas import ActionType, ReasoningContext, ReasoningOutput
 
 logger = logging.getLogger(__name__)
 
@@ -53,92 +53,104 @@ def _parse_response(raw_text: str) -> ReasoningOutput:
     """
     cleaned = _strip_fences(raw_text)
     data = json.loads(cleaned)
+    act = data.get("suggested_action") if isinstance(data, dict) else None
+    if isinstance(act, dict) and act.get("type") not in {t.value for t in ActionType}:
+        # An action outside the registry (e.g. "patch_data") → manual, keep the diagnosis.
+        logger.warning("Unknown action %r downgraded to manual", act.get("type"))
+        act["type"], act["target"] = ActionType.manual.value, ""
     return ReasoningOutput.model_validate(data)
 
 
 class Reporter:
     """LLM-backed incident report generator.
 
-    Calls the Anthropic messages API to produce a structured
-    :class:`ReasoningOutput` from a :class:`ReasoningContext`.
+    Calls the Anthropic messages API with structured outputs
+    (``output_format=ReasoningOutput``) so the reply is schema-constrained,
+    then re-validates it with pydantic.  Any failure — API error, refusal,
+    truncation, malformed output — yields ``None`` for that call, never an
+    exception, so one bad LLM response cannot abort ``process_run`` halfway.
     """
 
-    def __init__(self) -> None:
-        """Initialize the Anthropic client using the configured API key."""
-        self._client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+    def __init__(self, client: Optional[anthropic.Anthropic] = None) -> None:
+        """Initialize the client (injectable for tests)."""
+        self._client = client or anthropic.Anthropic(
+            api_key=config.ANTHROPIC_API_KEY or None,
+            timeout=config.LLM_TIMEOUT_SECONDS,
+            max_retries=2,
+        )
         self._model: str = config.ANTHROPIC_MODEL
+        self.last_error: Optional[str] = None  # last API error text, for callers that must stop
 
     def generate_report(
         self, ctx: ReasoningContext
     ) -> Tuple[Optional[ReasoningOutput], bool]:
         """Generate a structured incident report from reasoning context.
 
-        Workflow:
-        1. Build the user message from the context.
-        2. Call the Anthropic API (``claude-sonnet-4-6``, temperature 0.2).
-        3. Parse the response: strip markdown fences → ``json.loads`` →
-           validate with ``ReasoningOutput``.
-        4. On failure: retry **once** with a stricter instruction appended.
-        5. If still invalid: return ``(None, False)``.
-
-        Parameters
-        ----------
-        ctx:
-            The assembled :class:`ReasoningContext`.
-
-        Returns
-        -------
-        tuple[ReasoningOutput | None, bool]
-            ``(report, valid)`` where ``valid`` is ``True`` on success
-            and ``False`` when the LLM response could not be parsed
-            (indicating ``report_invalid`` status).
+        One call, plus one retry with a stricter instruction if the first
+        produced nothing valid.  Returns ``(report, True)`` on success and
+        ``(None, False)`` otherwise (the caller marks ``report_invalid``).
         """
-        user_message = build_user_message(ctx)
+        try:
+            user_message = build_user_message(ctx)
+        except Exception:
+            logger.exception("Could not serialise reasoning context")
+            return None, False
 
-        # ── First attempt ──────────────────────────────────────────────
         report = self._try_call(user_message)
         if report is not None:
             return report, True
 
-        # ── Retry with stricter instruction ────────────────────────────
-        logger.warning(
-            "First LLM attempt produced invalid output; retrying with "
-            "stricter instruction."
-        )
-        stricter_message = user_message + RETRY_INSTRUCTION
-        report = self._try_call(stricter_message)
+        logger.warning("First LLM attempt produced no valid report; retrying once.")
+        report = self._try_call(user_message + RETRY_INSTRUCTION)
         if report is not None:
             return report, True
 
-        logger.error(
-            "LLM failed to produce valid ReasoningOutput after retry."
-        )
+        logger.error("LLM failed to produce valid ReasoningOutput after retry.")
         return None, False
 
     # ── Internal helpers ───────────────────────────────────────────────
 
     def _try_call(self, user_message: str) -> Optional[ReasoningOutput]:
-        """Make a single API call and attempt to parse the result.
-
-        Returns ``None`` if the call fails or the output is invalid.
-        """
+        """One API call → validated report, or ``None`` on any failure."""
+        self.last_error = None  # only this call's error may stop an eval
         try:
-            response = self._client.messages.create(
+            response = self._client.messages.parse(
                 model=self._model,
-                max_tokens=900,
-                temperature=0.2,
-                system=SYSTEM_PROMPT,
-                messages=[
-                    {"role": "user", "content": user_message},
-                ],
+                max_tokens=config.LLM_MAX_TOKENS,
+                # Stable system prompt as a cacheable prefix.
+                system=[{"type": "text", "text": SYSTEM_PROMPT,
+                         "cache_control": {"type": "ephemeral"}}],
+                messages=[{"role": "user", "content": user_message}],
+                output_format=ReasoningOutput,
             )
-            raw_text: str = response.content[0].text
-            logger.debug("LLM raw response: %s", raw_text[:500])
-            return _parse_response(raw_text)
-
+            if response.stop_reason in ("refusal", "max_tokens"):
+                logger.warning("LLM stopped with %s; no report", response.stop_reason)
+                return None
+            parsed = getattr(response, "parsed_output", None)
+            if isinstance(parsed, ReasoningOutput):
+                return ReasoningOutput.model_validate(parsed.model_dump())
+            # Fallback: parse whatever text came back.
+            text = next((b.text for b in response.content
+                         if getattr(b, "type", None) == "text"), "")
+            return _parse_response(text) if text else None
         except (json.JSONDecodeError, ValidationError) as exc:
             logger.warning("Failed to parse LLM response: %s", exc)
             return None
         except anthropic.APIError as exc:
+            self.last_error = str(exc)
             logger.error("Anthropic API error: %s", exc)
             return None
+        except Exception:
+            logger.exception("Unexpected error during LLM call")
+            return None
+
+
+def make_reporter() -> Reporter:
+    """The reporter for ``config.LLM_PROVIDER`` (Claude unless set to ``gemini``)."""
+    if config.LLM_PROVIDER == "gemini":
+        from reasoning.gemini_reporter import GeminiReporter
+        return GeminiReporter()
+    if config.LLM_PROVIDER != "claude":
+        raise ValueError(f"SENTINEL_LLM_PROVIDER must be 'claude' or 'gemini', not {config.LLM_PROVIDER!r}")
+    return Reporter()
+

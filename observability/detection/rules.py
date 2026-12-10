@@ -21,6 +21,11 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from config import config
+from observability.detection.statistical import (
+    align_profiles,
+    compute_psi,
+    compute_zscore,
+)
 from schemas import (
     Anomaly,
     CheckType,
@@ -29,50 +34,57 @@ from schemas import (
     RunMetrics,
     SeverityLevel,
 )
-from observability.detection.statistical import (
-    compute_psi,
-    compute_zscore,
-)
 
 logger = logging.getLogger(__name__)
 
 # ── Severity mapping helpers ──────────────────────────────────────────────
 
-# Criticality multiplier: higher criticality → lower deviation threshold
-# before escalating severity.
+# Criticality multiplier: higher criticality → the same breach maps to a
+# higher severity.
 _CRIT_MULT: Dict[Criticality, float] = {
-    Criticality.low: 0.5,
+    Criticality.low: 0.75,
     Criticality.medium: 1.0,
-    Criticality.high: 1.5,
-    Criticality.critical: 2.0,
+    Criticality.high: 1.25,
+    Criticality.critical: 1.5,
 }
+
+# Cap for ratio-style deviations (e.g. a null rate against a 0% tolerance).
+_MAX_RATIO = 100.0
+_FUTURE_TOLERANCE_MIN = 60  # event times this far past 'now' are wrong, not fresh
 
 
 def _severity_from_deviation(
-    deviation: float,
+    ratio: float,
     criticality: Criticality,
 ) -> SeverityLevel:
-    """Map *deviation* × *criticality* to a severity level.
+    """Map a *threshold-relative* breach ratio × criticality to a severity.
 
-    The effective score is ``abs(deviation) × criticality_multiplier``.
+    ``ratio`` is ``|deviation| / detection_threshold`` — 1.0 means "just over
+    the line" (e.g. z = 3 for z-checks, exactly at the SLA for SLA checks), so
+    a marginal breach stays low/medium and is debounced, while large breaches
+    escalate immediately.
 
     ==============  ===================
-    Score range     Severity
+    ratio × mult    Severity
     ==============  ===================
-    < 1.5           low
-    1.5 – 3.0       medium
-    3.0 – 5.0       high
-    ≥ 5.0           critical
+    < 1.0           low
+    1.0 – 1.5       medium
+    1.5 – 2.5       high
+    ≥ 2.5           critical
     ==============  ===================
     """
-    score = abs(deviation) * _CRIT_MULT.get(criticality, 1.0)
-    if score >= 5.0:
+    score = abs(ratio) * _CRIT_MULT.get(criticality, 1.0)
+    if score >= 2.5:
         return SeverityLevel.critical
-    if score >= 3.0:
-        return SeverityLevel.high
     if score >= 1.5:
+        return SeverityLevel.high
+    if score >= 1.0:
         return SeverityLevel.medium
     return SeverityLevel.low
+
+
+_Z_THRESHOLD = 3.0
+_PSI_THRESHOLD = 0.20
 
 
 def _make_anomaly(
@@ -117,6 +129,26 @@ def check_freshness(
     sla = intent.freshness_sla_minutes
     if sla <= 0:
         return None
+    if metrics.row_count == 0:
+        # No data at all is the stalest possible outcome — never "fresh".
+        return _make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage,
+            metric="freshness_minutes", check_type=CheckType.freshness,
+            observed="no rows", expected=sla, deviation=_MAX_RATIO,
+            severity=_severity_from_deviation(_MAX_RATIO, intent.criticality),
+        )
+    if metrics.freshness_minutes is None:
+        logger.debug("No event-time column in %s/%s — freshness not measurable", metrics.dataset, metrics.stage)
+        return None
+    if metrics.freshness_minutes < -_FUTURE_TOLERANCE_MIN:
+        # Events "from the future": clock skew or a bad unit/timezone conversion.
+        return _make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage,
+            metric="event_time_in_future", check_type=CheckType.freshness,
+            observed=round(metrics.freshness_minutes, 2), expected=f">= -{_FUTURE_TOLERANCE_MIN} min",
+            deviation=round(min(-metrics.freshness_minutes / sla, _MAX_RATIO), 4),
+            severity=SeverityLevel.high,
+        )
     if metrics.freshness_minutes <= sla:
         return None
 
@@ -150,16 +182,18 @@ def check_volume(
     ev = intent.expected_volume
     if ev is not None:
         if metrics.row_count < ev.min_rows or metrics.row_count > ev.max_rows:
-            if metrics.row_count < ev.min_rows:
-                deviation = (ev.min_rows - metrics.row_count) / max(ev.min_rows, 1)
+            if metrics.row_count < ev.min_rows:  # negative = too few rows (sign carries direction)
+                deviation = -(ev.min_rows - metrics.row_count) / max(ev.min_rows, 1)
+                ratio = ev.min_rows / max(metrics.row_count, 1)
             else:
                 deviation = (metrics.row_count - ev.max_rows) / max(ev.max_rows, 1)
-            severity = _severity_from_deviation(deviation * 5, intent.criticality)
+                ratio = metrics.row_count / max(ev.max_rows, 1)
+            severity = _severity_from_deviation(min(ratio, _MAX_RATIO), intent.criticality)
             return _make_anomaly(
                 run_id=metrics.run_id,
                 dataset=metrics.dataset,
                 stage=metrics.stage,
-                metric="row_count",
+                metric="row_count_bounds",  # fraction-of-bound scale, not a z
                 check_type=CheckType.volume,
                 observed=metrics.row_count,
                 expected={"min": ev.min_rows, "max": ev.max_rows},
@@ -176,10 +210,10 @@ def check_volume(
     hist_counts = [float(h.row_count) for h in history]
     z = compute_zscore(float(metrics.row_count), hist_counts)
 
-    if abs(z) < 3.0:  # spec §11: anomaly if |z| ≥ 3
+    if abs(z) < _Z_THRESHOLD:  # spec §11: anomaly if |z| ≥ 3
         return None
 
-    severity = _severity_from_deviation(z, intent.criticality)
+    severity = _severity_from_deviation(z / _Z_THRESHOLD, intent.criticality)
     return _make_anomaly(
         run_id=metrics.run_id,
         dataset=metrics.dataset,
@@ -211,7 +245,8 @@ def check_null_rate(
         threshold = intent.accepted_null_pct.get(col)
         if threshold is not None:
             if rate > threshold:
-                deviation = rate / max(threshold, 1e-9)
+                # Ratio against the tolerance; a 0% tolerance uses a 0.1% floor and is capped.
+                deviation = min(rate / max(threshold, 0.001), _MAX_RATIO)
                 severity = _severity_from_deviation(deviation, intent.criticality)
                 anomalies.append(
                     _make_anomaly(
@@ -235,9 +270,9 @@ def check_null_rate(
         if len(hist_rates) < config.MIN_BASELINE:
             continue
         z = compute_zscore(rate, hist_rates)
-        if abs(z) < 3.0:  # spec §11: anomaly if |z| ≥ 3
+        if abs(z) < _Z_THRESHOLD:  # spec §11: anomaly if |z| ≥ 3
             continue
-        severity = _severity_from_deviation(z, intent.criticality)
+        severity = _severity_from_deviation(z / _Z_THRESHOLD, intent.criticality)
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,
@@ -274,6 +309,9 @@ def check_schema(
     prev_cols = {c.name for c in prev_metrics.schema_}
     added = sorted(current_cols - prev_cols)
     removed = sorted(prev_cols - current_cols)
+    prev_types = {c.name: c.dtype for c in prev_metrics.schema_}
+    retyped = sorted(c.name for c in metrics.schema_
+                     if c.name in prev_types and prev_types[c.name] != c.dtype)
 
     return _make_anomaly(
         run_id=metrics.run_id,
@@ -281,7 +319,7 @@ def check_schema(
         stage=metrics.stage,
         metric="schema_hash",
         check_type=CheckType.schema,
-        observed={"hash": metrics.schema_hash, "added": added, "removed": removed},
+        observed={"hash": metrics.schema_hash, "added": added, "removed": removed, "retyped": retyped},
         expected={"hash": prev_metrics.schema_hash},
         deviation=1.0,
         severity=SeverityLevel.high,
@@ -292,11 +330,12 @@ def check_distribution(
     metrics: RunMetrics,
     history: List[RunMetrics],
     key_columns: List[str],
+    criticality: Criticality = Criticality.medium,
 ) -> List[Anomaly]:
     """Detect distribution shifts in numeric and categorical key columns.
 
-    Numeric columns: uses K-S test against the most recent baseline
-    ``numeric_stats`` values.
+    Numeric columns: compares the median (p50) with the baseline medians
+    (relative shift + z-score).
     Categorical columns: uses PSI against the averaged baseline
     distribution.
     """
@@ -324,10 +363,10 @@ def check_distribution(
             continue
 
         z = compute_zscore(cur_stats.p50, hist_medians)
-        if abs(z) < 3.0:  # spec §11: treat a ≥3σ median shift as drift
+        if abs(z) < _Z_THRESHOLD:  # spec §11: treat a ≥3σ median shift as drift
             continue
 
-        severity = _severity_from_deviation(z, Criticality.medium)
+        severity = _severity_from_deviation(z / _Z_THRESHOLD, criticality)
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,
@@ -348,26 +387,22 @@ def check_distribution(
         if cur_dist is None:
             continue
 
-        # Build an averaged baseline from history
+        # Build an averaged baseline from history, aligned first: averaging truncated
+        # profiles would halve a category listed in only half the runs.
+        hdists = [h.categorical_dist[col] for h in history if col in h.categorical_dist]
+        if not hdists:
+            continue
+        aligned_cur, *hdists = align_profiles([cur_dist, *hdists])
         baseline: Dict[str, float] = {}
-        count = 0
-        for h in history:
-            hdist = h.categorical_dist.get(col)
-            if hdist is None:
-                continue
-            count += 1
+        for hdist in hdists:
             for k, v in hdist.items():
-                baseline[k] = baseline.get(k, 0.0) + v
-        if count == 0:
-            continue
-        baseline = {k: v / count for k, v in baseline.items()}
+                baseline[k] = baseline.get(k, 0.0) + v / len(hdists)
 
-        psi = compute_psi(cur_dist, baseline)
-        if psi < 0.20:  # spec §11: anomaly if PSI ≥ 0.2
+        psi = compute_psi(aligned_cur, baseline)
+        if psi < _PSI_THRESHOLD:  # spec §11: anomaly if PSI ≥ 0.2
             continue
 
-        deviation = psi / 0.20  # normalise so the 0.20 threshold → 1.0
-        severity = _severity_from_deviation(deviation, Criticality.medium)
+        severity = _severity_from_deviation(psi / _PSI_THRESHOLD, criticality)
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,
@@ -413,7 +448,10 @@ def check_validity(
         width = max(rng.max - rng.min, 1e-9)
         breach = max(rng.min - stats.min, stats.max - rng.max, 0.0)
         deviation = breach / width
-        severity = _severity_from_deviation(max(deviation * 3, 3.0), intent.criticality)
+        # An impossible value is never just "medium": floor at high.
+        severity = _severity_from_deviation(1.0 + deviation, intent.criticality)
+        if severity in (SeverityLevel.low, SeverityLevel.medium):
+            severity = SeverityLevel.high
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,
@@ -427,7 +465,52 @@ def check_validity(
                 severity=severity,
             )
         )
+    anomalies.extend(_check_contract_rules(metrics, intent))
     return anomalies
+
+
+def _contract_severity(deviation: float, intent: IntentConfig) -> SeverityLevel:
+    # A broken client rule is never just "medium": floor at high.
+    sev = _severity_from_deviation(1.0 + deviation, intent.criticality)
+    return SeverityLevel.high if sev in (SeverityLevel.low, SeverityLevel.medium) else sev
+
+
+def _check_contract_rules(metrics: RunMetrics, intent: IntentConfig) -> List[Anomaly]:
+    """Client rules from the data contract: row rules, accepted values, mean ranges."""
+    out: List[Anomaly] = []
+    limits = {f"rule.{r.name}": (r.max_violation_pct, r.expr if not r.where else f"{r.expr}  WHERE {r.where}")
+              for r in intent.row_rules}
+    limits.update({f"accepted_values.{c}": (0.0, f"{c} in {v}") for c, v in intent.accepted_values.items()})
+    for key, frac in metrics.rule_violations.items():
+        if key not in limits:
+            continue
+        allowed, text = limits[key]
+        if frac is None:  # the rule could not run: a blind spot is a finding
+            out.append(_make_anomaly(
+                run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage, metric=key,
+                check_type=CheckType.validity, observed="rule could not be evaluated",
+                expected={"rule": text}, deviation=1.0, severity=SeverityLevel.high))
+            continue
+        if frac <= allowed:
+            continue
+        deviation = min(frac / max(allowed, 0.001), _MAX_RATIO)
+        out.append(_make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage, metric=key,
+            check_type=CheckType.validity, observed={"violating_rows_pct": round(frac, 4)},
+            expected={"rule": text, "max_violation_pct": allowed},
+            deviation=round(deviation, 4), severity=_contract_severity(deviation, intent)))
+    for col, rng in intent.mean_ranges.items():
+        mean = metrics.column_means.get(col)
+        if mean is None or rng.min <= mean <= rng.max:
+            continue
+        width = max(rng.max - rng.min, 1e-9)
+        deviation = min(max(rng.min - mean, mean - rng.max) / width, _MAX_RATIO)
+        out.append(_make_anomaly(
+            run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage,
+            metric=f"mean_range.{col}", check_type=CheckType.validity,
+            observed=round(mean, 6), expected={"min": rng.min, "max": rng.max},
+            deviation=round(deviation, 4), severity=_contract_severity(deviation, intent)))
+    return out
 
 
 # ── Uniqueness / duplicate-row check ──────────────────────────────────────
@@ -449,7 +532,7 @@ def check_uniqueness(
     if metrics.duplicate_rate <= threshold:
         return None
 
-    deviation = metrics.duplicate_rate / max(threshold, 1e-9)
+    deviation = min(metrics.duplicate_rate / max(threshold, 1e-9), _MAX_RATIO)
     severity = _severity_from_deviation(deviation, intent.criticality)
     return _make_anomaly(
         run_id=metrics.run_id,

@@ -5,7 +5,7 @@ Runs the end-to-end PaySim pipeline for a single "day":
 
     ingest → (optional fault injection) → raw → cleaned → enriched → fraud_features
 
-Each stage is timed and emits an :class:`~schemas.OperationalSignals` object.
+Each stage is really timed (``time.perf_counter``) and emits an :class:`~schemas.OperationalSignals` object.
 The complete run manifest is returned as a dict for downstream observability.
 
 Stage names (per spec §16)::
@@ -16,14 +16,26 @@ Stage names (per spec §16)::
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from schemas import JobStatus, OperationalSignals
 from config import config
+from pipeline.faults import FaultSpec, inject_fault
+from pipeline.ingest import generate_batch
+from pipeline.real_sources import nyc311_raw, nyc311_typed, wiki_raw, wiki_typed
+from pipeline.transform.transform import (
+    stage_cleaned,
+    stage_enriched,
+    stage_fraud_features,
+    stage_raw,
+)
+from schemas import JobStatus, OperationalSignals
+
+logger = logging.getLogger(__name__)
 
 
 def reference_now_for_day(day: int) -> datetime:
@@ -35,17 +47,6 @@ def reference_now_for_day(day: int) -> datetime:
     """
     return config.STEP_EPOCH + timedelta(hours=day * 24 + 24)
 
-from pipeline.ingest import generate_batch
-from pipeline.faults import FaultSpec, inject_fault
-from pipeline.transform.transform import (
-    stage_raw,
-    stage_cleaned,
-    stage_enriched,
-    stage_fraud_features,
-)
-
-logger = logging.getLogger(__name__)
-
 # ── Stage metadata ─────────────────────────────────────────────────────────
 
 # Ordered pipeline stages, each with (stage_name, callable, upstream_jobs)
@@ -55,6 +56,31 @@ _STAGES: list[tuple[str, Any, list[str]]] = [
     ("enriched", stage_enriched, ["cleaned_typed"]),
     ("fraud_scoring_features", stage_fraud_features, ["enriched"]),
 ]
+
+# Every monitored dataset's stages, in order. Stage names are unique across
+# datasets: they name warehouse tables and key the operational baselines.
+PIPELINES: dict[str, list[tuple[str, Any, list[str]]]] = {
+    "transactions": _STAGES,
+    "nyc311": [("nyc311_raw", nyc311_raw, []), ("nyc311_typed", nyc311_typed, ["nyc311_raw"])],
+    "wiki_rc": [("wiki_raw", wiki_raw, []), ("wiki_typed", wiki_typed, ["wiki_raw"])],
+}
+
+# Allow-list of stage (== warehouse table) names; actions may only target these.
+PIPELINE_STAGES: tuple[str, ...] = tuple(n for st in PIPELINES.values() for n, _, _ in st)
+PIPELINE_VERSION = "demo-pipeline-1"  # version of the *monitored* pipeline's code
+
+
+def stage_names(dataset: str) -> tuple[str, ...]:
+    return tuple(n for n, _, _ in PIPELINES[dataset])
+
+
+def downstream_stages(stage: str) -> tuple[str, ...]:
+    """*stage* and every stage derived from it, in its own pipeline's order."""
+    for dataset in PIPELINES:
+        names = stage_names(dataset)
+        if stage in names:
+            return names[names.index(stage):]
+    return (stage,)
 
 
 # Faults that touch ONLY the operational stream (no data corruption).
@@ -157,8 +183,9 @@ def run_pipeline(
         Logical day index passed to :func:`~pipeline.ingest.generate_batch`.
     fault_spec : FaultSpec | None, optional
         If provided, faults are injected into the raw batch *before* the
-        transform stages run.  The ground-truth label is included in the
-        returned manifest.
+        transform stages run (the data arrived bad: ``data_source``), or, with
+        ``params["at_stage"]``, at that transform stage's output (a bug in that
+        stage: ``pipeline_logic``). The ground-truth label is in the manifest.
     num_rows : int, optional
         Number of rows to generate (default ``10 000``).
 
@@ -173,20 +200,48 @@ def run_pipeline(
         * ``operational_signals`` — ``Dict[str, OperationalSignals]`` per stage.
         * ``fault_injected`` — ``bool`` indicating whether faults were applied.
         * ``fault_label`` — ground-truth label dict (or ``None``).
-        * ``fault_operational_signal`` — ``OperationalSignals`` from an
-          operational-cause fault (or ``None``).
     """
     run_id = str(uuid.uuid4())[:12]
     logger.info("Starting pipeline run %s for day %d", run_id, day)
-
-    # ── 1. Ingest ──────────────────────────────────────────────────────
     batch = generate_batch(day=day, num_rows=num_rows)
+    return run_stages("transactions", batch, run_id, reference_now_for_day(day), day=day,
+                      fault_spec=fault_spec)
+
+
+def run_stages(
+    dataset: str,
+    batch: pd.DataFrame,
+    run_id: str,
+    reference_now: datetime,
+    day: Optional[int] = None,
+    fault_spec: Optional[FaultSpec] = None,
+) -> Dict[str, Any]:
+    """Run *batch* through *dataset*'s stages and return the run manifest.
+
+    Same fault semantics as :func:`run_pipeline`: a fault without ``at_stage``
+    is injected into the arriving batch (``data_source``); with ``at_stage`` it
+    is injected at that transform's output (``pipeline_logic``).
+    """
+    stages = PIPELINES[dataset]
+    names = stage_names(dataset)
 
     # ── 2. Fault injection (optional) ──────────────────────────────────
     fault_label: Optional[Dict[str, Any]] = None
-    fault_op_signal: Optional[OperationalSignals] = None
+    # operational_cause corrupts the failed stage's OUTPUT, and so does a data
+    # fault with params["at_stage"] (a transform bug); both are applied in the loop.
+    in_stage_bug = fault_spec is not None and "at_stage" in fault_spec.params
+    deferred_to_stage = (
+        fault_spec.target if fault_spec is not None and fault_spec.fault_type == "operational_cause"
+        else fault_spec.params["at_stage"] if in_stage_bug
+        else None
+    )
+    if deferred_to_stage is not None and deferred_to_stage not in names:
+        raise ValueError(f"fault stage must be one of {names}, got {deferred_to_stage!r}")
+    if in_stage_bug and deferred_to_stage == names[0]:
+        raise ValueError(f"at_stage must be a transform after ingest (one of {names[1:]}); "
+                         "inject without it for source faults")
 
-    if fault_spec is not None:
+    if fault_spec is not None and deferred_to_stage is None:
         if fault_spec.fault_type in _OPERATIONAL_ONLY:
             # Pure operational faults (OOM/timeout/slow/retry) don't corrupt data;
             # they only mutate the target stage's operational signal (below).
@@ -198,13 +253,9 @@ def run_pipeline(
             }
         else:
             batch, fault_label = inject_fault(batch, fault_spec)
-            # Extract operational signal if this was an operational-cause fault
-            if (
-                fault_label
-                and fault_label.get("fault_type") == "operational_cause"
-                and "operational_signal" in fault_label
-            ):
-                fault_op_signal = fault_label.pop("operational_signal")
+            if fault_label.get("caused_by") == "pipeline_logic":
+                # injected before the pipeline ran: the data *arrived* this way
+                fault_label["caused_by"] = "data_source"
         logger.info("Fault injected: %s", fault_label)
 
     # ── 3. Transform stages ────────────────────────────────────────────
@@ -212,12 +263,9 @@ def run_pipeline(
     op_signals: Dict[str, OperationalSignals] = {}
     current_batch = batch
 
-    # Base time for realistic stage timing
-    pipeline_start = datetime.now(timezone.utc)
-    stage_clock = pipeline_start
-
-    for stage_name, stage_fn, upstream_jobs in _STAGES:
-        started_at = stage_clock
+    for stage_name, stage_fn, upstream_jobs in stages:
+        started_at = datetime.now(timezone.utc)
+        t0 = time.perf_counter()
 
         try:
             current_batch = stage_fn(current_batch)
@@ -232,12 +280,14 @@ def run_pipeline(
             # On failure, keep whatever batch we had from the previous stage
             current_batch = current_batch
 
-        # Simulate realistic stage duration (1–5 seconds spread)
-        stage_duration = timedelta(
-            seconds=1.0 + hash(stage_name) % 4  # deterministic but varied
-        )
-        ended_at = started_at + stage_duration
-        stage_clock = ended_at + timedelta(milliseconds=100)  # small gap
+        ended_at = started_at + timedelta(seconds=time.perf_counter() - t0)
+
+        if stage_name == deferred_to_stage:
+            current_batch, fault_label = inject_fault(current_batch, fault_spec)
+            if in_stage_bug:  # corrupted by this stage's own code, upstream is clean
+                fault_label["caused_by"] = "pipeline_logic"
+                fault_label["at_stage"] = stage_name
+            logger.info("Fault injected at %s output: %s", stage_name, fault_label)
 
         batches[stage_name] = current_batch.copy()
         op_signals[stage_name] = _make_op_signal(
@@ -260,12 +310,12 @@ def run_pipeline(
     manifest: Dict[str, Any] = {
         "run_id": run_id,
         "day": day,
-        "reference_now": reference_now_for_day(day),
+        "reference_now": reference_now,
         "batches": batches,
         "operational_signals": op_signals,
         "fault_injected": fault_spec is not None,
         "fault_label": fault_label,
-        "fault_operational_signal": fault_op_signal,
+        "pipeline_version": PIPELINE_VERSION,
     }
 
     logger.info(

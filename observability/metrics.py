@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from config import config
-from schemas import ColumnSchema, NumericStats, RunMetrics
+from schemas import ColumnSchema, IntentConfig, NumericStats, RunMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ def compute_metrics(
     key_columns: List[str],
     reference_now: Optional[datetime] = None,
     unique_key: Optional[List[str]] = None,
+    intent: Optional[IntentConfig] = None,
 ) -> RunMetrics:
     """Compute a full :class:`RunMetrics` snapshot for *batch*.
 
@@ -63,8 +64,12 @@ def compute_metrics(
     row_count: int = len(batch)
 
     # ── Event-time freshness ───────────────────────────────────────────
-    event_time_max = _compute_event_time_max(batch, now)
-    freshness_minutes = (now - event_time_max).total_seconds() / 60.0
+    # None when the batch carries no event-time at all: freshness is then
+    # unknown (the check is skipped), never silently "0 minutes old".
+    event_time_max = _compute_event_time_max(batch, intent.event_time_column if intent else None)
+    freshness_minutes = (
+        (now - event_time_max).total_seconds() / 60.0 if event_time_max else None
+    )
 
     # ── Schema fingerprint ─────────────────────────────────────────────
     schema_cols: List[ColumnSchema] = [
@@ -73,10 +78,11 @@ def compute_metrics(
     ]
     schema_hash = RunMetrics.compute_schema_hash(schema_cols)
 
-    # ── Null rates for key columns ─────────────────────────────────────
+    # ── Null rates: key columns and every column with a declared null limit ──
     null_rate: Dict[str, float] = {}
-    for col in key_columns:
-        if col in batch.columns:
+    null_cols = list(dict.fromkeys(list(key_columns) + list(intent.accepted_null_pct if intent else [])))
+    for col in null_cols:
+        if col in batch.columns and len(batch) > 0:
             null_rate[col] = float(batch[col].isna().mean())
 
     # ── Numeric stats for numeric key columns ──────────────────────────
@@ -111,10 +117,14 @@ def compute_metrics(
         if batch[col].dtype in ("object", "category") or pd.api.types.is_string_dtype(
             batch[col]
         ):
-            nunique = batch[col].nunique(dropna=True)
-            if nunique < 50:
-                freq = batch[col].value_counts(normalize=True, dropna=True)
-                categorical_dist[col] = {str(k): float(v) for k, v in freq.items()}
+            freq = batch[col].value_counts(normalize=True, dropna=True)
+            if len(freq) >= _MAX_CATEGORIES:
+                # Keep watching a flooded column: top values plus one "other" bucket.
+                top = freq.iloc[: _MAX_CATEGORIES - 1]
+                freq = pd.concat([top, pd.Series({_OTHER: float(1.0 - top.sum())})])
+            categorical_dist[col] = {str(k): float(v) for k, v in freq.items()}
+
+    rule_violations, column_means = _contract_metrics(batch, intent) if intent else ({}, {})
 
     return RunMetrics(
         run_id=run_id,
@@ -130,10 +140,43 @@ def compute_metrics(
         numeric_stats=numeric_stats,
         categorical_dist=categorical_dist,
         duplicate_rate=duplicate_rate,
+        rule_violations=rule_violations,
+        column_means=column_means,
     )
 
 
-def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime:
+_MAX_CATEGORIES = 50
+_OTHER = "__other__"
+
+
+def _contract_metrics(batch: pd.DataFrame, intent: IntentConfig):
+    """Violating fraction per client rule, and column means for ``mean_ranges``."""
+    out: Dict[str, Optional[float]] = {}
+    for rule in intent.row_rules:
+        key = f"rule.{rule.name}"
+        try:
+            rows = batch[batch.eval(rule.where).astype(bool)] if rule.where else batch
+            ok = rows.eval(rule.expr)
+            out[key] = float((~ok.astype(bool)).mean()) if len(rows) else 0.0
+        except pd.errors.UndefinedVariableError:
+            # A referenced column is absent here (another stage / a schema change,
+            # which the schema check reports): nothing to evaluate.
+            continue
+        except Exception as exc:  # a rule that can't run is a blind spot: report it
+            logger.warning("Rule %s could not be evaluated: %s", rule.name, exc)
+            out[key] = None
+    for col, allowed in intent.accepted_values.items():
+        if col in batch.columns:
+            vals = batch[col].dropna()
+            allowed_s = {str(a) for a in allowed}
+            out[f"accepted_values.{col}"] = (
+                float((~vals.astype(str).isin(allowed_s)).mean()) if len(vals) else 0.0)
+    means = {col: float(pd.to_numeric(batch[col], errors="coerce").mean())
+             for col in intent.mean_ranges if col in batch.columns and len(batch) > 0}
+    return out, {k: v for k, v in means.items() if not np.isnan(v)}
+
+
+def _compute_event_time_max(batch: pd.DataFrame, column: Optional[str] = None) -> Optional[datetime]:
     """Determine the maximum business event-time in *batch*.
 
     Resolution order:
@@ -144,8 +187,15 @@ def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime
        ``step`` backwards) observable.
     2. **Datetime columns** — any column whose name contains ``time``/``date``/
        ``ts``/``_at`` is parsed and its max taken.
-    3. **Fallback** — *fallback* (the reference "now") when neither applies.
+    3. ``None`` when neither applies (freshness unknown).
     """
+    # 0. The column the data contract names, if any.
+    if column:
+        if column not in batch.columns:
+            return None
+        parsed = pd.to_datetime(batch[column], errors="coerce", utc=True).max()
+        return parsed.to_pydatetime() if pd.notna(parsed) else None
+
     # 1. PaySim step axis (preferred for this pipeline).
     if "step" in batch.columns:
         steps = pd.to_numeric(batch["step"], errors="coerce").dropna()
@@ -153,12 +203,9 @@ def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime
             max_step = int(steps.max())
             return config.STEP_EPOCH + timedelta(hours=max_step)
 
-    # 2. Explicit datetime columns.
-    candidate_cols = [
-        c
-        for c in batch.columns
-        if any(tok in c.lower() for tok in ("time", "date", "ts", "_at"))
-    ]
+    # 2. Columns that are actually datetimes (never guessed from the name:
+    #    "amounts" contains "ts").
+    candidate_cols = [c for c in batch.columns if pd.api.types.is_datetime64_any_dtype(batch[c])]
     for col in candidate_cols:
         try:
             parsed = pd.to_datetime(batch[col], errors="coerce", utc=True)
@@ -168,5 +215,4 @@ def _compute_event_time_max(batch: pd.DataFrame, fallback: datetime) -> datetime
         except Exception:
             continue
 
-    # 3. Fallback.
-    return fallback
+    return None

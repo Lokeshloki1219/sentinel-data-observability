@@ -4,14 +4,15 @@ Run with:  python tests/smoke_test.py   (or  pytest tests/smoke_test.py)
 """
 
 import sys
+
 sys.path.insert(0, ".")
 
-from pipeline.flows import run_pipeline
-from pipeline.faults import FaultSpec
-from observability.store import SentinelStore
 from intent.parser import load_intent
 from memory.store import MemoryStore
+from observability.store import SentinelStore
 from orchestrator import process_run
+from pipeline.faults import FaultSpec
+from pipeline.flows import run_pipeline
 
 
 def test_smoke_control_loop() -> None:

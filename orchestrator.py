@@ -22,51 +22,49 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from action.registry import get_action, is_blocked
 from config import config
+from governance.audit import log_event
+from governance.policy import evaluate_gate
+from governance.resolution import check_auto_resolution
+from intent.parser import unknown_columns
+from memory.retrieve import retrieve_similar
+from observability.detection.engine import group_related, max_severity, run_detection
+from observability.metrics import compute_metrics
+from reasoning.context import assemble_context
+from reasoning.reporter import Reporter
+from routing.slack import send_incident_to_slack
 from schemas import (
     ActionType,
     Anomaly,
     AuditEvent,
+    CheckType,
     Incident,
     IncidentStatus,
     IntentConfig,
     ReasoningOutput,
     SeverityLevel,
 )
-from observability.metrics import compute_metrics
-from observability.detection.engine import run_detection, group_related
-from memory.retrieve import retrieve_similar
-from reasoning.context import assemble_context
-from reasoning.reporter import Reporter
-from action.registry import get_action, is_blocked
-from governance.policy import evaluate_gate
-from governance.audit import log_event
-from governance.resolution import check_auto_resolution
-from routing.slack import send_incident_to_slack
 
 logger = logging.getLogger(__name__)
 
-_SEVERITY_RANK = {
-    SeverityLevel.low: 0,
-    SeverityLevel.medium: 1,
-    SeverityLevel.high: 2,
-    SeverityLevel.critical: 3,
-}
+# Absolute-contract checks: a breach says nothing about the run's volume,
+# null rates or distributions, so it does not keep the run out of baselines.
+_CONTRACT_CHECKS = {CheckType.freshness, CheckType.validity, CheckType.uniqueness}
 
 # Action types that never require an approval gate (no real action proposed).
 _NON_ACTIONABLE = {ActionType.none, ActionType.manual}
 
 
-def _max_severity(anomalies: List[Anomaly]) -> SeverityLevel:
-    """Return the highest ``severity_hint`` across *anomalies* (rules-only)."""
-    return max(
-        (a.severity_hint for a in anomalies),
-        key=lambda s: _SEVERITY_RANK[s],
-        default=SeverityLevel.low,
-    )
+def process_run(manifest: Dict[str, Any], store, *args, **kwargs) -> List[Incident]:
+    """:func:`_process_run` as one transaction: a run that stops part-way leaves no metrics,
+    rows, incidents or audit entries behind, so its retry starts clean. (Slack messages and
+    memory records already written are not undone.)"""
+    with store.transaction():
+        return _process_run(manifest, store, *args, **kwargs)
 
 
-def process_run(
+def _process_run(
     manifest: Dict[str, Any],
     store,
     intent: IntentConfig,
@@ -117,16 +115,19 @@ def process_run(
             key_columns=intent.key_columns,
             reference_now=reference_now,
             unique_key=intent.unique_key,
+            intent=intent,
         )
 
         # Detect BEFORE persisting so the current run is not part of its own
         # rolling baseline (and schema diff compares against the true prev run).
         # The stage's operational signal feeds OOM/timeout/slow/retry detection.
         op_sig = manifest.get("operational_signals", {}).get(stage_name)
-        anomalies = run_detection(metrics, store, intent, op=op_sig)
+        raw: List[Anomaly] = []
+        anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw)
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
-        store.save_metrics(metrics)
+        # Anomalous runs stay out of future baselines (no baseline poisoning).
+        store.save_metrics(metrics, baseline_ok=not any(a.check_type not in _CONTRACT_CHECKS for a in raw))
         try:
             store.save_batch(stage_name, run_id, batch)
         except Exception as exc:
@@ -138,21 +139,41 @@ def process_run(
             log_event(
                 store,
                 event=AuditEvent.anomaly_detected,
-                detail={"metric": a.metric, "stage": stage_name, "severity": a.severity_hint.value},
+                detail={"metric": a.metric, "stage": stage_name, "severity": a.severity_hint.value,
+                        "run_id": a.run_id, "anomaly_id": a.anomaly_id},
             )
         all_anomalies.extend(anomalies)
+
+    # ── 1b. Contract entries that name no real column (typos) ───────────────
+    known = {c for b in manifest["batches"].values() for c in b.columns} | store.known_columns(dataset)
+    typos = unknown_columns(intent, known)
+    if typos:
+        first = next(iter(manifest["batches"]))
+        logger.warning("Data contract for %s names unknown columns: %s", dataset, typos)
+        all_anomalies.append(Anomaly(
+            anomaly_id=str(uuid.uuid4()), run_id=run_id, dataset=dataset, stage=first,
+            metric="contract.unknown_column", check_type=CheckType.validity, observed=typos,
+            expected="every contract column exists", deviation=float(len(typos)),
+            severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc)))
 
     # ── 2. Persist operational signals ──────────────────────────────────────
     for op_sig in manifest.get("operational_signals", {}).values():
         store.save_ops_signals(op_sig)
-    if manifest.get("fault_operational_signal"):
-        store.save_ops_signals(manifest["fault_operational_signal"])
 
-    # ── 3. Reason + create incidents (per anomaly group) ────────────────────
+    # ── 3. Reason + create incidents (one per run) ──────────────────────────
+    stage_order = list(manifest["batches"].keys())
+    open_by_key = _open_incident_index(store, dataset, run_id)
     incidents: List[Incident] = []
-    for group in group_related(all_anomalies):
+    for group in group_related(all_anomalies, stage_order):
+        # A symptom already tracked by an open incident is attached to it —
+        # a sustained fault must not open a new incident (and LLM call) per run.
+        group = _attach_to_open(group, open_by_key, store)
+        if not group:
+            continue
         incident = _build_incident(
-            group, dataset, run_id, reference_now, store, intent, memory_store, reporter
+            group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
+            allowed_stages=list(manifest["batches"].keys()),
+            pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
 
@@ -163,16 +184,95 @@ def process_run(
             except Exception:
                 logger.exception("Slack routing failed for incident %s", incident.incident_id)
 
+    # Recorded last: a run that stopped part-way isn't marked done, so live.py retries its day.
+    store.save_run(run_id, dataset, manifest.get("day"), bool(manifest.get("fault_injected")),
+                   rerun_of=manifest.get("rerun_of"))
+
     # ── 4. Auto-resolution sweep ────────────────────────────────────────────
-    if auto_resolve and memory_store is not None:
+    if auto_resolve:
         try:
-            resolved = check_auto_resolution(store, memory_store)
+            resolved = check_auto_resolution(store, memory_store, intent=intent)
             if resolved:
                 logger.info("Auto-resolved %d incident(s): %s", len(resolved), resolved)
         except Exception:
             logger.exception("Auto-resolution sweep failed")
 
     return incidents
+
+
+def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incident]:
+    """(stage, metric, direction) → open incident that saw it in the *previous* run.
+
+    Only a sustained symptom (consecutive runs) is attached; the same metric
+    recurring after a clean run is a new incident with its own diagnosis.
+    """
+    prev = [r for r in store.get_recent_run_ids(dataset, 3) if r != run_id][:1]
+    index: Dict[tuple, Incident] = {}
+    if not prev:
+        return index
+    for inc in store.get_open_incidents():
+        if inc.dataset == dataset:
+            for a in inc.anomalies:
+                if a.run_id == prev[0]:
+                    index.setdefault(_symptom_key(a), inc)
+    return index
+
+
+def _symptom_key(a: Anomaly) -> tuple:
+    """Same stage, metric and direction: a surge then a drop are two problems."""
+    return (a.stage, a.metric, a.deviation > 0)
+
+
+def _magnitude(a: Anomaly) -> float:
+    """Size of the symptom in the metric's own units when possible (z-scores drift)."""
+    num = (int, float)
+    if isinstance(a.observed, num) and isinstance(a.expected, num) and not isinstance(a.observed, bool):
+        return abs(float(a.observed) - float(a.expected))
+    return abs(float(a.deviation))
+
+
+def _worsened(a: Anomaly, inc: Incident) -> Optional[float]:
+    """How many times worse *a* is than the incident's worst matching symptom, if materially."""
+    seen = [x for x in inc.anomalies if _symptom_key(x) == _symptom_key(a)]
+    if not seen:
+        return None
+    worst = max(seen, key=_magnitude)
+    factor = _magnitude(a) / max(_magnitude(worst), 1e-9)
+    more_severe = max_severity([worst, a]) != max_severity([worst])
+    return round(factor, 2) if factor >= config.ESCALATION_FACTOR or more_severe else None
+
+
+def _attach_to_open(group: List[Anomaly], index: Dict[tuple, Incident], store) -> List[Anomaly]:
+    """Attach already-tracked anomalies to their open incident; return the rest.
+
+    A symptom that got materially worse (``ESCALATION_FACTOR`` × or a higher
+    severity) is not hidden in the old incident: it opens a new one, with a fresh
+    diagnosis and alert, marked ``escalated``.
+    """
+    fresh: List[Anomaly] = []
+    for a in group:
+        inc = index.get(_symptom_key(a))
+        if inc is None:
+            fresh.append(a)
+            continue
+        factor = _worsened(a, inc)
+        if factor is not None:
+            a.escalated = True
+            fresh.append(a)
+            log_event(store, event=AuditEvent.anomaly_detected, incident_id=inc.incident_id,
+                      detail={"metric": a.metric, "stage": a.stage, "run_id": a.run_id,
+                              "anomaly_id": a.anomaly_id, "escalated_from": inc.incident_id,
+                              "factor": factor})
+            continue
+        inc.anomalies.append(a)
+        reopened = inc.status == IncidentStatus.acted
+        if reopened:  # the executed action did not stop the fault
+            inc.status = IncidentStatus.awaiting_approval
+        store.update_incident(inc)
+        log_event(store, event=AuditEvent.anomaly_attached, incident_id=inc.incident_id,
+                  detail={"metric": a.metric, "stage": a.stage, "run_id": a.run_id,
+                          "reopened": reopened})
+    return fresh
 
 
 def _build_incident(
@@ -184,6 +284,8 @@ def _build_incident(
     intent: IntentConfig,
     memory_store,
     reporter: Optional[Reporter],
+    allowed_stages: Optional[List[str]] = None,
+    pipeline_version: str = "",
 ) -> Incident:
     """Assemble context, run reasoning, and persist one incident (spec §10)."""
     primary = group[0]
@@ -200,6 +302,9 @@ def _build_incident(
     recent = store.get_recent_metrics(dataset, stage, n=config.BASELINE_WINDOW)
     ops = store.get_ops_signals(run_id)
     schema_current = recent[0].schema_ if recent else []
+    ops_history = [o for st in dict.fromkeys(a.stage for a in group)
+                   for o in store.get_recent_ops(st, config.MIN_BASELINE * 2)
+                   if o.run_id != run_id]
 
     ctx = assemble_context(
         anomalies=group,
@@ -208,10 +313,13 @@ def _build_incident(
         operational=ops,
         schema_current=schema_current,
         similar_incidents=similar,
+        operational_history=ops_history,
+        code_version=pipeline_version,
     )
 
     report: Optional[ReasoningOutput] = None
     status = IncidentStatus.open
+    target_rewrite: Optional[Dict[str, str]] = None
 
     if reporter is not None:
         report, valid = reporter.generate_report(ctx)
@@ -219,6 +327,16 @@ def _build_incident(
             # Spec §7.6/§9: invalid LLM output → report_invalid + rules-only severity.
             status = IncidentStatus.report_invalid
             logger.warning("Incident for %s/%s marked report_invalid", dataset, stage)
+        elif report is not None:
+            # Trust boundary: the LLM's free-text target later names a warehouse
+            # table, so only a known pipeline stage may survive.
+            allowed = set(allowed_stages or [stage])
+            action = report.suggested_action
+            if action.type not in _NON_ACTIONABLE and action.target not in allowed:
+                target_rewrite = {"from": action.target[:200], "to": stage}
+                action.target = stage
+                logger.warning("LLM action target %r not a pipeline stage; using %r",
+                               target_rewrite["from"], stage)
 
     incident = Incident(
         incident_id=uuid.uuid4().hex[:12],
@@ -255,8 +373,10 @@ def _build_incident(
         incident_id=incident.incident_id,
         detail={
             "anomaly_count": len(group),
-            "severity": (report.severity.value if report else _max_severity(group).value),
+            "anomaly_ids": [a.anomaly_id for a in group],
+            "severity": (report.severity.value if report else max_severity(group).value),
             "status": incident.status.value,
+            **({"llm_target_rewritten": target_rewrite} if target_rewrite else {}),
         },
     )
     if report is not None:

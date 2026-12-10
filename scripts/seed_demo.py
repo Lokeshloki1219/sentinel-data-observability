@@ -31,12 +31,12 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from config import config
-from pipeline.flows import run_pipeline
-from intent.parser import load_intent
-from observability.store import SentinelStore
-from memory.store import MemoryStore
-from orchestrator import process_run
 from evaluation.run_experiments import FAULT_SCENARIOS
+from intent.parser import load_intent
+from memory.store import MemoryStore
+from observability.store import SentinelStore
+from orchestrator import process_run
+from pipeline.flows import run_pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("seed_demo")
@@ -61,9 +61,9 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
 
     reporter = None
     if use_llm:
-        from reasoning.reporter import Reporter
-        reporter = Reporter()
-        logger.info("LLM reporting enabled (model=%s)", config.ANTHROPIC_MODEL)
+        from reasoning.reporter import make_reporter
+        reporter = make_reporter()
+        logger.info("LLM reporting enabled (provider=%s, model=%s)", config.LLM_PROVIDER, reporter._model)
 
     slack = config.SLACK_WEBHOOK_URL  # empty string disables routing
 

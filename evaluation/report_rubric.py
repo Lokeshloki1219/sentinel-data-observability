@@ -7,8 +7,8 @@ Optionally uses an LLM-as-judge for automated evaluation.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from typing import Dict, List
 
 
 @dataclass

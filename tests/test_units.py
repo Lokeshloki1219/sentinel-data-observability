@@ -5,15 +5,14 @@ suite stays quick and deterministic.  Run with:  pytest tests/test_units.py
 """
 
 import sys
+
 sys.path.insert(0, ".")
 
-from schemas import ColumnSchema, Criticality, RunMetrics
-from observability.detection.statistical import compute_zscore, compute_psi, _DEGENERATE_Z
-from observability.detection.rules import _severity_from_deviation
-from schemas import SeverityLevel, ActionType, GateType
+from action.registry import BACKFILL_DEFINITION, get_action, is_blocked
 from governance.policy import evaluate_gate
-from action.registry import get_action, is_blocked
-
+from observability.detection.rules import _severity_from_deviation
+from observability.detection.statistical import compute_psi, compute_zscore
+from schemas import ActionType, ColumnSchema, Criticality, GateType, RiskTier, RunMetrics, SeverityLevel
 
 # ── schema hash (schemas.py) ───────────────────────────────────────────────
 
@@ -37,11 +36,12 @@ def test_zscore_normal_case():
     assert z > 3.0  # 10 is far above a low-mean, low-variance history
 
 
-def test_zscore_zero_variance_degenerate():
-    # Constant history but a different current value → maximal (finite) deviation.
+def test_zscore_zero_variance_uses_sigma_floor():
+    # Constant history: sigma floored at 1% of the mean → proportionate, finite z.
     z = compute_zscore(2000.0, [5000.0] * 6)
-    assert abs(z) == _DEGENERATE_Z
-    assert z < 0  # current is below the constant baseline
+    assert z == -60.0
+    # a 0.1% wobble on a constant series is not an anomaly
+    assert abs(compute_zscore(5005.0, [5000.0] * 6)) < 3
 
 
 def test_zscore_zero_variance_no_change():
@@ -68,10 +68,13 @@ def test_psi_identical_is_near_zero():
 # ── severity mapping (rules.py) ────────────────────────────────────────────
 
 def test_severity_scales_with_criticality():
-    # deviation 4 on a low-criticality dataset (mult 0.5) → score 2.0 → medium
-    assert _severity_from_deviation(4.0, Criticality.low) == SeverityLevel.medium
-    # same deviation on a critical dataset (mult 2.0) → score 8.0 → critical
-    assert _severity_from_deviation(4.0, Criticality.critical) == SeverityLevel.critical
+    # ratio = |deviation| / threshold; 1.2× threshold:
+    #   low (×0.75 → 0.9) → low, critical (×1.5 → 1.8) → high
+    assert _severity_from_deviation(1.2, Criticality.low) == SeverityLevel.low
+    assert _severity_from_deviation(1.2, Criticality.critical) == SeverityLevel.high
+    # a marginal z=3 breach (ratio 1.0) on a high dataset is not escalated
+    assert _severity_from_deviation(1.0, Criticality.high) == SeverityLevel.medium
+    assert _severity_from_deviation(3.0, Criticality.medium) == SeverityLevel.critical
 
 
 # ── gate policy (policy.py + registry.py) ──────────────────────────────────
@@ -85,7 +88,13 @@ def test_gate_safe_action_critical_dataset_escalates():
 
 
 def test_gate_medium_action_high_dataset_is_typed_confirmation():
-    assert evaluate_gate(get_action(ActionType.backfill), Criticality.high) == GateType.typed_confirmation
+    medium = get_action(ActionType.rerun_job).model_copy(update={"risk_tier": RiskTier.medium})
+    assert evaluate_gate(medium, Criticality.high) == GateType.typed_confirmation
+
+
+def test_unimplemented_backfill_is_blocked():
+    assert is_blocked(ActionType.backfill)
+    assert evaluate_gate(BACKFILL_DEFINITION, Criticality.high) == GateType.blocked
 
 
 def test_destructive_actions_are_not_registered():
@@ -99,12 +108,16 @@ def test_destructive_actions_are_not_registered():
 # ── extended coverage: validity / uniqueness / operational ─────────────────
 
 from datetime import datetime, timezone
-from schemas import (
-    IntentConfig, ColumnRange, NumericStats, RunMetrics, ColumnSchema,
-    OperationalSignals, JobStatus,
-)
-from observability.detection.rules import check_validity, check_uniqueness
+
 from observability.detection.operational import check_operational
+from observability.detection.rules import check_uniqueness, check_validity
+from schemas import (
+    ColumnRange,
+    IntentConfig,
+    JobStatus,
+    NumericStats,
+    OperationalSignals,
+)
 
 
 def _metrics(numeric_stats=None, duplicate_rate=0.0):
@@ -200,8 +213,11 @@ def test_evaluate_detection_units_are_per_run():
 # ── LLM contract failure path (no API tokens: client is mocked) ────────────
 
 from types import SimpleNamespace
+
 from reasoning.reporter import Reporter
-from schemas import Anomaly, CheckType as _CT, SeverityLevel as _SV, ReasoningContext
+from schemas import Anomaly, ReasoningContext
+from schemas import CheckType as _CT
+from schemas import SeverityLevel as _SV
 
 
 class _FakeMessages:

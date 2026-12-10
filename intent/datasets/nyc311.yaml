@@ -1,0 +1,44 @@
+# Sentinel IntentConfig — NYC 311 Service Requests (real data)
+# Source: NYC Open Data erm2-nwe9 (Socrata API). One run per complete NYC-local day.
+# Values below were measured on 2026-12-09 (18 Nov–6 Dec 2026: 9,185–12,487 rows/day);
+# revisit them after the first 30 days of runs.
+
+dataset: nyc311
+owner: data-engineering
+consumers:
+  - city-operations-analytics
+criticality: medium
+
+# created_date is NYC local time; the source attaches the zone at ingest.
+event_time_column: created_date
+# Run clock = end of the day; the last request of a full day is minutes before midnight.
+freshness_sla_minutes: 120
+
+key_columns:
+  - complaint_type
+  - agency
+  - borough
+  - open_data_channel_type
+
+accepted_null_pct:
+  unique_key: 0.0
+  created_date: 0.0
+  complaint_type: 0.0
+  agency: 0.0
+
+expected_volume:
+  min_rows: 5000
+  max_rows: 30000
+
+unique_key:
+  - unique_key
+
+# The raw stage's op signal carries the API fetch: retries above 2 mean the source is unstable.
+max_duration_seconds: 600
+max_retries: 2
+
+row_rules:
+  - name: closed_after_created         # a request can't be closed before it was opened
+    expr: "closed_date >= created_date"
+    where: "closed_date == closed_date"   # only closed requests (NaT != NaT)
+    max_violation_pct: 0.01

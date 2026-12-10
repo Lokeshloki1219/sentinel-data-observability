@@ -26,6 +26,19 @@ _NOTIFY_SEVERITIES: frozenset[SeverityLevel] = frozenset(
 )
 
 
+def _esc(text: str) -> str:
+    """Slack mrkdwn escaping (&, <, >) for untrusted text."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _severity(incident: Incident) -> SeverityLevel:
+    """LLM severity when there is a valid report, else the rules severity."""
+    if incident.report is not None:
+        return incident.report.severity
+    from observability.detection.engine import max_severity
+    return max_severity(incident.anomalies)
+
+
 def _build_blocks(incident: Incident) -> list[dict]:
     """Build Slack Block Kit blocks for an incident report.
 
@@ -33,12 +46,13 @@ def _build_blocks(incident: Incident) -> list[dict]:
     Slack ``chat.postMessage`` / webhook payload.
     """
     report = incident.report
-    severity = report.severity.value.upper() if report else "UNKNOWN"
-    root_cause = report.likely_root_cause if report else "N/A"
+    severity = _severity(incident).value.upper()
+    # LLM text is untrusted: escape it so it can't ping <!channel> or forge links.
+    root_cause = _esc(report.likely_root_cause) if report else "N/A (rules-only incident)"
     confidence = f"{report.confidence:.0%}" if report else "N/A"
     action_type = report.suggested_action.type.value if report else "none"
-    action_target = report.suggested_action.target if report else ""
-    evidence_lines = report.evidence if report else []
+    action_target = _esc(report.suggested_action.target) if report else ""
+    evidence_lines = [_esc(e) for e in report.evidence] if report else []
 
     # Severity → emoji mapping for quick visual scanning.
     emoji = ":rotating_light:" if severity == "CRITICAL" else ":warning:"
@@ -163,9 +177,8 @@ def send_incident_to_slack(
         return False
 
     # Guard: only notify for high/critical severity.
-    report_severity: Optional[SeverityLevel] = (
-        incident.report.severity if incident.report else None
-    )
+    # Rules-only / report_invalid incidents still alert on their rules severity.
+    report_severity: Optional[SeverityLevel] = _severity(incident)
     if report_severity not in _NOTIFY_SEVERITIES:
         logger.debug(
             "Incident '%s' severity '%s' does not meet Slack notification "

@@ -23,15 +23,7 @@ from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 from config import config
-from schemas import (
-    Anomaly,
-    IntentConfig,
-    OperationalSignals,
-    RunMetrics,
-    SeverityLevel,
-    SuppressionRule,
-)
-from observability.store import SentinelStore
+from observability.detection.operational import check_operational
 from observability.detection.rules import (
     check_distribution,
     check_freshness,
@@ -41,7 +33,15 @@ from observability.detection.rules import (
     check_validity,
     check_volume,
 )
-from observability.detection.operational import check_operational
+from observability.store import SentinelStore
+from schemas import (
+    Anomaly,
+    IntentConfig,
+    OperationalSignals,
+    RunMetrics,
+    SeverityLevel,
+    SuppressionRule,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,7 @@ def run_detection(
     store: SentinelStore,
     intent: IntentConfig,
     op: Optional[OperationalSignals] = None,
+    raw_out: Optional[List[Anomaly]] = None,
 ) -> List[Anomaly]:
     """Execute the full detection pipeline for one run.
 
@@ -69,6 +70,9 @@ def run_detection(
         The stage's operational signal.  When provided, operational checks
         (OOM/timeout/slow/retry) run in the *same* pass so all anomalies for
         the (dataset, stage) share one debounce/suppress/dedup cycle.
+    raw_out : list, optional
+        Receives the non-suppressed *raw* anomalies (before debounce).  A run
+        with any is kept out of future baselines by the caller.
 
     Returns
     -------
@@ -76,8 +80,10 @@ def run_detection(
         Escalated, de-duplicated anomalies ready for incident creation.
     """
     n = config.BASELINE_WINDOW  # default 30
+    # Baselines use only runs that raised no anomalies (no baseline poisoning);
+    # this also makes the schema "prev" the last known-good schema.
     history: List[RunMetrics] = store.get_recent_metrics(
-        metrics.dataset, metrics.stage, n
+        metrics.dataset, metrics.stage, n, baseline_only=True
     )
     prev_metrics = history[0] if history else None
 
@@ -99,7 +105,7 @@ def run_detection(
         raw_anomalies.append(schema_anom)
 
     raw_anomalies.extend(
-        check_distribution(metrics, history, intent.key_columns)
+        check_distribution(metrics, history, intent.key_columns, intent.criticality)
     )
 
     raw_anomalies.extend(check_validity(metrics, intent))
@@ -111,12 +117,15 @@ def run_detection(
     # Operational checks (OOM/timeout/slow/retry) — same pass so they share the
     # stage's debounce/suppress/dedup cycle.
     if op is not None:
-        ops_history = store.get_recent_ops(op.job_name, config.BASELINE_WINDOW)
+        ok_runs = {h.run_id for h in history}
+        ops_history = store.get_ops_for_runs(op.job_name, ok_runs)[: config.BASELINE_WINDOW]
         raw_anomalies.extend(
             check_operational(op, ops_history, metrics.dataset, intent)
         )
 
     if not raw_anomalies:
+        # A clean run breaks every streak — debounce means *consecutive* runs.
+        store.clear_anomaly_streaks(metrics.dataset, metrics.stage, keep_metrics=[])
         logger.debug(
             "No anomalies detected for %s/%s run=%s",
             metrics.dataset,
@@ -139,6 +148,8 @@ def run_detection(
     # ── 3. Suppress ────────────────────────────────────────────────────
     rules = store.get_active_suppressions(metrics.dataset)
     escalated = drop_suppressed(escalated, rules)
+    if raw_out is not None:
+        raw_out.extend(drop_suppressed(raw_anomalies, rules))
 
     # ── 4. Cost-control dedup ──────────────────────────────────────────
     escalated = _dedup(escalated)
@@ -150,6 +161,20 @@ def run_detection(
         metrics.stage,
     )
     return escalated
+
+
+_SEVERITY_RANK: Dict[SeverityLevel, int] = {
+    SeverityLevel.low: 0,
+    SeverityLevel.medium: 1,
+    SeverityLevel.high: 2,
+    SeverityLevel.critical: 3,
+}
+
+
+def max_severity(anomalies: List[Anomaly]) -> SeverityLevel:
+    """Highest ``severity_hint`` across *anomalies* (rules-only severity)."""
+    return max((a.severity_hint for a in anomalies), key=_SEVERITY_RANK.__getitem__,
+               default=SeverityLevel.low)
 
 
 # ── Debounce ───────────────────────────────────────────────────────────────
@@ -223,57 +248,21 @@ def drop_suppressed(
     anomalies: List[Anomaly],
     rules: List[SuppressionRule],
 ) -> List[Anomaly]:
-    """Remove anomalies that match an active suppression rule.
+    """Remove anomalies that an active (unexpired, in-scope) suppression rule covers.
 
-    A rule matches when **all** of the following are true:
-
-    * ``rule.match.metric`` equals ``anomaly.metric``  (or is ``"*"``).
-    * ``rule.match.check_type`` equals ``anomaly.check_type.value``
-      (or is ``"*"``).
-    * ``rule.effect`` is ``suppress``.
+    Matching semantics live in :func:`governance.suppression.rule_suppresses`.
     """
+    from governance.suppression import rule_suppresses  # lazy: avoid import cycle
+
     if not rules:
         return anomalies
-
     kept: List[Anomaly] = []
     for anomaly in anomalies:
-        suppressed = False
-        for rule in rules:
-            metric_match = (
-                rule.match.metric == anomaly.metric or rule.match.metric == "*"
-            )
-            type_match = (
-                rule.match.check_type == anomaly.check_type.value
-                or rule.match.check_type == "*"
-            )
-            if not (metric_match and type_match):
-                continue
-
-            if rule.effect.value == "suppress":
-                logger.info(
-                    "Suppressed anomaly %s by rule %s",
-                    anomaly.anomaly_id,
-                    rule.rule_id,
-                )
-                suppressed = True
-                break
-
-            # raise_threshold: drop the anomaly unless its deviation now
-            # exceeds the raised threshold carried in rule.param.
-            if rule.effect.value == "raise_threshold" and rule.param is not None:
-                if abs(anomaly.deviation) < rule.param:
-                    logger.info(
-                        "Anomaly %s below raised threshold %.3f (rule %s) — dropped",
-                        anomaly.anomaly_id,
-                        rule.param,
-                        rule.rule_id,
-                    )
-                    suppressed = True
-                    break
-
-        if not suppressed:
+        hit = next((r for r in rules if rule_suppresses(r, anomaly)), None)
+        if hit is not None:
+            logger.info("Suppressed anomaly %s (%s) by rule %s", anomaly.anomaly_id, anomaly.metric, hit.rule_id)
+        else:
             kept.append(anomaly)
-
     return kept
 
 
@@ -285,13 +274,6 @@ def _dedup(anomalies: List[Anomaly]) -> List[Anomaly]:
 
     When duplicates exist the one with the highest severity wins.
     """
-    _SEVERITY_RANK: Dict[SeverityLevel, int] = {
-        SeverityLevel.low: 0,
-        SeverityLevel.medium: 1,
-        SeverityLevel.high: 2,
-        SeverityLevel.critical: 3,
-    }
-
     best: Dict[Tuple[str, str, str], Anomaly] = {}
     for a in anomalies:
         key = (a.dataset, a.metric, a.run_id)
@@ -306,12 +288,15 @@ def _dedup(anomalies: List[Anomaly]) -> List[Anomaly]:
 # ── Grouping ───────────────────────────────────────────────────────────────
 
 
-def group_related(anomalies: List[Anomaly]) -> List[List[Anomaly]]:
-    """Group anomalies by ``(dataset, stage, run_id)``.
+def group_related(
+    anomalies: List[Anomaly], stage_order: Optional[List[str]] = None
+) -> List[List[Anomaly]]:
+    """Group anomalies by ``(dataset, run_id)`` — one incident per run.
 
-    Multiple metric deviations from the same dataset / stage / run are
-    bundled into a single group so the downstream incident-creation step
-    can treat them as one logical event.
+    A single fault surfaces at every stage it flows through; splitting it per
+    stage produced N incidents and N LLM calls for one root cause.  Within a
+    group anomalies are ordered by *stage_order* (pipeline order), so
+    ``group[0]`` is the most upstream symptom and names the incident's stage.
 
     Returns
     -------
@@ -319,7 +304,8 @@ def group_related(anomalies: List[Anomaly]) -> List[List[Anomaly]]:
         Each inner list is a group that will become one
         :class:`~schemas.Incident`.
     """
-    groups: Dict[Tuple[str, str, str], List[Anomaly]] = defaultdict(list)
+    groups: Dict[Tuple[str, str], List[Anomaly]] = defaultdict(list)
     for a in anomalies:
-        groups[(a.dataset, a.stage, a.run_id)].append(a)
-    return list(groups.values())
+        groups[(a.dataset, a.run_id)].append(a)
+    order = {s: i for i, s in enumerate(stage_order or [])}
+    return [sorted(g, key=lambda a: order.get(a.stage, len(order))) for g in groups.values()]

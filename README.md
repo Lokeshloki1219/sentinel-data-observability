@@ -2,13 +2,14 @@
 
 [![tests](https://github.com/Lokeshloki1219/sentinel-data-observability/actions/workflows/tests.yml/badge.svg)](https://github.com/Lokeshloki1219/sentinel-data-observability/actions/workflows/tests.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![python: 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](pyproject.toml)
+[![python: 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
 
 **An LLM-powered agentic data-pipeline observability system.**
 
 Sentinel sits alongside a running data pipeline and watches **two signal streams together** —
 the **data** produced by each run and the **operational state** of the pipeline jobs. It
-detects anomalies without hand-written rules, uses an LLM to **correlate symptoms with
+detects anomalies with rule-based and statistical checks (z-score, PSI, SLAs) driven by a
+declarative per-dataset **intent** file, uses an LLM to **correlate symptoms with
 causes** into a structured incident report, and — for a small set of safe, reversible
 actions — executes a fix **only after explicit human approval**. Every incident, decision,
 and outcome is remembered, so diagnoses improve over time.
@@ -68,8 +69,9 @@ how a real orchestrator (Prefect / Airflow / Spark) exposes them. (Validity, uni
 operational checks **extend** the spec's normative five — additively and opt-in via Intent.)
 
 **The differentiator — correlation:** when an upstream job failure *causes* a downstream data
-fault, Sentinel flags both and the LLM attributes `caused_by = upstream_job` / `infrastructure`,
-drawing the "caused‑by" link in the live flow graph.
+fault, Sentinel flags both, groups them into one incident (most upstream stage first) and gives
+the LLM every symptom plus the jobs' operational signals, so it can name the failing job rather
+than the data. How well it *labels* that cause is measured below, and is currently the weak spot.
 
 **Out of scope** (documented, not built): streaming‑runtime failures (backpressure, poison
 pills, rebalance storms), orchestration‑*engine* problems (circular DAGs), and subtle in‑range
@@ -109,13 +111,13 @@ flowchart LR
 ## Quick start
 
 ```bash
-# 1. Create the environment and install (Python 3.11)
+# 1. Create the environment and install (Python 3.11 or 3.12)
 python -m venv .venv
-.venv\Scripts\activate
-pip install -e .            # add ".[gpu]" for CUDA-accelerated embeddings
+.venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
+pip install -e ".[dev]"     # add ",viz" to regenerate the charts
 
 # 2. (optional) configure — only needed for LLM reports / Slack
-copy .env.example .env      # set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
+copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
 
 # 3. Seed the live dashboard DB (no API key needed)
 python scripts/seed_demo.py --fresh
@@ -124,9 +126,54 @@ python scripts/seed_demo.py --fresh
 streamlit run dashboard/app.py
 ```
 
+**Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
+`GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
+reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached
+separately and its results record the model. **Gemini scores are for development only:**
+they don't predict Claude's, and every published number in this README is from Claude.
+Free-tier quotas are small and per model (`gemini-3.5-flash` allowed only 20 requests a
+day), so the default is `gemini-3.5-flash-lite`, and `--samples 1` makes a dev eval about
+33 calls instead of 77. Switch back with `SENTINEL_LLM_PROVIDER=claude`. On the free tier Google may use prompts to
+improve its models, so send only synthetic or non-sensitive data through it.
+
 The dashboard shows the **health timeline**, an **incident feed** with the report and
-**Approve / Reject (reason-coded) / Modify / Snooze** controls plus an action preview, and
-the **audit log**.
+**Approve / Reject (reason-coded) / Modify / Snooze / Undo** controls plus an action preview
+(a real dry run: how many rows would move), and the **audit log** with a hash-chain integrity
+check.
+
+**What "Approve" does.** Approving runs the action (quarantine or a real re-run of that day)
+after any required typed confirmation. A successful action moves the incident to **acted**,
+not resolved: it is marked **resolved** only when the following runs show every anomaly in it
+has cleared, judged by the same detection rules. A failed action leaves the incident awaiting
+approval and is audited as `action_failed`. If the same symptom shows up again in the next run,
+the action did not stop the fault and the incident goes back to awaiting approval. Only a re-run
+is credited as a working fix (`fix_worked`); clean runs after a quarantine show that the source
+recovered, not that the quarantine fixed it. Quarantining a stage also moves that run's rows
+in every stage derived from it. Quarantine can be undone; a re-run cannot.
+
+**Repeats, escalation and "Not a problem".** A symptom that continues on the next run is added
+to its open incident, with no new alert. If it gets materially worse (2× the size, or a
+higher severity), it opens a new incident with a fresh diagnosis, marked `escalated` and
+linked to the old one in the audit log. Marking an incident *Not a problem* creates a 30-day
+rule. The rule limits the metric's actual value, not its score: dismissing a +25% surge
+(12,500 rows on a 10,000 baseline) silences surges up to 13,750 rows, never a bigger surge
+and never a drop.
+
+## Security and operations
+
+- **Action targets are allow-listed.** An action may only name a pipeline stage. LLM output
+  is treated as untrusted data and an off-list target is replaced by the incident's stage
+  (and recorded in the audit log). Quarantine/restore are single transactions.
+- **Operator identity.** Every decision needs an operator name, recorded in the resolution
+  and audit log. Set `SENTINEL_DASHBOARD_PASSWORD` to put the dashboard behind a shared
+  password. This is a gate for a local or small-team deployment, not per-user auth: put
+  a real SSO proxy in front for anything shared.
+- **Tamper-evident audit log.** Each entry stores the SHA-256 of the previous entry; the
+  Audit tab verifies the chain. It detects edits and deletions inside the log, not truncation
+  of its tail (that needs an external anchor).
+- **One writer at a time.** DuckDB allows a single writing process. Don't run
+  `seed_demo.py` / the evaluation against `data/sentinel.duckdb` while the dashboard has it
+  open; the store reports a clear error if the file is locked.
 
 ## Evaluation
 
@@ -161,19 +208,107 @@ The precision/recall/F1 **vs. z-threshold** curve makes the operating point a vi
 every run; after one `not_a_problem` creates a `SuppressionRule` via the governance path, the
 false-positive rate for that pattern drops **1.0 → 0.0** (`fp_trend = [1,0,0,0,0,0]`).
 
-**LLM reasoning** (`run_experiments --use-llm`, Sonnet — `data/eval_results_llm.json`):
+**LLM reasoning** (`run_experiments --use-llm`, `claude-sonnet-4-6` — `data/eval_results_llm.json`).
+11 fault scenarios × 3 samples = 33 reports; 95% Wilson intervals; rubric scores are mean ± std
+over the 3 samples:
 
 | Metric | Result |
 |---|---|
-| **Root-cause attribution** (overall) | **0.82** — `caused_by` matches ground truth |
-| **Attribution on operational-cause faults** | **1.00** — correctly blames the upstream job / infra, not the data |
-| **Report-quality rubric** (avg) | **0.77** (root-cause 0.82 · severity 1.00 · confidence-calibration 0.82 · action-appropriateness 0.36) |
-| **Memory-ablation lift** | **+0.05** (0.77 with-memory vs 0.72 without) — retrieval helps, mainly via better action selection |
+| **Root-cause attribution** (overall) | **0.82** (27/33), CI [0.66, 0.91] |
+| By cause | data_source 1.00 · schema_change 1.00 · upstream_job 1.00 · infrastructure 1.00 · pipeline_logic **0.00** |
+| **Attribution on operational-cause faults** | **3/3**, CI [0.44, 1.00] |
+| **Report-quality rubric** (avg) | **0.81 ± 0.01** (root-cause 0.82 · severity 1.00 · evidence 1.00 · confidence-calibration 0.82 · action 0.52 ± 0.05) |
+| **Memory-ablation lift** | **−0.05 ± 0.01** (0.81 with memory vs 0.86 without): root-cause equal (0.82), action worse with memory (0.52 vs 0.73) |
 
-Honest reads: operational-cause **attribution is the standout (1.00)** — the cross-signal RCA
-works. Action-appropriateness (0.36) is the weakest link (the model often proposes `manual`
-where the rubric wants a concrete action), and the memory lift is **modest but positive** on
-this small corpus.
+All 33 reports came back (`missing_reports = 0`).
+
+**What changed since the 0.45 run.** The prompt now defines each `caused_by` category
+(classify the trigger, not the remedy: an OOM is `infrastructure` even if the fix is code).
+That moved schema changes, OOM/timeout/retry storms and upstream failures from 0% to 100%.
+
+**Why `pipeline_logic` scored 0/6, and the fix.** The test was wrong, not just the model: both
+"pipeline bugs" (a ×10 unit bug, duplicated rows) were injected into the raw batch *before*
+the pipeline ran, so every stage showed them and the evidence really said "the source sent
+this". Now a pipeline bug is injected inside a transform stage (`FaultSpec.params["at_stage"]`),
+the same fault on the raw batch is labelled `data_source`, and each report carries
+`signal_digest.origin` — where the symptom first appears, e.g. *"first appears at
+cleaned_typed; upstream stages raw_transactions show no anomaly"* — plus a LINEAGE rule in the
+prompt. The held-out set gained two raw-delivered twins, so always answering one way can't score.
+
+Free quick check (`gemini-3.5-flash-lite`, **1 sample per scenario**, development only):
+measured set **0.91** (10/11, pipeline_logic 1/2), held-out set **0.92** (12/13, pipeline_logic
+2/2 and both raw twins correctly `data_source`). The remaining miss is the ×10 bug at
+`cleaned_typed`: the evidence said "first appears at cleaned_typed" and flash-lite still
+answered `data_source`. **The Claude numbers in the table above predate this change**; they
+need a re-run before they describe the current prompt.
+
+**Memory doesn't help yet.** With past incidents in the prompt, root cause is unchanged and
+the suggested action gets worse: the model copies the action from a precedent that doesn't fit.
+Treat memory as unproven until it beats the no-memory arm.
+
+**Held-out check, not finished (Claude).** `--scenarios heldout` runs 13 variants written after the
+definitions (other magnitudes, columns, stages, a column rename, and the two raw-delivered
+twins). The first Claude attempt stopped after 33 of 77 calls when the API account ran out of
+credit. The lineage change altered the system prompt, which is part of the cache key, so a
+Claude re-run starts fresh. Answers are cached in `data/llm_cache`, so an interrupted run
+resumes without paying again. Until it completes, the 0.82 above may be tuned to these scenarios.
+
+### Silent bad data: what reaches the client
+
+The faults above all break something visible: schema, volume, freshness or a declared rule.
+The harder case is data that passes all of that and is still wrong.
+`python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
+
+Results with the client rules in `intent/datasets/transactions.yaml` (see below):
+
+| Fault | Steady volume | ±20% daily volume | Caught by |
+|---|---|---|---|
+| Balance arithmetic broken (20% rows) | ✅ | ✅ | rule `orig_balance_consistent` + drift |
+| Zeros written instead of nulls (15%) | ✅ | ✅ | rule `orig_balance_consistent` + drift |
+| Unit bug on 30% of amounts | ✅ | ✅ | both balance rules + drift on `amount` |
+| Dest balance columns swapped | ✅ | ✅ | rule `dest_balance_consistent` |
+| TRANSFER relabelled PAYMENT | ✅ | ✅ | drift on `type` |
+| Fraud labels all zero | ✅ | ✅ | `mean_range.isFraud`, rule `flagged_implies_fraud` |
+| Amounts rounded to 1,000 | ✅ | ✅ | both balance rules |
+| Negative balances (5%) | ✅ | ✅ | rule `balances_non_negative` + drift |
+| 5% of rows silently lost | ✅ | ❌ | volume z-score |
+| 10% near-duplicates that dodge the unique key | ✅ | ❌ | volume z-score |
+| **Total** | **10/10** | **8/10** | |
+
+Before the client rules existed this was 7/10 and 5/10: the swap, the lost labels and the
+rounding all passed. Read it this way. Statistical drift catches faults that move a watched
+column's distribution, but it can't tell "shifted" from "wrong". The rules are what catch
+meaning ("balances no longer add up") and they report by name. What still passes is a small
+loss of rows or near-duplicates hidden inside normal volume noise; catching those needs a
+source-side row count to reconcile against, which the demo pipeline doesn't have. And the
+probe only checks faults we thought of: anything a contract doesn't state is still unchecked.
+
+### Client rules in the data contract
+
+The intent file can state what the *client* expects, not just shape and volume:
+
+```yaml
+row_rules:            # pandas expression per row; fraction of rows breaking it ≤ max_violation_pct
+  - name: dest_balance_consistent
+    expr: "abs(newbalanceDest - oldbalanceDest - amount) <= 250"
+    max_violation_pct: 0.001
+  - name: flagged_implies_fraud
+    expr: "isFlaggedFraud <= isFraud"
+    where: "type == 'TRANSFER'"   # optional: only rows matching this are checked
+accepted_values:
+  type: [CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER]
+mean_ranges:          # batch-level: e.g. the fraud label rate
+  isFraud: {min: 0.001, max: 0.05}
+event_time_column: step   # optional; never guessed from column names
+```
+
+A broken rule is a `validity` anomaly named `rule.<name>` with severity at least *high*. It
+bypasses the baseline, so it fires on the first bad run. A rule that can't be evaluated
+(bad syntax) is reported as a finding, not skipped silently. A contract entry naming a
+column the dataset has never had (a typo such as `amout`) raises `contract.unknown_column`,
+which names each bad entry and stays open until the file is fixed. A column that existed and
+then disappeared is reported by the schema check instead. Rules are pandas expressions over
+one batch, so the intent file is trusted config: only the data owner should edit it.
 
 ### Differential diagnosis (not generic fixes)
 
@@ -199,8 +334,12 @@ pytest -q
 ```
 
 Covers the end-to-end control loop, the action/governance round-trip
-(quarantine + undo, suppression, gating, debounce), and fast unit tests for the core
-primitives (schema hash, z-score, PSI, severity mapping, gate policy).
+(quarantine + undo, suppression, gating, debounce), fast unit tests for the core
+primitives (schema hash, z-score, PSI, severity mapping, gate policy), and
+`tests/test_audit_fixes.py`: one regression test per audit finding (target allow-list,
+transaction rollback, audit-chain tampering, auto-resolution, scoped suppression, one
+incident per run, baseline exclusion, reporter failure modes, Slack escaping). CI runs
+`ruff check .` and `pytest` on Python 3.11 and 3.12.
 
 ## Dataset
 
@@ -208,14 +347,88 @@ The pipeline generates **synthetic PaySim** mobile-money transactions in
 [`pipeline/ingest.py`](pipeline/ingest.py) (deterministic per `day`) — no download required.
 Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_scoring_features`.
 
+## Real-world data
+
+Two public sources, no API keys, run through the same `process_run` as the demo
+(contracts: [`nyc311.yaml`](intent/datasets/nyc311.yaml), [`wiki_rc.yaml`](intent/datasets/wiki_rc.yaml)):
+
+- **NYC 311 Service Requests** (NYC Open Data `erm2-nwe9`): daily batch, one run per complete
+  NYC-local day. The feed lags about 2 days and loads in chunks, so a day is processed only once
+  the next day holds at least half a normal day.
+- **Wikimedia `recentchange`** (public Server-Sent Events, ~43 edits/s): live stream, one run per
+  60 s wall-clock window. Only event type, wiki, namespace, bot/minor flags, page lengths and
+  timestamps are stored: never user names (IP addresses for anonymous edits), titles or comments.
+
+```bash
+# Each dataset/period gets its own DB: baselines are the newest 30 runs, so mixing periods would compare unrelated days.
+SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --from 2026-10-08 --to 2026-12-06
+SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --watch     # hourly: new days + overdue alerts
+SENTINEL_DB_URL=data/wiki.duckdb python scripts/live.py wiki_rc --window 60 --minutes 30
+SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --report    # alerts per run/check + data/real_alerts_nyc311.csv
+python scripts/live.py nyc311 --from 2026-11-01 --to 2026-11-01 --fault column_null:complaint_type  # labelled test fault
+```
+
+`--llm` adds an LLM report per new incident (off by default). Re-running a range adds no runs.
+API 503s are retried and counted as the ingest job's retries.
+
+**What it found** (run on 9 Dec 2026). The alerts were **not judged** by a person: the numbers
+below are alert rates, not false-alarm rates (the CSV has an empty `verdict` column for that).
+
+| Run | Days | Incidents | What they were |
+|---|---|---|---|
+| 2026-10-08 … 12-06 | 60 | 14 (0.23/day) | **Source renamed a category**: `HEAT/HOT WATER` → `Heat/Hot Water` between 22 Nov and 1 Dec (critical shift 24–26 Nov). Heating-season cold snaps (12–13 Nov). 6 weekend shifts (5 in complaint mix, 1 in agency). Slow ingests on 4 days (Socrata 503 retries; 2 of them also weekend shifts). 1 day with 2% of requests closed before they were opened. |
+| Wikimedia stream, 30 × 60 s windows | 30 | 0 | 2,022–3,265 events per window, 0.07–0.25 s to process each. Wikimedia dropped the connection once; the stream resumed from the last event id with no gap and no duplicate alert. |
+| Hurricane Ida replay, 2021-07-25 … 09-08 | 46 | 12 (0.26/day) | **Ida caught on both days**: 1 Sep, complaint mix shifts to Sewer (16%); 2 Sep, volume 15,205 vs ~9,188 expected (both critical). 9 weekend complaint-mix shifts. 1 day with 1.04% of requests closed before they were opened. |
+
+Known limits:
+- **Weekends:** baselines don't know weekdays from weekends, so weekend noise complaints are the
+  largest group of alerts (15 of 26). Comparing each day with the same weekday is the next fix.
+- **Overdue days:** `--watch` records one `late-YYYY-MM-DD` run when a day is still not complete
+  at D+4 12:00 NYC. That incident closes after 3 later clean runs, even if D itself arrives later;
+  D is still processed when it arrives. A late D is checked against a baseline that includes the
+  days after it.
+- **Reproducing the numbers:** downloaded days are cached in `data/real/nyc311/`. A replay from
+  the cache into a fresh DB gives 11 incidents for 2026, not 14: the slow-ingest alerts need a slow
+  download, and the baselines shift slightly without them.
+- **Test faults on past days:** `--fault` on a day that already has 3 later runs in the DB shows as
+  resolved at once, because auto-resolution finds those later clean runs. Use a scratch DB copy.
+- **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are
+  re-processed with `scripts/live.py`. The health page shows the demo data only.
+- **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id
+  and replays what was missed. Replays are de-duplicated, but they all land in one window, so
+  that window is larger than normal.
+
 ## Environment variables
 
 | Variable | Required for | Default |
 |----------|--------------|---------|
 | `ANTHROPIC_API_KEY` | LLM reasoning (`--use-llm`) | — |
 | `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
-| `SENTINEL_DB_URL` | warehouse location | `data/sentinel.duckdb` |
+| `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
+| `SENTINEL_LLM_PROVIDER` | `claude` or `gemini` (development only) | `claude` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash-lite` |
+| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the project root) | `data/sentinel.duckdb` |
+| `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
+| `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `SENTINEL_ENV` | `dev` / `eval` | `dev` |
+| `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
+| `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
+
+## Limitations
+
+- **Evaluation is synthetic.** The evaluation numbers come from a synthetic PaySim-style generator
+  and injected faults. The real-data runs above report alert rates whose alerts were not judged.
+- **Small evaluation.** 11 labelled fault scenarios; the confidence intervals are wide, and
+  the report-quality rubric is a keyword heuristic, not human grading.
+- **Single process, single dataset in the demo.** DuckDB is single-writer and the dashboard
+  is a Streamlit app, not a multi-user service.
+- **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's own
+  re-run). `backfill` is defined but blocked until it has an executor.
+- **Only what the contract states is checked.** Client rules catch meaning-level faults
+  (see *Silent bad data*: 8/10 under realistic noise), but someone has to write them. A
+  small loss of rows or near-duplicates inside normal volume noise still pass.
+- **Freshness needs a timestamp.** If a batch carries no event time, freshness is reported
+  as unknown and that check is skipped.
 
 ## Docs
 
