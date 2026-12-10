@@ -81,9 +81,9 @@ def _preview_quarantine_batch(target: str, dataset: str) -> PreviewResult:
             f"'{dataset}') to '{target}_quarantine' in one transaction."
         ),
         estimated_effect=(
-            f"Consumers of '{target}' no longer see the affected rows.  Rows "
-            f"already derived into downstream stage tables are NOT removed.  "
-            f"The rows are preserved and can be restored with Undo."
+            f"Consumers of '{target}' and of every stage derived from it no "
+            f"longer see this run's rows: they move to each stage's quarantine "
+            f"table, are preserved, and can be restored with Undo."
         ),
         reversible=True,
         risk_tier=RiskTier.safe,

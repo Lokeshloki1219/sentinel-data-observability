@@ -239,6 +239,7 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
     confirming = sum(1 for i in incidents if i.status == IncidentStatus.acted)
     runs = store.get_recent_run_ids("transactions", 1000)
     intact, _ = verify_audit_chain(store)
+    unchained = store.count_unchained_audit_rows()
 
     def kpi(label, value, hint, color="#f1f5f9"):
         return (f'<div class="sn-kpi"><div class="l">{_e(label)}</div>'
@@ -252,7 +253,8 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
         + kpi("Critical", critical, "among those needing attention", "#ef4444" if critical else "#f1f5f9")
         + kpi("Confirming a fix", confirming, f"waiting for {config.AUTO_RESOLVE_K} clean runs")
         + kpi("Runs observed", len(runs), "transactions pipeline")
-        + kpi("Audit log", "Intact" if intact else "BROKEN", "hash chain verified on load",
+        + kpi("Audit log", "Intact" if intact else "BROKEN",
+              f"{unchained} older entries not verifiable" if unchained else "hash chain verified on load",
               "#22c55e" if intact else "#ef4444")
         + "</div>",
         unsafe_allow_html=True,
@@ -841,9 +843,12 @@ def _render_audit_log(store: SentinelStore):
 
     intact, broken_at = verify_audit_chain(store)
     if intact:
-        st.success("Hash chain intact: no entry has been edited or removed.", icon="🔒")
+        st.success("Hash chain intact: no chained entry has been edited or removed.", icon="🔒")
     else:
         st.error(f"Hash chain BROKEN at entry #{broken_at}: the log was modified.", icon="🚨")
+    if unchained := store.count_unchained_audit_rows():
+        st.warning(f"{unchained} older entries were written before the hash chain existed; "
+                   "they can't be verified.", icon="⚠️")
 
     if not rows:
         st.info("No audit entries yet.")

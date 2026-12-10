@@ -122,6 +122,21 @@ def test_audit_chain_detects_deleted_row():
     assert verify_audit_chain(s)[0] is False
 
 
+def test_audit_rows_from_before_the_chain_are_counted_as_unverified():
+    s = SentinelStore(":memory:")
+    # a row written by a pre-chain version: the migration added seq/prev_hash/hash as NULL
+    s.conn.execute("INSERT INTO audit_log (entry_id, ts, incident_id, event, actor, detail) "
+                   "VALUES ('old', now(), NULL, 'anomaly_detected', 'system', '{}')")
+    log_event(s, AuditEvent.anomaly_detected, detail={"i": 1})
+    assert verify_audit_chain(s) == (True, None)  # the chained part is intact...
+    assert s.count_unchained_audit_rows() == 1    # ...and the dashboard is told one row is outside it
+
+
+def test_quarantine_preview_says_downstream_rows_move_too():
+    effect = preview_action(ActionType.quarantine_batch, "enriched", "transactions").estimated_effect
+    assert "NOT removed" not in effect and "every stage derived from it" in effect
+
+
 def test_llm_target_is_sanitized_at_trust_boundary():
     from intent.parser import load_intent
     from orchestrator import process_run

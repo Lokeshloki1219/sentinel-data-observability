@@ -518,6 +518,10 @@ class SentinelStore:
         )
         return [{"seq": s, "detail": d, "prev_hash": p, "hash": h} for s, d, p, h in rows]
 
+    def count_unchained_audit_rows(self) -> int:
+        """Rows written before the hash chain existed (seq NULL): the chain can't vouch for them."""
+        return self._fetchall("SELECT count(*) FROM audit_log WHERE seq IS NULL")[0][0]
+
     def get_audit_rows(self, limit: int = 100) -> list:
         """Newest audit rows for display: (entry_id, ts, incident_id, event, actor, detail)."""
         return self._fetchall(
