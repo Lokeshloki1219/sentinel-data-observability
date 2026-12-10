@@ -164,6 +164,7 @@ def _process_run(
 
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
+    current: Dict[str, Any] = {}  # this run's metrics per stage, for the incident context
     for stage_name, batch in manifest["batches"].items():
         metrics = compute_metrics(
             run_id=run_id,
@@ -182,6 +183,7 @@ def _process_run(
         op_sig = manifest.get("operational_signals", {}).get(stage_name)
         raw: List[Anomaly] = []
         anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw, probe=probe)
+        current[stage_name] = metrics
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
         # Anomalous runs stay out of future baselines (no baseline poisoning).
@@ -206,7 +208,7 @@ def _process_run(
     # ── 1b. Contract entries that name no real column (typos) ───────────────
     known = {c for b in manifest["batches"].values() for c in b.columns} | store.known_columns(dataset)
     typos = unknown_columns(intent, known)
-    if typos:
+    if typos and manifest["batches"]:  # a signals-only run has no stage to pin it to
         first = next(iter(manifest["batches"]))
         logger.warning("Data contract for %s names unknown columns: %s", dataset, typos)
         all_anomalies.append(Anomaly(
@@ -231,7 +233,7 @@ def _process_run(
             continue
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
-            allowed_stages=list(manifest["batches"].keys()),
+            current=current, allowed_stages=list(manifest["batches"].keys()),
             pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
@@ -339,6 +341,7 @@ def _build_incident(
     intent: IntentConfig,
     memory_store,
     reporter: Optional[Reporter],
+    current: Optional[Dict[str, Any]] = None,
     allowed_stages: Optional[List[str]] = None,
     pipeline_version: str = "",
 ) -> Incident:
@@ -354,7 +357,10 @@ def _build_incident(
         except Exception:
             logger.exception("Memory retrieval failed for anomaly %s", primary.anomaly_id)
 
-    recent = store.get_recent_metrics(dataset, stage, n=config.BASELINE_WINDOW)
+    # This run first, then the eligible runs of earlier periods (a re-run shares its period
+    # with the attempt it replaced, so "newest by time" can't tell them apart).
+    now = [current[stage]] if current and stage in current else []
+    recent = now + store.get_metrics_before(dataset, stage, reference_now, config.BASELINE_WINDOW - len(now))
     ops = store.get_ops_signals(run_id)
     schema_current = recent[0].schema_ if recent else []
     ops_history = [o for st in dict.fromkeys(a.stage for a in group)

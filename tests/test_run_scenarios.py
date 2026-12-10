@@ -24,7 +24,14 @@ from observability.store import SentinelStore  # noqa: E402
 from orchestrator import observe_run, process_run  # noqa: E402
 from pipeline.faults import FaultSpec  # noqa: E402
 from pipeline.flows import reference_now_for_day, run_pipeline, run_stages  # noqa: E402
-from schemas import Anomaly, CheckType, IncidentStatus, SeverityLevel  # noqa: E402
+from schemas import (  # noqa: E402
+    Anomaly,
+    CheckType,
+    IncidentStatus,
+    JobStatus,
+    OperationalSignals,
+    SeverityLevel,
+)
 from tests import old_db, test_real_sources  # noqa: E402
 
 _SIZES = test_real_sources._SIZES
@@ -190,6 +197,14 @@ def test_18_observe_run_periods_and_defaults():
         observe_run(s, PAYSIM, period_end=datetime(2024, 1, 3), stages=stages)
 
 
+def test_18a_signals_only_run_on_a_new_dataset():
+    s = SentinelStore(":memory:")
+    when = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    sig = OperationalSignals(run_id="", job_name="load", status=JobStatus.success, started_at=when)
+    assert observe_run(s, "nyc311", period_end=when, signals=[sig]) == []
+    assert s.count_runs("nyc311") == 1
+
+
 def test_19_superseded_failed_attempt_is_never_counted():
     s = SentinelStore(":memory:")
     clean_days(s, range(7))
@@ -278,6 +293,16 @@ def test_11_13_old_file_upgrades_in_place(old_311, fake_311):
     fake_311[START + timedelta(days=9)] = _SIZES[9]  # day 8 is complete once day 9 starts
     assert live.process_311_range(s, intent, START + timedelta(days=8), START + timedelta(days=8)) == 1
     assert s.get_audit_rows(5), "the audit tab reads TIMESTAMPTZ values (pytz installed)"
+    # The upgrade keeps the order the runs happened: D2's real run came before its test fault.
+    assert [p for p, in s._fetchall("SELECT probe FROM runs WHERE period_end = ? ORDER BY seq",
+                                    [rs.day_end_utc(START + timedelta(days=2))])] == [False, True]
+
+
+def test_11a_old_file_first_opened_in_another_zone(old_311, monkeypatch):
+    old_db.in_chicago(monkeypatch, "UTC")  # e.g. a Docker container
+    s = SentinelStore(old_311)
+    assert s._fetchall("SELECT COUNT(*) FROM audit_log WHERE ts <> "
+                       "CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ)")[0][0] == 0
 
 
 def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkeypatch):

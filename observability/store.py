@@ -47,8 +47,11 @@ _ELIGIBLE = "COALESCE(r.probe, FALSE) = FALSE AND COALESCE(r.superseded, FALSE) 
 # Moments, not wall times: TIMESTAMP columns made DuckDB store the computer's local time.
 _TZ_COLUMNS = [
     ("run_metrics", "ts_run", "CAST(json_extract_string(data, '$.ts_run') AS TIMESTAMPTZ)"),
-    ("audit_log", "ts", "CAST(ts AS TIMESTAMPTZ)"),  # written in this computer's zone
-    ("resolution_log", "decided_at", "CAST(decided_at AS TIMESTAMPTZ)"),
+    # The JSON copies hold the true UTC time; the column cast (this computer's zone) is the fallback.
+    ("audit_log", "ts",
+     "COALESCE(CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ), CAST(ts AS TIMESTAMPTZ))"),
+    ("resolution_log", "decided_at",
+     "COALESCE(CAST(json_extract_string(data, '$.decided_at') AS TIMESTAMPTZ), CAST(decided_at AS TIMESTAMPTZ))"),
 ]
 
 
@@ -313,7 +316,8 @@ class SentinelStore:
             # Old placeholders, and test faults beside real data (PaySim fault days are the demo's data).
             probe = r[0].startswith("late-") or (bool(r[3]) and r[1] != "transactions")
             todo.append((period(r[0]), probe, r))
-        todo.sort(key=lambda t: (t[0] or never, not t[1], depth(t[2]), t[2][6] or never, t[2][0]))
+        # Within a period, in the order the runs happened (a test fault usually replays a stored day).
+        todo.sort(key=lambda t: (t[0] or never, depth(t[2]), t[2][6] or never, t[2][0]))
 
         seq = self._fetchall("SELECT COALESCE(MAX(seq), 0) FROM runs")[0][0]
         touched = set()

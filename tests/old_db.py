@@ -12,15 +12,14 @@ import duckdb
 from observability.store import _TZ_COLUMNS
 
 ZONE = "America/Chicago"
+_REAL_CONNECT = duckdb.connect
 NEW_RUN_COLUMNS = ("period_end", "delivery_id", "attempt", "seq", "probe", "superseded", "source")
 
 
-def in_chicago(monkeypatch) -> None:
-    """Make every DuckDB connection behave as if this computer were in Chicago (CI runs in UTC)."""
-    real = duckdb.connect
-
+def in_chicago(monkeypatch, zone: str = ZONE) -> None:
+    """Make every DuckDB connection behave as if this computer were in *zone* (CI runs in UTC)."""
     def connect(database=":memory:", *args, config=None, **kwargs):
-        return real(database, *args, config={**(config or {}), "TimeZone": ZONE}, **kwargs)
+        return _REAL_CONNECT(database, *args, config={**(config or {}), "TimeZone": zone}, **kwargs)
 
     monkeypatch.setattr(duckdb, "connect", connect)
 
