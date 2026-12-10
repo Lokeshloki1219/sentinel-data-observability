@@ -33,6 +33,12 @@ and the [design write-up](docs/writeup.md).
 
 ## Architecture — six layers
 
+![How Sentinel works: your data, contract and signals, detect, reason, decide and act](docs/architecture.png)
+
+Each run goes round this loop once. The highlight shows where the run is; it stops at a person before anything changes:
+
+![The operating loop: observe, reason, propose, approve, act, remember, then watch the next runs](docs/operating-loop.gif)
+
 | # | Layer | Module | Fidelity |
 |---|-------|--------|----------|
 | 1 | Intent | `intent/` | Light config — per-dataset SLAs/expectations |
