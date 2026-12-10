@@ -416,8 +416,8 @@ Known limits:
 
 ## Limitations
 
-- **Synthetic data only.** Every number here comes from a synthetic PaySim-style generator
-  and injected faults. Nothing has been measured on a production pipeline.
+- **Evaluation is synthetic.** The evaluation numbers come from a synthetic PaySim-style generator
+  and injected faults. The real-data runs above report alert rates whose alerts were not judged.
 - **Small evaluation.** 11 labelled fault scenarios; the confidence intervals are wide, and
   the report-quality rubric is a keyword heuristic, not human grading.
 - **Single process, single dataset in the demo.** DuckDB is single-writer and the dashboard
