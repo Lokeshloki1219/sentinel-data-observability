@@ -250,9 +250,9 @@ def main(argv=None) -> int:
         report(store, args.dataset, config.DATA_DIR / f"{Path(config.DB_URL).stem}_alerts_{args.dataset}.csv")
         return 0
     # Same layers as the demo (seed_demo.py): memory of past incidents, Slack, optional LLM report.
-    # Memory gets its own folder per DB file, like the DB itself, so periods don't share past cases.
+    # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
     from memory.store import MemoryStore
-    run_kw = {"memory_store": MemoryStore(str(config.DATA_DIR / "chroma" / Path(config.DB_URL).stem)),
+    run_kw = {"memory_store": MemoryStore(str(config.CHROMA_DIR)),
               "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
     if args.llm:
         from reasoning.reporter import make_reporter

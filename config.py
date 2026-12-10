@@ -65,7 +65,11 @@ class Config:
     PROJECT_ROOT: Path = _PROJECT_ROOT
     DATA_DIR: Path = _PROJECT_ROOT / "data"
     INTENT_DIR: Path = _PROJECT_ROOT / "intent" / "datasets"
-    CHROMA_DIR: Path = _PROJECT_ROOT / "chroma_data"
+    # Memory belongs to a DB file (as its incidents do): the default DB keeps chroma_data/,
+    # any other gets data/chroma/<db name>, so the dashboard and scripts/live.py share it.
+    CHROMA_DIR: Path = (_PROJECT_ROOT / "chroma_data"
+                        if DB_URL == ":memory:" or Path(DB_URL) == _PROJECT_ROOT / "data" / "sentinel.duckdb"
+                        else _PROJECT_ROOT / "data" / "chroma" / Path(DB_URL).stem)
 
     @staticmethod
     @lru_cache(maxsize=1)

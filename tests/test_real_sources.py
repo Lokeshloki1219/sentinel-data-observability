@@ -359,3 +359,14 @@ def test_day_and_late_runs_get_memory_slack_and_reporter(fake_311, monkeypatch):
     live.process_311_day(store, intent, d, kw)
     live.late_run(store, intent, d + timedelta(days=1), rs.day_end_utc(d) + timedelta(days=30), kw)
     assert seen == [kw, kw]
+
+
+@pytest.mark.parametrize("db, folder", [("data/real.duckdb", "data/chroma/real"), (":memory:", "chroma_data")])
+def test_memory_folder_follows_the_db_file(db, folder):
+    import os
+    import subprocess
+    env = {**os.environ, "SENTINEL_DB_URL": db}
+    out = subprocess.run([sys.executable, "-c", "from config import config; print(config.CHROMA_DIR)"],
+                         env=env, capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).resolve().parent.parent).stdout.strip()
+    assert Path(out) == Path(__file__).resolve().parent.parent / folder
