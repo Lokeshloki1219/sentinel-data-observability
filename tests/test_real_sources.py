@@ -557,6 +557,28 @@ def test_a_normal_weekend_mix_is_not_an_alert_with_weekend_baselines(monkeypatch
     assert any(a.check_type.value == "distribution" for i in incidents for a in i.anomalies) == alerts
 
 
+def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history():
+    from types import SimpleNamespace
+
+    from governance.resolution import _still_anomalous
+    from schemas import Anomaly, CheckType, SeverityLevel
+
+    def run(d, rows):
+        return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw",
+                               ts_run=rs.day_end_utc(date(2026, 11, d)), row_count=rows, null_rate={})
+
+    def symptom(metric):
+        return Anomaly(anomaly_id=metric, run_id="inc", dataset="nyc311", stage="nyc311_raw", metric=metric,
+                       check_type=CheckType.volume, observed=12000, expected=6000, deviation=4.0,
+                       severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc))
+
+    before = [run(d, 6000) for d in (12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2)]  # 9 weekdays, only 2 weekend days
+    saturday = run(14, 12000)  # inside the contract's bounds, but double the usual weekend
+    intent = load_intent("nyc311")
+    assert _still_anomalous(symptom("row_count"), saturday, before, intent, None)  # unjudged, not clean
+    assert not _still_anomalous(symptom("row_count_bounds"), saturday, before, intent, None)  # bounds need no history
+
+
 def test_an_unknown_baseline_zone_fails_at_load():
     with pytest.raises(ValueError):
         load_intent("nyc311").model_validate({"dataset": "x", "owner": "o", "weekend_baseline_tz": "Mars/Base"})
