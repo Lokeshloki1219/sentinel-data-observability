@@ -170,9 +170,13 @@ def preview_action(
     result = generator(target, dataset)
     if action_type == ActionType.quarantine_batch and store is not None and run_id:
         # Real dry-run: how many rows would move (0 → nothing to quarantine).
+        from action.executor import rows_not_kept, run_cascade
+        if rows_not_kept(store, run_id):
+            result.rows_affected = 0
+            result.description += " This run's rows were not kept (keep_rows=False): nothing to quarantine."
+            return result
         try:
-            from pipeline.flows import downstream_stages
-            stages = downstream_stages(target)
+            stages = run_cascade(store, target, run_id)
             result.rows_affected = sum(store.count_batch_rows(s, run_id) for s in stages)
             if len(stages) > 1:
                 result.description += f" Includes the derived rows in {', '.join(stages[1:])}."

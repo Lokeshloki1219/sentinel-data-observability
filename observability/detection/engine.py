@@ -23,7 +23,7 @@ from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
 from config import config
-from observability.detection.operational import check_operational
+from observability.detection.operational import check_operational, is_limited
 from observability.detection.rules import (
     baseline_fetch_n,
     check_distribution,
@@ -126,37 +126,50 @@ def run_detection(
     # Operational checks (OOM/timeout/slow/retry) — same pass so they share the
     # stage's debounce/suppress/dedup cycle.
     if op is not None:
-        ok_runs = {h.run_id for h in recent[: config.BASELINE_WINDOW]}  # durations don't follow weekdays
-        ops_history = store.get_ops_for_runs(op.job_name, ok_runs)[: config.BASELINE_WINDOW]
+        ops_history = store.get_ops_history(metrics.dataset, op.job_name, metrics.ts_run,
+                                            config.BASELINE_WINDOW)  # durations don't follow weekdays
         raw_anomalies.extend(
             check_operational(op, ops_history, metrics.dataset, intent)
         )
+    return _escalate(raw_anomalies, history, store, metrics.dataset, metrics.stage, metrics.run_id,
+                     probe, raw_out, backfill)
 
+
+def detect_operational(
+    op: OperationalSignals,
+    period_end,
+    data_stages,
+    store: SentinelStore,
+    intent: IntentConfig,
+    probe: bool = False,
+    raw_out: Optional[List[Anomaly]] = None,
+    backfill: bool = False,
+) -> List[Anomaly]:
+    """Detection for a job that produced no data stage (a fetch, a sensor, a dbt task)."""
+    history = store.get_ops_history(intent.dataset, op.job_name, period_end, config.BASELINE_WINDOW)
+    raw = check_operational(op, history, intent.dataset, intent,
+                            limited=is_limited(intent, op.job_name, data_stages))
+    return _escalate(raw, [], store, intent.dataset, op.job_name, op.run_id, probe, raw_out, backfill)
+
+
+def _escalate(raw_anomalies: List[Anomaly], history: List[RunMetrics], store: SentinelStore,
+              dataset: str, stage: str, run_id: str, probe: bool,
+              raw_out: Optional[List[Anomaly]], backfill: bool = False) -> List[Anomaly]:
+    """Debounce, suppress and dedup one (run, stage)'s raw anomalies."""
     if not raw_anomalies:
         # A clean run breaks every streak — debounce means *consecutive* runs.
         if not (probe or backfill):
-            store.clear_anomaly_streaks(metrics.dataset, metrics.stage, keep_metrics=[])
-        logger.debug(
-            "No anomalies detected for %s/%s run=%s",
-            metrics.dataset,
-            metrics.stage,
-            metrics.run_id,
-        )
+            store.clear_anomaly_streaks(dataset, stage, keep_metrics=[])
+        logger.debug("No anomalies detected for %s/%s run=%s", dataset, stage, run_id)
         return []
 
-    logger.info(
-        "Detected %d raw anomalies for %s/%s run=%s",
-        len(raw_anomalies),
-        metrics.dataset,
-        metrics.stage,
-        metrics.run_id,
-    )
+    logger.info("Detected %d raw anomalies for %s/%s run=%s", len(raw_anomalies), dataset, stage, run_id)
 
     # ── 2. Debounce ────────────────────────────────────────────────────
     escalated = debounce(raw_anomalies, history, store, probe=probe, backfill=backfill)
 
     # ── 3. Suppress ────────────────────────────────────────────────────
-    rules = store.get_active_suppressions(metrics.dataset)
+    rules = store.get_active_suppressions(dataset)
     escalated = drop_suppressed(escalated, rules)
     if raw_out is not None:
         raw_out.extend(drop_suppressed(raw_anomalies, rules))
@@ -164,12 +177,8 @@ def run_detection(
     # ── 4. Cost-control dedup ──────────────────────────────────────────
     escalated = _dedup(escalated)
 
-    logger.info(
-        "After debounce/suppress/dedup: %d escalated anomalies for %s/%s",
-        len(escalated),
-        metrics.dataset,
-        metrics.stage,
-    )
+    logger.info("After debounce/suppress/dedup: %d escalated anomalies for %s/%s",
+                len(escalated), dataset, stage)
     return escalated
 
 

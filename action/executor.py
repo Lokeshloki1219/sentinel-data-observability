@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from schemas import ActionType
 
@@ -23,31 +23,56 @@ def _default_stages() -> tuple:
     return PIPELINE_STAGES
 
 
+def run_cascade(store, target: str, run_id: Optional[str]) -> list:
+    """*target* and the data stages after it, in the order *run_id* recorded them.
+
+    shortcut: assumes the stages form one chain (as the built-in pipelines do); a team run with
+    unrelated stages also quarantines the later ones (shown in the preview, undoable). Record the
+    stage graph if a team needs branches.
+    """
+    recorded = store.run_stages(run_id) if run_id else None
+    if recorded and recorded["data"]:
+        data = recorded["data"]
+        return data[data.index(target):] if target in data else [target]
+    from pipeline.flows import downstream_stages  # unrecorded run: the built-in pipelines
+    return list(downstream_stages(target))
+
+
+def rows_not_kept(store, run_id: Optional[str]) -> bool:
+    """True when *run_id* is recorded as keeping no copy of its rows (observe_run's default)."""
+    recorded = store.run_stages(run_id) if run_id else None
+    return recorded is not None and not recorded.get("kept")
+
+
 class ActionExecutor:
     """Executes approved actions against the warehouse / orchestrator."""
 
     def __init__(
         self,
         store,
-        allowed_stages: Optional[Iterable[str]] = None,
         rerun_fn: Optional[Callable[[str, str], Dict[str, Any]]] = None,
     ) -> None:
         """
         Args:
             store: SentinelStore instance for warehouse operations.
-            allowed_stages: Stage tables actions may touch (default: the pipeline's stages).
             rerun_fn: ``rerun_fn(stage, run_id) -> dict`` that re-executes the
                 pipeline for that run; without it ``rerun_job`` fails (it never
                 pretends to succeed).
         """
         self._store = store
-        self._allowed = frozenset(allowed_stages if allowed_stages is not None else _default_stages())
         self._rerun_fn = rerun_fn
 
     # ── public API ────────────────────────────────────────────────────
 
-    def is_valid_target(self, target: str) -> bool:
-        return target in self._allowed
+    def allowed(self, run_id: Optional[str] = None) -> frozenset:
+        """Stages an action on *run_id* may target: the stages and jobs that run recorded."""
+        recorded = self._store.run_stages(run_id) if run_id else None
+        if recorded:
+            return frozenset(recorded["data"] + recorded["signals"])
+        return frozenset(_default_stages())
+
+    def is_valid_target(self, target: str, run_id: Optional[str] = None) -> bool:
+        return target in self.allowed(run_id)
 
     def execute(self, action_type: ActionType, target: str, run_id: str) -> Dict[str, Any]:
         """Execute an approved action. Never raises; returns ``success`` False on any failure."""
@@ -68,7 +93,7 @@ class ActionExecutor:
         base = {"success": False, "action_type": action_type.value, "target": target, "run_id": run_id}
         if handler is None:
             return {**base, "error": f"No handler implemented for '{action_type.value}' here"}
-        if not self.is_valid_target(target):
+        if not self.is_valid_target(target, run_id):
             logger.warning("Rejected action %s: target %r is not a pipeline stage", action_type.value, target)
             return {**base, "error": f"Target {target!r} is not an allowed pipeline stage"}
         try:
@@ -90,16 +115,17 @@ class ActionExecutor:
 
     # ── quarantine_batch ──────────────────────────────────────────────
 
-    def _cascade(self, target: str) -> list:
+    def _cascade(self, target: str, run_id: str) -> list:
         """*target* plus every allowed stage derived from it (bad rows flow downstream)."""
-        from pipeline.flows import downstream_stages  # lazy, as _default_stages
-        if target not in self._allowed:
-            return [target]
-        return [s for s in downstream_stages(target) if s in self._allowed]
+        allowed = self.allowed(run_id)
+        return [s for s in run_cascade(self._store, target, run_id) if s in allowed] or [target]
 
     def _execute_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
         """Atomically move one run's rows of *target* and its downstream stages to quarantine."""
-        stages = self._cascade(target)
+        if rows_not_kept(self._store, run_id):
+            raise RuntimeError(f"Rows of run '{run_id}' were not kept (observe_run keep_rows=False); "
+                               "nothing to quarantine")
+        stages = self._cascade(target, run_id)
         moved = self._store.quarantine_rows(stages, run_id)
         if moved == 0:
             raise RuntimeError(f"No rows of run '{run_id}' found in '{target}' — nothing quarantined")
@@ -111,7 +137,7 @@ class ActionExecutor:
 
     def _undo_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
         """Atomically move the rows back from the quarantine tables."""
-        stages = self._cascade(target)
+        stages = self._cascade(target, run_id)
         restored = self._store.restore_rows(stages, run_id)
         return {
             "description": f"Un-quarantined {restored} rows back to {', '.join(stages)}",

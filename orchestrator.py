@@ -31,7 +31,13 @@ from governance.policy import evaluate_gate
 from governance.resolution import check_auto_resolution
 from intent.parser import load_intent, unknown_columns
 from memory.retrieve import retrieve_similar
-from observability.detection.engine import group_related, max_severity, run_detection
+from observability.detection.engine import (
+    detect_operational,
+    drop_suppressed,
+    group_related,
+    max_severity,
+    run_detection,
+)
 from observability.metrics import compute_metrics
 from observability.store import to_utc
 from reasoning.context import assemble_context
@@ -41,7 +47,9 @@ from schemas import (
     ActionType,
     Anomaly,
     AuditEvent,
+    CheckStatus,
     CheckType,
+    ExternalCheck,
     Incident,
     IncidentStatus,
     IntentConfig,
@@ -67,6 +75,7 @@ def observe_run(
     period_end: datetime,
     stages: Optional[Dict[str, pd.DataFrame]] = None,
     signals: Optional[List[OperationalSignals]] = None,
+    checks: Optional[List[ExternalCheck]] = None,
     delivery_id: Optional[str] = None,
     probe: bool = False,
     source: Optional[Dict[str, Any]] = None,
@@ -81,6 +90,7 @@ def observe_run(
         period_end: timezone-aware end of the data this run covers (the run clock).
         stages: ``{stage name: DataFrame}`` in pipeline order.
         signals: one :class:`~schemas.OperationalSignals` per job (its ``run_id`` is set here).
+        checks: results of the team's own checks (:class:`~schemas.ExternalCheck`, e.g. dbt tests).
         delivery_id: idempotency token; the same delivery for the same period is ignored.
         probe: a test or placeholder run, never counted as the period's delivery.
         source: where the run came from, e.g. ``{"kind": "demo", "day": 3}``.
@@ -89,6 +99,12 @@ def observe_run(
     """
     if period_end.tzinfo is None:
         raise ValueError("period_end must be timezone-aware (e.g. ...+00:00)")
+    if any(not isinstance(n, str) or not n.strip() for n in (stages or {})):
+        raise ValueError("stage names must be non-empty strings")
+    for what, names in (("check", [c.name for c in checks or []]), ("job", [s.job_name for s in signals or []])):
+        if len(names) != len(set(names)):  # stored by name: a second one would silently replace the first
+            raise ValueError(f"{what} names must be unique in a run: "
+                             f"{sorted({n for n in names if names.count(n) > 1})}")
     if keep_rows:  # refuse up front: a stored-but-rowless delivery couldn't be retried
         for name in stages or {}:
             store._safe_table(name)
@@ -99,6 +115,7 @@ def observe_run(
         "reference_now": period_end,
         "batches": dict(stages or {}),
         "operational_signals": {s.job_name: s.model_copy(update={"run_id": run_id}) for s in signals or []},
+        "checks": list(checks or []),
         "delivery_id": delivery_id,
         "probe": probe,
         "source": source,
@@ -156,11 +173,16 @@ def _process_run(
     # The run clock is the end of the data's period; a naive time is read as UTC.
     reference_now: datetime = to_utc(manifest.get("reference_now") or datetime.now(timezone.utc))
     probe = bool(manifest.get("probe"))
+    signals: Dict[str, OperationalSignals] = manifest.get("operational_signals", {})
+    data_stages = list(manifest["batches"])
+    jobs = [j for j in _job_order(signals.values()) if j not in data_stages]  # jobs with no data stage
+    keep_rows = manifest.get("keep_rows", True)
 
     # ── 0. Run identity: the store alone decides attempts (one transaction with the rest) ──
     if not store.record_run(run_id, dataset, reference_now, delivery_id=manifest.get("delivery_id"),
                             probe=probe, fault_injected=bool(manifest.get("fault_injected")),
-                            day=manifest.get("day"), source=manifest.get("source")):
+                            day=manifest.get("day"), source=manifest.get("source"),
+                            stages={"data": data_stages, "signals": jobs, "kept": keep_rows}):
         logger.info("Delivery %s for %s at %s is already recorded; nothing to do",
                     manifest.get("delivery_id"), dataset, reference_now.isoformat())
         return []
@@ -168,8 +190,12 @@ def _process_run(
     # A delivered run of a later period is stored: this one is a backfill (or a late day).
     backfill = not probe and store.has_period(dataset, reference_now)
 
+    if not probe:  # a test run's contract must not replace the dataset's
+        store.save_contract(intent)
+
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
+    raw_all: List[Anomaly] = []  # every raw anomaly: anomalous signals stay out of baselines
     current: Dict[str, Any] = {}  # this run's metrics per stage, for the incident context
     kept: set = set()  # stages whose rows this run stored (what a quarantine can act on)
     for stage_name, batch in manifest["batches"].items():
@@ -187,17 +213,18 @@ def _process_run(
         # Detect BEFORE persisting so the current run is not part of its own
         # rolling baseline (and schema diff compares against the true prev run).
         # The stage's operational signal feeds OOM/timeout/slow/retry detection.
-        op_sig = manifest.get("operational_signals", {}).get(stage_name)
+        op_sig = signals.get(stage_name)
         raw: List[Anomaly] = []
         anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw, probe=probe,
                                   backfill=backfill)
         current[stage_name] = metrics
+        raw_all.extend(raw)
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
         # Anomalous runs stay out of future baselines (no baseline poisoning).
         store.save_metrics(metrics, baseline_ok=not any(a.check_type not in _CONTRACT_CHECKS for a in raw))
         try:
-            if manifest.get("keep_rows", True) and not batch.empty:  # observe_run keeps none by default
+            if keep_rows and not batch.empty:  # observe_run keeps none by default
                 store.save_batch(stage_name, run_id, batch)
                 kept.add(stage_name)
         except Exception as exc:
@@ -226,12 +253,27 @@ def _process_run(
             expected="every contract column exists", deviation=float(len(typos)),
             severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc)))
 
+    # ── 1c. Jobs with no data stage (fetches, sensors, dbt tasks) ──────────
+    for job in jobs:
+        all_anomalies.extend(detect_operational(signals[job], reference_now, data_stages, store, intent,
+                                                probe=probe, raw_out=raw_all, backfill=backfill))
+
+    # ── 1d. The team's own checks: a result is a decision already, so no debounce ──
+    rules = store.get_active_suppressions(dataset)
+    for chk in manifest.get("checks", []):
+        if chk.status == CheckStatus.not_run:
+            continue
+        store.save_check_result(run_id, dataset, chk)
+        if chk.status != CheckStatus.pass_:
+            all_anomalies.extend(drop_suppressed([_check_anomaly(chk, run_id, dataset)], rules))
+
     # ── 2. Persist operational signals ──────────────────────────────────────
-    for op_sig in manifest.get("operational_signals", {}).values():
-        store.save_ops_signals(op_sig)
+    flagged = {a.stage for a in raw_all if a.check_type == CheckType.operational}
+    for op_sig in signals.values():
+        store.save_ops_signals(op_sig, dataset, baseline_ok=op_sig.job_name not in flagged)
 
     # ── 3. Reason + create incidents (one per run) ──────────────────────────
-    stage_order = list(manifest["batches"].keys())
+    stage_order = data_stages + jobs
     open_by_key = _open_incident_index(store, dataset, run_id) if all_anomalies else {}
     incidents: List[Incident] = []
     for group in group_related(all_anomalies, stage_order):
@@ -242,8 +284,7 @@ def _process_run(
             continue
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
-            current=current, allowed_stages=list(manifest["batches"].keys()),
-            kept_stages=kept,
+            current=current, allowed_stages=data_stages + jobs, kept_stages=kept,
             pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
@@ -265,6 +306,33 @@ def _process_run(
             logger.exception("Auto-resolution sweep failed")
 
     return incidents
+
+
+def _job_order(signals) -> List[str]:
+    """Job names with each job after the jobs it depends on (``upstream_jobs``)."""
+    by_name = {s.job_name: s for s in signals}
+    order: List[str] = []
+
+    def visit(job: str, path: tuple = ()) -> None:
+        if job in order or job not in by_name or job in path:
+            return
+        for up in by_name[job].upstream_jobs:
+            visit(up, path + (job,))
+        order.append(job)
+
+    for job in by_name:
+        visit(job)
+    return order
+
+
+def _check_anomaly(chk: ExternalCheck, run_id: str, dataset: str) -> Anomaly:
+    """A failed (or erroring) check alerts at high severity; a warning at low."""
+    return Anomaly(
+        anomaly_id=str(uuid.uuid4()), run_id=run_id, dataset=dataset, stage=chk.stage or "checks",
+        metric=f"external.{chk.name}", check_type=CheckType.external,
+        observed={"status": chk.status.value, "message": chk.message[:500]}, expected="pass",
+        deviation=1.0, detected_at=datetime.now(timezone.utc),
+        severity_hint=SeverityLevel.low if chk.status == CheckStatus.warn else SeverityLevel.high)
 
 
 def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incident]:
@@ -375,8 +443,7 @@ def _build_incident(
     ops = store.get_ops_signals(run_id)
     schema_current = recent[0].schema_ if recent else []
     ops_history = [o for st in dict.fromkeys(a.stage for a in group)
-                   for o in store.get_recent_ops(st, config.MIN_BASELINE * 2)
-                   if o.run_id != run_id]
+                   for o in store.get_ops_history(dataset, st, reference_now, config.MIN_BASELINE * 2)]
 
     ctx = assemble_context(
         anomalies=group,

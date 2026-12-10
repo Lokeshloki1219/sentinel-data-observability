@@ -9,6 +9,7 @@ for reading intent; no other module should parse intent YAML directly.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Dict, List, Set
 
@@ -61,13 +62,13 @@ def _parse_yaml(path: Path) -> IntentConfig:
 
 
 def load_intent(dataset: str) -> IntentConfig:
-    """Load the intent configuration for a specific dataset.
+    """Load a data contract by file path, or by name.
 
     Parameters
     ----------
     dataset : str
-        Name of the dataset (must match the YAML filename without extension,
-        e.g. ``"transactions"`` → ``intent/datasets/transactions.yaml``).
+        A path to a ``.yaml``/``.yml`` file, or a dataset name: ``<name>.yaml`` is looked up in
+        ``$SENTINEL_CONTRACTS_DIR`` (default ``./contracts``), then in the built-in contracts.
 
     Returns
     -------
@@ -79,12 +80,18 @@ def load_intent(dataset: str) -> IntentConfig:
     FileNotFoundError
         If ``intent/datasets/{dataset}.yaml`` does not exist.
     """
-    path = _intent_dir() / f"{dataset}.yaml"
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Intent file not found for dataset '{dataset}': {path}"
-        )
-    return _parse_yaml(path)
+    if dataset.endswith((".yaml", ".yml")) or "/" in dataset or "\\" in dataset:
+        path = Path(dataset)
+        if not path.exists():
+            raise FileNotFoundError(f"Contract file not found: {path}")
+        return _parse_yaml(path)
+    dirs = [Path(os.environ.get("SENTINEL_CONTRACTS_DIR", "contracts")), _intent_dir()]
+    for d in dirs:
+        if (d / f"{dataset}.yaml").exists():
+            return _parse_yaml(d / f"{dataset}.yaml")
+    raise FileNotFoundError(
+        f"No contract named '{dataset}' in {', '.join(map(str, dirs))}"
+    )
 
 
 def load_all_intents() -> Dict[str, IntentConfig]:

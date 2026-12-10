@@ -119,18 +119,19 @@ def test_not_a_problem_keeps_runs_another_incident_still_excludes():
     assert readmitted == ["R6"]  # R7 stays out while B is open
 
 
-def test_operational_baseline_is_read_by_run_not_cut_off_by_newer_signals():
+def test_operational_baseline_is_read_by_period_not_cut_off_by_newer_signals():
     s = SentinelStore(":memory:")
 
-    def sig(rid, minutes_ago):
-        t = NOW - timedelta(minutes=minutes_ago)
-        return OperationalSignals(run_id=rid, job_name="raw_transactions", status=JobStatus.success,
-                                  started_at=t, ended_at=t, duration_seconds=2.0)
-    for i in range(30):
-        s.save_ops_signals(sig(f"ok{i}", 1000 + i))   # eligible, older
+    def run(rid, hours):  # a recorded run whose period ends *hours* from NOW, with one signal
+        s.record_run(rid, "transactions", NOW + timedelta(hours=hours))
+        s.save_ops_signals(OperationalSignals(run_id=rid, job_name="raw_transactions", status=JobStatus.success,
+                                              started_at=NOW, ended_at=NOW, duration_seconds=2.0), "transactions")
     for i in range(70):
-        s.save_ops_signals(sig(f"slow{i}", i))        # newer, outside the baseline
-    assert len(s.get_ops_for_runs("raw_transactions", {f"ok{i}" for i in range(30)})) == 30
+        run(f"later{i}", i + 1)        # later periods (e.g. a backfill), processed first
+    for i in range(30):
+        run(f"ok{i}", -i - 1)          # earlier periods: the baseline
+    history = s.get_ops_history("transactions", "raw_transactions", NOW, 30)
+    assert sorted(h.run_id for h in history) == sorted(f"ok{i}" for i in range(30))
 
 
 def test_flow_graph_finds_an_old_incident_that_a_later_run_attached_to():
@@ -278,16 +279,19 @@ def test_psi_baseline_averaging_does_not_halve_fringe_categories():
 
 
 def test_a_slowdown_is_not_cleared_without_enough_history_to_judge_it():
-    from governance.resolution import _still_anomalous
+    from governance.resolution import _anomaly_cleared
     from intent.parser import load_intent
 
     s = SentinelStore(":memory:")
-    sig = OperationalSignals(run_id="post", job_name="raw_transactions", status=JobStatus.success,
-                             started_at=NOW, ended_at=NOW, duration_seconds=2.0)
-    s.save_ops_signals(sig)
+    s.record_run("inc", "transactions", NOW)
+    for i in range(1, 4):  # three later runs, but no pre-incident durations to compare with
+        s.record_run(f"post{i}", "transactions", NOW + timedelta(hours=i))
+        s.save_ops_signals(OperationalSignals(run_id=f"post{i}", job_name="raw_transactions",
+                                              status=JobStatus.success, started_at=NOW, ended_at=NOW,
+                                              duration_seconds=2.0), "transactions")
     slow = _anom(ct=CheckType.operational, metric="operational.slow")
-    post = SimpleNamespace(run_id="post")
-    assert _still_anomalous(slow, post, [], load_intent("transactions"), s)  # 0 pre-incident durations
+    incident = SimpleNamespace(run_id="inc", created_at=NOW)
+    assert _anomaly_cleared(slow, incident, load_intent("transactions"), s, 3) is False
 
 
 def test_a_quarantine_failing_part_way_through_its_cascade_hides_no_rows():

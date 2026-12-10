@@ -15,7 +15,6 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from config import config
 from schemas import ColumnSchema, IntentConfig, NumericStats, RunMetrics
 
 logger = logging.getLogger(__name__)
@@ -66,7 +65,8 @@ def compute_metrics(
     # ── Event-time freshness ───────────────────────────────────────────
     # None when the batch carries no event-time at all: freshness is then
     # unknown (the check is skipped), never silently "0 minutes old".
-    event_time_max = _compute_event_time_max(batch, intent.event_time_column if intent else None)
+    event_time_max = _compute_event_time_max(batch, intent.event_time_column if intent else None,
+                                             intent.event_time_hours_since if intent else None)
     freshness_minutes = (
         (now - event_time_max).total_seconds() / 60.0 if event_time_max else None
     )
@@ -176,34 +176,26 @@ def _contract_metrics(batch: pd.DataFrame, intent: IntentConfig):
     return out, {k: v for k, v in means.items() if not np.isnan(v)}
 
 
-def _compute_event_time_max(batch: pd.DataFrame, column: Optional[str] = None) -> Optional[datetime]:
+def _compute_event_time_max(batch: pd.DataFrame, column: Optional[str] = None,
+                            hours_since: Optional[datetime] = None) -> Optional[datetime]:
     """Determine the maximum business event-time in *batch*.
 
-    Resolution order:
-
-    1. **PaySim ``step`` axis** — ``step`` is an integer hourly index, so the
-       latest business timestamp is ``STEP_EPOCH + max(step) hours``.  This is
-       what makes freshness (and the ``stale_data`` fault, which shifts
-       ``step`` backwards) observable.
-    2. **Datetime columns** — any column whose name contains ``time``/``date``/
-       ``ts``/``_at`` is parsed and its max taken.
+    1. The column the data contract names (``event_time_column``). With
+       ``event_time_hours_since`` it counts hours since that moment (PaySim's ``step``,
+       which the ``stale_data`` fault shifts backwards).
+    2. Otherwise the first column that is actually a datetime.
     3. ``None`` when neither applies (freshness unknown).
     """
-    # 0. The column the data contract names, if any.
     if column:
         if column not in batch.columns:
             return None
+        if hours_since is not None:
+            hours = pd.to_numeric(batch[column], errors="coerce").dropna()
+            return None if hours.empty else hours_since + timedelta(hours=int(hours.max()))
         parsed = pd.to_datetime(batch[column], errors="coerce", utc=True).max()
         return parsed.to_pydatetime() if pd.notna(parsed) else None
 
-    # 1. PaySim step axis (preferred for this pipeline).
-    if "step" in batch.columns:
-        steps = pd.to_numeric(batch["step"], errors="coerce").dropna()
-        if not steps.empty:
-            max_step = int(steps.max())
-            return config.STEP_EPOCH + timedelta(hours=max_step)
-
-    # 2. Columns that are actually datetimes (never guessed from the name:
+    # Columns that are actually datetimes (never guessed from the name:
     #    "amounts" contains "ts").
     candidate_cols = [c for c in batch.columns if pd.api.types.is_datetime64_any_dtype(batch[c])]
     for col in candidate_cols:

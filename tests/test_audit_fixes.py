@@ -323,7 +323,7 @@ def test_debounce_requires_consecutive_runs():
         b = run_pipeline(day, num_rows=1000)["batches"]["raw_transactions"]
         now = reference_now_for_day(day) + (timedelta(minutes=30) if late else timedelta(0))
         m = compute_metrics(f"r{day}", "transactions", "raw_transactions", b, intent.key_columns,
-                            reference_now=now)
+                            reference_now=now, intent=intent)  # the contract says `step` is event time
         escalated[day] = [a.metric for a in run_detection(m, s, intent)]
         s.save_metrics(m)
     assert escalated[4] == []                      # day 1 and 4 are not consecutive

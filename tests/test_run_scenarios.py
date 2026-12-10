@@ -26,8 +26,11 @@ from orchestrator import observe_run, process_run  # noqa: E402
 from pipeline.faults import FaultSpec  # noqa: E402
 from pipeline.flows import reference_now_for_day, run_pipeline, run_stages  # noqa: E402
 from schemas import (  # noqa: E402
+    ActionType,
     Anomaly,
+    CheckStatus,
     CheckType,
+    ExternalCheck,
     IncidentStatus,
     JobStatus,
     OperationalSignals,
@@ -488,7 +491,7 @@ def test_11b_upgrade_stopped_after_the_type_change_is_repaired_at_the_next_open(
 
 
 def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkeypatch):
-    from dashboard.app import _make_rerun_fn
+    from action.rerun import make_rerun_fn
     old_db.in_chicago(monkeypatch)
     path = str(tmp_path / "sentinel.duckdb")
     s = SentinelStore(path)
@@ -508,7 +511,7 @@ def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkey
     assert s._fetchall("SELECT COUNT(DISTINCT ts_run) FROM run_metrics WHERE run_id IN (?, ?)",
                        [parent, m["run_id"]])[0][0] == 1
 
-    new = _make_rerun_fn(s, None)("raw_transactions", m["run_id"])["new_run_id"]
+    new = make_rerun_fn(s, None)("raw_transactions", m["run_id"])["new_run_id"]
     assert (s.get_run(new)["source"], s.get_run(new)["attempt"]) == ({"kind": "demo", "day": 1}, 3)
 
 
@@ -531,6 +534,171 @@ def test_14_run_added_by_older_code_is_filled_on_the_next_open(old_311):
     s = SentinelStore(old_311)
     run = s.get_run("oldcode")
     assert run["seq"] and (run["period_end"], run["attempt"]) == (when, 1)
+
+
+# ── PR 2: signals, external checks, registry ───────────────────────────────
+
+T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def contract(tmp_path, name, **extra) -> str:
+    """A minimal data contract file, loaded by path as a team would."""
+    import yaml
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(yaml.safe_dump({"dataset": name, "owner": "team", **extra}))
+    return str(path)
+
+
+def sig(job, status="success", duration=10.0, retries=0, upstream=()):
+    return OperationalSignals(run_id="", job_name=job, status=JobStatus(status), started_at=T0,
+                              duration_seconds=duration, retries=retries, upstream_jobs=list(upstream))
+
+
+def obs(store, c, d, **kw):
+    """One observed run of period day *d*; returns its incidents."""
+    return observe_run(store, c, period_end=T0 + timedelta(days=d), **kw)
+
+
+def test_24_failed_job_without_a_table_alerts_and_closes_after_three_clean_signals(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
+    (inc,) = obs(s, c, 0, signals=[sig("load", "failed")])
+    assert (inc.stage, inc.anomalies[0].metric) == ("load", "operational.job_failed")
+    for d in (1, 2):
+        obs(s, c, d, signals=[sig("load")])
+    assert status(s, inc) != IncidentStatus.resolved
+    obs(s, c, 3, signals=[sig("load")])
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_24a_upstream_failed_task_alerts(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
+    (inc,) = obs(s, c, 0, signals=[sig("fetch", "failed"), sig("build", "upstream_failed", upstream=["fetch"])])
+    assert inc.stage == "fetch"  # the upstream job names the incident
+    assert {a.metric for a in inc.anomalies} == {"operational.job_failed", "operational.upstream_failed"}
+
+
+def test_25_job_limits_apply_only_to_named_jobs(tmp_path):
+    s = SentinelStore(":memory:")
+    c = contract(tmp_path, "feed", max_duration_seconds=30, max_retries=1,
+                 job_limits={"fetch": {"max_duration_seconds": 60}})
+    assert obs(s, c, 0, signals=[sig("wait_for_day", duration=6 * 3600, retries=9)]) == []
+    (inc,) = obs(s, c, 1, signals=[sig("fetch", duration=120)])
+    assert inc.anomalies[0].metric == "operational.timeout"
+
+
+def test_26_same_job_name_in_two_datasets_has_separate_histories(tmp_path):
+    s = SentinelStore(":memory:")
+    a = contract(tmp_path, "a", job_limits={"load": {}})
+    b = contract(tmp_path, "b", job_limits={"load": {}})
+    for d in range(8):
+        obs(s, a, d, signals=[sig("load", duration=10 + d % 2)])
+    assert obs(s, b, 0, signals=[sig("load", duration=100)]) == []  # b has no history yet
+    (inc,) = obs(s, a, 8, signals=[sig("load", duration=100)])
+    assert inc.anomalies[0].metric == "operational.slow"
+
+
+def check(status_, name="not_null_id"):
+    return ExternalCheck(name=name, status=CheckStatus(status_), stage="customers")
+
+
+def test_27_failed_check_closes_only_after_three_passes(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (inc,) = obs(s, c, 0, checks=[check("fail")])
+    assert (inc.stage, inc.anomalies[0].metric) == ("customers", "external.not_null_id")
+    obs(s, c, 1, checks=[check("not_run")])   # not confirmation
+    obs(s, c, 2, checks=[check("pass")])
+    obs(s, c, 3, checks=[check("pass")])
+    assert status(s, inc) != IncidentStatus.resolved
+    obs(s, c, 4, checks=[check("pass")])
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_27a_check_statuses(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (warn,) = obs(s, c, 0, checks=[check("warn", "w")])
+    assert warn.anomalies[0].severity_hint == SeverityLevel.low   # warn alerts, at low severity
+    (err,) = obs(s, c, 1, checks=[check("error", "e")])
+    assert err.anomalies[0].severity_hint == SeverityLevel.high
+    assert obs(s, c, 2, checks=[check("pass", "p"), check("not_run", "n")]) == []
+    with pytest.raises(ValueError, match="unique"):  # results are keyed by name: refuse, don't crash mid-run
+        obs(s, c, 3, checks=[check("pass", "p"), check("fail", "p")])
+    with pytest.raises(ValueError, match="job names"):  # a failed first attempt must not vanish
+        obs(s, c, 3, signals=[sig("fetch", JobStatus.failed), sig("fetch", JobStatus.success)])
+    assert s.count_runs("shop") == 3
+
+
+def test_31_default_observe_run_keeps_no_rows_and_offers_no_quarantine(tmp_path):
+    from action.executor import ActionExecutor
+    from action.preview import preview_action
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    obs(s, c, 0, stages={"customers": pd.DataFrame({"id": [1, 2]})})
+    run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
+    assert not s._has_table("customers")
+    preview = preview_action(ActionType.quarantine_batch, "customers", "shop", run_id=run_id, store=s)
+    assert preview.rows_affected == 0 and "not kept" in preview.description
+    res = ActionExecutor(s).execute(ActionType.quarantine_batch, "customers", run_id)
+    assert not res["success"] and "not kept" in res["error"]
+
+
+def test_registry_any_stage_name_and_targets_from_the_run(tmp_path):
+    from action.executor import ActionExecutor
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    obs(s, c, 0, stages={"dbt model: customers": pd.DataFrame({"id": [1]})}, signals=[sig("dbt_build")])
+    run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
+    ex = ActionExecutor(s)
+    assert ex.is_valid_target("dbt model: customers", run_id) and ex.is_valid_target("dbt_build", run_id)
+    assert not ex.is_valid_target("raw_transactions", run_id)
+
+
+def test_registry_kept_stage_name_of_another_dataset_is_refused(tmp_path):
+    s = SentinelStore(":memory:")
+    rows = {"orders": pd.DataFrame({"id": [1]})}
+    obs(s, contract(tmp_path, "a"), 0, stages=rows, keep_rows=True)
+    with pytest.raises(ValueError, match="orders"):
+        obs(s, contract(tmp_path, "b"), 0, stages=rows, keep_rows=True)
+    obs(s, contract(tmp_path, "b"), 0, stages=rows)  # not kept: no shared table, fine
+
+
+def test_registry_contract_by_path_by_name_and_built_in(tmp_path, monkeypatch):
+    path = contract(tmp_path, "jobs")
+    assert load_intent(path).dataset == "jobs"
+    monkeypatch.setenv("SENTINEL_CONTRACTS_DIR", str(tmp_path))
+    assert load_intent("jobs").dataset == "jobs"
+    assert load_intent("transactions").dataset == "transactions"  # built-in still found
+
+
+def test_registry_step_is_read_only_where_the_contract_declares_it(tmp_path):
+    from observability.metrics import compute_metrics
+    batch = pd.DataFrame({"step": [1, 2]})
+    plain = compute_metrics("r", "x", "s", batch, [], T0, intent=load_intent(contract(tmp_path, "x")))
+    assert plain.event_time_max is None
+    paysim = compute_metrics("r", "transactions", "s", batch, [], T0, intent=PAYSIM)
+    assert paysim.event_time_max == datetime(2024, 1, 1, 2, tzinfo=timezone.utc)
+
+
+def test_registry_sweep_uses_the_stored_contract_of_another_dataset(tmp_path):
+    from governance.resolution import check_auto_resolution
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
+    (inc,) = obs(s, c, 0, signals=[sig("load", "failed")])
+    for d in (1, 2, 3):
+        obs(s, c, d, signals=[sig("load")], auto_resolve=False)
+    check_auto_resolution(s, intent=PAYSIM)   # a sweep from another dataset's run
+    assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_registry_rerun_is_unavailable_outside_the_demo():
+    from action.rerun import rerun_unavailable
+    assert rerun_unavailable({"source": {"kind": "demo", "day": 3}}) is None
+    assert "sample" in rerun_unavailable({"source": {"kind": "sample"}})
+
+
+def test_registry_old_run_of_a_team_dataset_gets_its_own_stages_and_no_kept_rows(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    obs(s, c, 0, stages={"customers": pd.DataFrame({"id": [1, 2]})})
+    s._execute("UPDATE runs SET stages = NULL")  # as written before stages were recorded
+    s._fill_old_stages()
+    run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
+    assert s.run_stages(run_id) == {"data": ["customers"], "signals": [], "kept": False}
 
 
 def test_a_stage_may_not_take_the_name_of_a_sentinel_table():

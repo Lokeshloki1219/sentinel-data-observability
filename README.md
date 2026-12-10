@@ -62,10 +62,22 @@ the job that produced it (🔴 *pipeline errors*) — and **correlates** them.
 | 🔴 Ops | **Timeout** | hung / over‑SLA job | exit 124 or duration > SLA |
 | 🔴 Ops | **Slow / compute** | compute pressure, skew | duration z‑score spike |
 | 🔴 Ops | **Retry storm** | API throttling (429), instability | retries over ceiling |
-| 🔴 Ops | **Job failed / skipped** | upstream failure | orchestrator status |
+| 🔴 Ops | **Job failed / skipped** | upstream failure | orchestrator status (`failed`, `skipped`, `upstream_failed`) |
+| ⚪ Yours | **External checks** | anything your own tests catch (e.g. dbt tests) | `fail`/`error` → high, `warn` → low |
 
 Operational signals are read from the job's `status / duration / retries / exit_code` — exactly
-how a real orchestrator (Prefect / Airflow / Spark) exposes them. (Validity, uniqueness, and the
+how a real orchestrator (Prefect / Airflow / Spark) exposes them. Every job is checked, also a
+job that produces no table (a fetch, a sensor, a dbt task), against that job's own history in the
+same dataset. Duration and retry limits apply to data stages and to the jobs named in the
+contract's `job_limits`, so a long-waiting sensor is not a timeout:
+
+```yaml
+job_limits:
+  fetch_311_day: {max_duration_seconds: 600, max_retries: 3}
+```
+
+Results of your own checks go in as `observe_run(..., checks=[ExternalCheck(name=..., status="fail")])`.
+A check alert clears once later runs report `pass` for it; `not_run` neither alerts nor clears. (Validity, uniqueness, and the
 operational checks **extend** the spec's normative five — additively and opt-in via Intent.)
 
 **The differentiator — correlation:** when an upstream job failure *causes* a downstream data
@@ -424,6 +436,7 @@ Known limits:
 | `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
 | `SENTINEL_LLM_PROVIDER` | `claude` or `gemini` (development only) | `claude` |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash-lite` |
+| `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `./contracts` |
 | `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the project root) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
@@ -440,7 +453,9 @@ Known limits:
 - **Single process, single dataset in the demo.** DuckDB is single-writer and the dashboard
   is a Streamlit app, not a multi-user service.
 - **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's own
-  re-run). `backfill` is defined but blocked until it has an executor.
+  re-run). `backfill` is defined but blocked until it has an executor. `observe_run` keeps no
+  copy of your rows unless you pass `keep_rows=True`, so there is nothing to quarantine; runs from
+  anywhere but the demo show re-run greyed out, with the reason.
 - **Only what the contract states is checked.** Client rules catch meaning-level faults
   (see *Silent bad data*: 8/10 under realistic noise), but someone has to write them. A
   small loss of rows or near-duplicates inside normal volume noise still pass.

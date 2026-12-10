@@ -27,7 +27,9 @@ import pandas as pd
 
 from schemas import (
     AuditEntry,
+    ExternalCheck,
     Incident,
+    IntentConfig,
     OperationalSignals,
     Outcome,
     Resolution,
@@ -54,8 +56,9 @@ _TZ_COLUMNS = [
 
 
 # Sentinel's own tables: a stage (whose rows live in a table of its name) may not take one.
-_OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "incidents", "ops_signals", "outcomes",
-                         "resolution_log", "resolutions", "run_metrics", "runs", "suppression_rules"})
+_OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "check_results", "contracts", "incidents",
+                         "ops_signals", "outcomes", "resolution_log", "resolutions", "run_metrics", "runs",
+                         "suppression_rules"})
 
 
 def to_utc(dt: datetime) -> datetime:
@@ -173,6 +176,22 @@ class SentinelStore:
                 PRIMARY KEY (run_id, job_name)
             )
             """,
+            "ALTER TABLE ops_signals ADD COLUMN IF NOT EXISTS dataset VARCHAR",
+            # False when the signal itself was anomalous: kept out of later jobs' baselines.
+            "ALTER TABLE ops_signals ADD COLUMN IF NOT EXISTS baseline_ok BOOLEAN DEFAULT TRUE",
+            # Results of checks the team's own tooling ran (dbt tests, …); not_run is never stored.
+            """
+            CREATE TABLE IF NOT EXISTS check_results (
+                run_id    VARCHAR NOT NULL,
+                dataset   VARCHAR NOT NULL,
+                name      VARCHAR NOT NULL,
+                status    VARCHAR NOT NULL,
+                data      JSON NOT NULL,
+                PRIMARY KEY (run_id, name)
+            )
+            """,
+            # The latest contract each dataset was observed with (resolution, dashboard).
+            "CREATE TABLE IF NOT EXISTS contracts (dataset VARCHAR PRIMARY KEY, data JSON NOT NULL)",
             # 3. incidents
             """
             CREATE TABLE IF NOT EXISTS incidents (
@@ -296,9 +315,25 @@ class SentinelStore:
                           f"WHERE {utc} IS NOT NULL AND {column} IS DISTINCT FROM {utc}")
         for column, kind in (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"),
                              ("attempt", "INTEGER"), ("seq", "BIGINT"), ("probe", "BOOLEAN"),
-                             ("superseded", "BOOLEAN"), ("source", "JSON")):
+                             ("superseded", "BOOLEAN"), ("source", "JSON"), ("stages", "JSON")):
             self._execute(f"ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {kind}")
         self._fill_old_runs()
+        self._execute("UPDATE ops_signals SET dataset = (SELECT r.dataset FROM runs r "
+                      "WHERE r.run_id = ops_signals.run_id) WHERE dataset IS NULL")
+        self._fill_old_stages()
+
+    def _fill_old_stages(self) -> None:
+        """Runs recorded before stages were: a built-in pipeline's stages with rows kept, else
+        the stages the run has metrics for, rows not kept (observe_run's default)."""
+        from pipeline.flows import PIPELINES  # lazy: only old files need it
+        for run_id, dataset in self._fetchall("SELECT run_id, dataset FROM runs WHERE stages IS NULL"):
+            built_in = dataset in PIPELINES
+            data = [n for n, _, _ in PIPELINES[dataset]] if built_in else [s for (s,) in self._fetchall(
+                "SELECT DISTINCT stage FROM run_metrics WHERE run_id = ? ORDER BY stage", [run_id])]
+            jobs = [j for (j,) in self._fetchall("SELECT job_name FROM ops_signals WHERE run_id = ? "
+                                                 "ORDER BY job_name", [run_id]) if j not in data]
+            self._execute("UPDATE runs SET stages = ? WHERE run_id = ?",
+                          [json.dumps({"data": data, "signals": jobs, "kept": built_in}), run_id])
 
     def _fill_old_runs(self) -> None:
         """Give runs recorded by older code (``seq IS NULL``) their period, attempt and order."""
@@ -555,37 +590,76 @@ class SentinelStore:
         )
         return [RunMetrics.model_validate_json(r[0]) for r in rows]
 
-    def get_metrics_after_run(self, dataset: str, stage: str, run_id: str, created_at: datetime,
-                              limit: Optional[int] = None) -> List[RunMetrics]:
-        """Eligible runs after the incident run *run_id*, newest first (the newest *limit*).
+    def _after_run(self, select: str, where: str, params: list, period: str, run_col: str,
+                   run_id: str, created_at: datetime, limit: Optional[int]) -> List[str]:
+        """JSON of eligible rows after the incident run *run_id*, newest first (the newest *limit*).
 
         "After" = processed later (``seq``) and not an earlier period, so a re-run of the
         incident's period counts and a backfilled older day or an already-stored later day does
         not. An unrecorded incident run falls back to everything of a later period than
         *created_at*.
         """
-        rows = self._fetchall(
+        return [r[0] for r in self._fetchall(
             "WITH inc AS (SELECT COALESCE(MAX(seq), 0) AS seq, MAX(period_end) AS period_end "
             "             FROM runs WHERE run_id = ?) "
-            "SELECT m.data FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id, inc "
-            f"WHERE m.dataset = ? AND m.stage = ? AND m.run_id <> ? AND {_ELIGIBLE} AND "
-            "  CASE WHEN inc.period_end IS NULL THEN m.ts_run > ? "
-            "       ELSE COALESCE(r.seq, 0) > inc.seq AND m.ts_run >= inc.period_end END "
-            "ORDER BY m.ts_run DESC, r.attempt DESC NULLS LAST" + (" LIMIT ?" if limit else ""),
-            [run_id, dataset, stage, run_id, to_utc(created_at)] + ([limit] if limit else []),
-        )
-        return [RunMetrics.model_validate_json(r[0]) for r in rows]
+            f"{select}, inc WHERE {where} AND {run_col} <> ? AND {_ELIGIBLE} AND "
+            f"  CASE WHEN inc.period_end IS NULL THEN {period} > ? "
+            f"       ELSE COALESCE(r.seq, 0) > inc.seq AND {period} >= inc.period_end END "
+            f"ORDER BY {period} DESC, r.attempt DESC NULLS LAST" + (" LIMIT ?" if limit else ""),
+            [run_id, *params, run_id, to_utc(created_at)] + ([limit] if limit else []))]
+
+    def get_metrics_after_run(self, dataset: str, stage: str, run_id: str, created_at: datetime,
+                              limit: Optional[int] = None) -> List[RunMetrics]:
+        """A stage's metrics of the eligible runs after the incident run (see :meth:`_after_run`)."""
+        rows = self._after_run("SELECT m.data FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id",
+                               "m.dataset = ? AND m.stage = ?", [dataset, stage], "m.ts_run", "m.run_id",
+                               run_id, created_at, limit)
+        return [RunMetrics.model_validate_json(r) for r in rows]
+
+    def get_ops_after_run(self, dataset: str, job: str, run_id: str, created_at: datetime,
+                          limit: Optional[int] = None) -> List[OperationalSignals]:
+        """A job's signals of the eligible runs after the incident run (see :meth:`_after_run`)."""
+        rows = self._after_run("SELECT o.data FROM ops_signals o JOIN runs r ON r.run_id = o.run_id",
+                               "o.dataset = ? AND o.job_name = ?", [dataset, job], "r.period_end",
+                               "o.run_id", run_id, created_at, limit)
+        return [OperationalSignals.model_validate_json(r) for r in rows]
+
+    def get_checks_after_run(self, dataset: str, name: str, run_id: str, created_at: datetime,
+                             limit: Optional[int] = None) -> List[ExternalCheck]:
+        """A check's results in the eligible runs after the incident run (see :meth:`_after_run`)."""
+        rows = self._after_run("SELECT c.data FROM check_results c JOIN runs r ON r.run_id = c.run_id",
+                               "c.dataset = ? AND c.name = ?", [dataset, name], "r.period_end",
+                               "c.run_id", run_id, created_at, limit)
+        return [ExternalCheck.model_validate_json(r) for r in rows]
+
+    def save_check_result(self, run_id: str, dataset: str, check: ExternalCheck) -> None:
+        self._execute("INSERT INTO check_results (run_id, dataset, name, status, data) VALUES (?, ?, ?, ?, ?)",
+                      [run_id, dataset, check.name, check.status.value, check.model_dump_json()])
+
+    def save_contract(self, intent: IntentConfig) -> None:
+        """Keep the contract *intent.dataset* was last observed with."""
+        data = intent.model_dump_json()
+        if self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?", [intent.dataset, data]):
+            return
+        self._execute("DELETE FROM contracts WHERE dataset = ?", [intent.dataset])
+        self._execute("INSERT INTO contracts (dataset, data) VALUES (?, ?)", [intent.dataset, data])
+
+    def get_contract(self, dataset: str) -> Optional[IntentConfig]:
+        rows = self._fetchall("SELECT data FROM contracts WHERE dataset = ?", [dataset])
+        return IntentConfig.model_validate_json(rows[0][0]) if rows else None
+
+    def contract_datasets(self) -> List[str]:
+        return [r[0] for r in self._fetchall("SELECT dataset FROM contracts ORDER BY dataset")]
 
     # ── OperationalSignals ─────────────────────────────────────────────────
 
-    def save_ops_signals(self, s: OperationalSignals) -> None:
-        """Persist an OperationalSignals record."""
+    def save_ops_signals(self, s: OperationalSignals, dataset: Optional[str] = None,
+                         baseline_ok: bool = True) -> None:
+        """Persist one job's signals; *baseline_ok* False keeps an anomalous one out of baselines."""
         self._execute(
-            """
-            INSERT INTO ops_signals (run_id, job_name, status, data)
-            VALUES (?, ?, ?, ?)
-            """,
-            [s.run_id, s.job_name, s.status.value, s.model_dump_json(by_alias=True)],
+            "INSERT INTO ops_signals (run_id, job_name, status, data, dataset, baseline_ok) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [s.run_id, s.job_name, s.status.value, s.model_dump_json(by_alias=True), dataset, baseline_ok],
         )
 
     def get_ops_signals(self, run_id: str) -> List[OperationalSignals]:
@@ -593,30 +667,13 @@ class SentinelStore:
         rows = self._fetchall("SELECT data FROM ops_signals WHERE run_id = ?", [run_id])
         return [OperationalSignals.model_validate_json(row[0]) for row in rows]
 
-    def get_recent_ops(self, job_name: str, n: int = 30) -> List[OperationalSignals]:
-        """Return recent OperationalSignals for a job, newest-first.
-
-        Used as the rolling baseline for operational anomaly detection
-        (duration spikes, etc.).  Ordered by ``started_at`` descending.
-        """
+    def get_ops_history(self, dataset: str, job: str, before: datetime, n: int = 30) -> List[OperationalSignals]:
+        """A job's baseline: its non-anomalous signals in eligible runs of earlier periods, newest first."""
         rows = self._fetchall(
-            "SELECT data FROM ops_signals WHERE job_name = ? "
-            "ORDER BY CAST(json_extract_string(data, '$.started_at') AS TIMESTAMPTZ) DESC LIMIT ?",
-            [job_name, n],
-        )
-        return [OperationalSignals.model_validate_json(r[0]) for r in rows]
-
-    def get_ops_for_runs(self, job_name: str, run_ids) -> List[OperationalSignals]:
-        """A job's signals for exactly these runs, newest-first (filter first, so none are cut off)."""
-        ids = list(run_ids)
-        if not ids:
-            return []
-        rows = self._fetchall(
-            "SELECT data FROM ops_signals WHERE job_name = ? AND run_id IN ("
-            + ",".join("?" * len(ids)) + ") "
-            "ORDER BY CAST(json_extract_string(data, '$.started_at') AS TIMESTAMPTZ) DESC",
-            [job_name, *ids],
-        )
+            "SELECT o.data FROM ops_signals o JOIN runs r ON r.run_id = o.run_id "
+            f"WHERE o.dataset = ? AND o.job_name = ? AND r.period_end < ? AND {_ELIGIBLE} "
+            "AND o.baseline_ok IS NOT FALSE ORDER BY r.period_end DESC LIMIT ?",
+            [dataset, job, to_utc(before), n])
         return [OperationalSignals.model_validate_json(r[0]) for r in rows]
 
     # ── Incidents ──────────────────────────────────────────────────────────
@@ -811,15 +868,25 @@ class SentinelStore:
     def record_run(self, run_id: str, dataset: str, period_end: datetime, *,
                    delivery_id: Optional[str] = None, probe: bool = False,
                    fault_injected: bool = False, day: Optional[int] = None,
-                   source: Optional[dict] = None) -> bool:
+                   source: Optional[dict] = None, stages: Optional[dict] = None) -> bool:
         """Record a run before it is processed; the only place attempts are decided.
 
         Returns False when this delivery is already stored (the caller does nothing). A probe
         (test fault, "late" placeholder) gets no attempt and replaces nothing. Any other run is
         the next attempt of its period: earlier attempts are superseded, and ``rerun_of`` is
-        the attempt it replaces. ``seq`` records the processing order.
+        the attempt it replaces. ``seq`` records the processing order. *stages* is
+        ``{"data": [...], "signals": [...], "kept": bool}``: what actions may target.
         """
         period_end = to_utc(period_end)
+        if stages and stages.get("kept"):
+            for stage in stages["data"]:
+                self._safe_table(stage)  # kept rows live in a table named after the stage
+                if self._fetchall(
+                        "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') AS BOOLEAN) "
+                        "AND list_contains(CAST(json_extract(stages, '$.data') AS VARCHAR[]), ?) LIMIT 1",
+                        [dataset, stage]):
+                    raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
+                                     "rename the stage or don't keep rows")
         with self.transaction():  # checks and insert as one step (Streamlit threads share a store)
             # A probe and a real delivery never share a token: neither may hide the other.
             if delivery_id is not None and self._fetchall(
@@ -836,9 +903,11 @@ class SentinelStore:
             seq = self._fetchall("SELECT COALESCE(MAX(seq), 0) + 1 FROM runs")[0][0]
             self._execute(
                 "INSERT INTO runs (run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, "
-                "attempt, seq, probe, superseded, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?)",
+                "attempt, seq, probe, superseded, source, stages) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?)",
                 [run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, attempt, seq,
-                 probe, json.dumps(source or {})])
+                 probe, json.dumps(source or {}),
+                 json.dumps(stages or {"data": [], "signals": [], "kept": False})])
             if rerun_of:
                 self._mark_superseded(dataset, period_end)
             return True
@@ -873,10 +942,15 @@ class SentinelStore:
             f"AND (CAST(? AS TIMESTAMPTZ) IS NULL OR r.period_end <= ?) AND {_ELIGIBLE} LIMIT 1",
             [dataset, to_utc(start), end, end]))
 
-    def count_runs(self, dataset: str) -> int:
-        """Delivered (eligible) runs of *dataset*."""
-        return self._fetchall(f"SELECT COUNT(*) FROM runs r WHERE r.dataset = ? AND {_ELIGIBLE}",
+    def count_runs(self, dataset: Optional[str] = None) -> int:
+        """Delivered (eligible) runs of *dataset*, or of every dataset."""
+        return self._fetchall(f"SELECT COUNT(*) FROM runs r WHERE COALESCE(r.dataset = ?, TRUE) AND {_ELIGIBLE}",
                               [dataset])[0][0]
+
+    def run_stages(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """``{"data": [...], "signals": [...], "kept": bool}`` recorded for *run_id*, None if unknown."""
+        rows = self._fetchall("SELECT stages FROM runs WHERE run_id = ?", [run_id])
+        return json.loads(rows[0][0]) if rows and rows[0][0] else None
 
     def previous_run(self, run_id: str) -> Optional[str]:
         """The run whose open incidents a recurring symptom of *run_id* joins.

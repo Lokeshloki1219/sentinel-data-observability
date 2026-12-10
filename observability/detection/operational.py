@@ -8,6 +8,7 @@ same way a production orchestrator (Prefect/Airflow/Spark) exposes them:
 * **OOM**          — job failed with exit code 137 (OOM-killer).
 * **timeout**      — job failed with exit code 124, or duration over the SLA.
 * **job_failed**   — any other failed/skipped job.
+* **upstream_failed** — not run because a job it depends on failed.
 * **slow**         — duration far above the rolling baseline (compute pressure).
 * **retry_storm**  — retries above the configured ceiling (e.g. API 429s).
 
@@ -65,6 +66,7 @@ def check_operational(
     history: List[OperationalSignals],
     dataset: str,
     intent: IntentConfig,
+    limited: bool = True,
 ) -> List[Anomaly]:
     """Detect operational anomalies for one job's signals.
 
@@ -77,13 +79,24 @@ def check_operational(
     dataset:
         Dataset name (the signal doesn't carry it).
     intent:
-        Dataset config — ``max_duration_seconds`` / ``max_retries`` SLAs.
+        Dataset config — ``max_duration_seconds`` / ``max_retries`` SLAs, or the job's own
+        ``job_limits`` entry.
+    limited:
+        False for a job that is neither a data stage nor in ``job_limits`` (a sensor waiting
+        for data, say): only its failing is checked, never its duration or retries.
     """
     anomalies: List[Anomaly] = []
     crit = intent.criticality
+    own = intent.job_limits.get(op.job_name)
+    max_duration = own.max_duration_seconds if own else intent.max_duration_seconds
+    max_retries = own.max_retries if own else intent.max_retries
 
     # ── Failure (with exit-code classification) ────────────────────────
-    if op.status.value in {"failed", "skipped"}:
+    if op.status.value == "upstream_failed":
+        anomalies.append(_anom(
+            op, dataset, "upstream_failed", observed={"status": op.status.value},
+            expected="success", deviation=1.0, severity=SeverityLevel.high))
+    elif op.status.value in {"failed", "skipped"}:
         if op.exit_code == _OOM_EXIT:
             reason = "oom"
         elif op.exit_code == _TIMEOUT_EXIT:
@@ -99,8 +112,10 @@ def check_operational(
         ))
 
     # ── Duration: SLA breach and/or statistical spike ──────────────────
+    if not limited:
+        return anomalies
     if op.duration_seconds is not None:
-        sla = intent.max_duration_seconds
+        sla = max_duration
         if sla is not None and op.duration_seconds > sla:
             ratio = op.duration_seconds / max(sla, 1e-9)
             anomalies.append(_anom(
@@ -126,12 +141,12 @@ def check_operational(
                     ))
 
     # ── Retry storm ────────────────────────────────────────────────────
-    if intent.max_retries is not None and op.retries > intent.max_retries:
+    if max_retries is not None and op.retries > max_retries:
         anomalies.append(_anom(
             op, dataset, "retry_storm",
-            observed=op.retries, expected=f"<= {intent.max_retries}",
-            deviation=round(op.retries / max(intent.max_retries, 1), 3),
-            severity=SeverityLevel.medium if op.retries <= intent.max_retries + 2
+            observed=op.retries, expected=f"<= {max_retries}",
+            deviation=round(op.retries / max(max_retries, 1), 3),
+            severity=SeverityLevel.medium if op.retries <= max_retries + 2
             else SeverityLevel.high,
         ))
 
@@ -146,3 +161,8 @@ def _dur_sev(ratio: float, crit: Criticality) -> SeverityLevel:
     if crit == Criticality.critical and base == SeverityLevel.high:
         return SeverityLevel.critical
     return base
+
+
+def is_limited(intent: IntentConfig, job: str, data_stages) -> bool:
+    """Duration/retry/slowness checks apply to data stages and to jobs named in ``job_limits``."""
+    return job in data_stages or job in intent.job_limits
