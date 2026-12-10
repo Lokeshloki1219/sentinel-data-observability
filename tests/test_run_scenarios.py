@@ -225,6 +225,45 @@ def test_20_probe_incident_does_not_absorb_the_next_real_symptom():
     assert real, "the real drop opens its own incident and alerts"
 
 
+class _Memory:
+    def __init__(self):
+        self.records = []
+
+    def has_record(self, incident_id):
+        return False
+
+    def add_record(self, record, is_negative=False):
+        self.records.append(record)
+
+
+def test_20a_dismissed_probe_creates_no_rules_and_no_memory():
+    from types import SimpleNamespace
+
+    from governance.approval import _route_rejection
+    from governance.resolution import check_auto_resolution
+    from schemas import IncidentStatus, ReasonCode
+    s, memory = SentinelStore(":memory:"), _Memory()
+    clean_days(s, range(6))
+    _, (dismissed,) = day(s, 5, fault=DROP, probe=True)
+    _route_rejection(SimpleNamespace(reason=ReasonCode.not_a_problem), dismissed, s, memory)
+    assert dismissed.status == IncidentStatus.suppressed and s.get_active_suppressions("transactions") == []
+    _, (noted,) = day(s, 4, fault=DROP, probe=True)
+    _route_rejection(SimpleNamespace(reason=ReasonCode.will_fix_manually, manual_fix_note="x"), noted, s, memory)
+    _, (watched,) = day(s, 5, fault=DROP, probe=True)
+    clean_days(s, [6, 7, 8], auto_resolve=False)
+    assert watched.incident_id in check_auto_resolution(s, memory_store=memory, intent=PAYSIM)
+    assert memory.records == []  # a test fault is no past example for real diagnoses
+    _, real = day(s, 9, fault=DROP)
+    assert real, "the same real drop still alerts"
+
+
+def test_02a_run_picker_shows_the_latest_attempt_first():
+    s = SentinelStore(":memory:")
+    day(s, 0)
+    second, _ = day(s, 0)
+    assert s.get_recent_run_ids("transactions", 1) == [second]
+
+
 def _medium(run_id, metric="null_rate.amount"):
     return Anomaly(anomaly_id=uuid.uuid4().hex, run_id=run_id, dataset="transactions",
                    stage="raw_transactions", metric=metric, check_type=CheckType.null_rate,
@@ -296,6 +335,11 @@ def test_11_13_old_file_upgrades_in_place(old_311, fake_311):
     # The upgrade keeps the order the runs happened: D2's real run came before its test fault.
     assert [p for p, in s._fetchall("SELECT probe FROM runs WHERE period_end = ? ORDER BY seq",
                                     [rs.day_end_utc(START + timedelta(days=2))])] == [False, True]
+
+
+def test_11c_audit_rows_are_shown_in_utc(old_311):
+    rows = SentinelStore(old_311).get_audit_rows()  # the computer is still in Chicago here
+    assert rows and all(r[1].utcoffset() == timedelta(0) for r in rows)
 
 
 def test_11a_old_file_first_opened_in_another_zone(old_311, monkeypatch):

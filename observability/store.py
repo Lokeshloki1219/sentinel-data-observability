@@ -689,11 +689,11 @@ class SentinelStore:
         """Return recent distinct run_ids for a dataset, newest-first."""
         rows = self._fetchall(
             """
-            SELECT run_id, MAX(ts_run) AS last_ts
-            FROM run_metrics
-            WHERE dataset = ?
-            GROUP BY run_id
-            ORDER BY last_ts DESC
+            SELECT m.run_id, MAX(m.ts_run) AS last_ts
+            FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id
+            WHERE m.dataset = ?
+            GROUP BY m.run_id
+            ORDER BY last_ts DESC, MAX(r.seq) DESC NULLS LAST  -- a period's latest attempt first
             LIMIT ?
             """,
             [dataset, n],
@@ -739,12 +739,13 @@ class SentinelStore:
         return self._fetchall("SELECT count(*) FROM audit_log WHERE seq IS NULL")[0][0]
 
     def get_audit_rows(self, limit: int = 100) -> list:
-        """Newest audit rows for display: (entry_id, ts, incident_id, event, actor, detail)."""
-        return self._fetchall(
+        """Newest audit rows for display: (entry_id, ts in UTC, incident_id, event, actor, detail)."""
+        rows = self._fetchall(
             "SELECT entry_id, ts, incident_id, event, actor, detail "
             "FROM audit_log ORDER BY seq DESC NULLS LAST, ts DESC LIMIT ?",
             [limit],
         )
+        return [(r[0], to_utc(r[1]), *r[2:]) for r in rows]  # DuckDB returns this computer's zone
 
     # ── SuppressionRules ───────────────────────────────────────────────────
 
