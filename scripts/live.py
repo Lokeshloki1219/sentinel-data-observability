@@ -89,20 +89,21 @@ def _add_fetch_signal(manifest: dict, stage: str, retries: int, seconds: float) 
 
 # ── NYC 311 ────────────────────────────────────────────────────────────────
 
-def process_311_day(store, intent, d: date, reporter=None, fault: Optional[FaultSpec] = None) -> list:
+def process_311_day(store, intent, d: date, run_kw: Optional[dict] = None,
+                    fault: Optional[FaultSpec] = None) -> list:
     t0 = time.perf_counter()
     batch, retries = fetch_day(d)
     manifest = run_stages("nyc311", batch, uuid.uuid4().hex[:12], day_end_utc(d),
                           # a test fault must not mark the real day as done
                           day=None if fault else d.toordinal(), fault_spec=fault)
     _add_fetch_signal(manifest, "nyc311_raw", retries, time.perf_counter() - t0)
-    incidents = process_run(manifest, store, intent, reporter=reporter)
+    incidents = process_run(manifest, store, intent, **(run_kw or {}))
     print(f"{d}  rows={len(batch):>6}  retries={retries}  incidents={len(incidents)}"
           + (f"  [fault {fault.fault_type}]" if fault else ""))
     return incidents
 
 
-def process_311_range(store, intent, start: date, end: date, reporter=None,
+def process_311_range(store, intent, start: date, end: date, run_kw: Optional[dict] = None,
                       fault: Optional[FaultSpec] = None) -> int:
     """Process every complete day in ``[start, end]`` not already in the store. Returns runs made."""
     counts = daily_counts(start - timedelta(days=14), end + timedelta(days=2))
@@ -115,13 +116,13 @@ def process_311_range(store, intent, start: date, end: date, reporter=None,
         elif not is_complete(d, counts):
             print(f"{d}  not complete yet (next day has {counts.get(d + timedelta(days=1), 0)} rows)")
         else:
-            process_311_day(store, intent, d, reporter, fault)
+            process_311_day(store, intent, d, run_kw, fault)
             made += 1
         d += timedelta(days=1)
     return made
 
 
-def late_run(store, intent, d: date, now: datetime) -> bool:
+def late_run(store, intent, d: date, now: datetime, run_kw: Optional[dict] = None) -> bool:
     """Record the one 'publisher late' run for day *d* once it is overdue. Returns True if made."""
     run_id = f"late-{d.isoformat()}"
     if d.toordinal() in store.run_days("nyc311") or store.get_run(run_id) is not None:
@@ -133,20 +134,20 @@ def late_run(store, intent, d: date, now: datetime) -> bool:
     sig = manifest["operational_signals"]["nyc311_raw"]
     manifest["operational_signals"]["nyc311_raw"] = sig.model_copy(
         update={"status": JobStatus.skipped, "exit_code": None})
-    incidents = process_run(manifest, store, intent)
+    incidents = process_run(manifest, store, intent, **(run_kw or {}))
     print(f"{d}  OVERDUE: not published in full by {(day_end_utc(d) + OVERDUE_AFTER).isoformat()}"
           f"  incidents={len(incidents)}")
     return True
 
 
-def watch_311(store, intent, reporter=None, interval_s: int = 3600) -> None:
+def watch_311(store, intent, run_kw: Optional[dict] = None, interval_s: int = 3600) -> None:
     while True:
         now = pd.Timestamp.now(tz="UTC").to_pydatetime()
         today = pd.Timestamp.now(tz=NYC_TZ).date()
         try:
-            process_311_range(store, intent, today - timedelta(days=14), today - timedelta(days=1), reporter)
+            process_311_range(store, intent, today - timedelta(days=14), today - timedelta(days=1), run_kw)
             for back in range(1, 15):
-                late_run(store, intent, today - timedelta(days=back), now)
+                late_run(store, intent, today - timedelta(days=back), now, run_kw)
         except Exception:
             logger.exception("Watch tick failed; trying again next tick")
         time.sleep(interval_s)
@@ -154,7 +155,7 @@ def watch_311(store, intent, reporter=None, interval_s: int = 3600) -> None:
 
 # ── Wikimedia ──────────────────────────────────────────────────────────────
 
-def run_wiki(store, intent, window_s: float, minutes: Optional[float], reporter=None,
+def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: Optional[dict] = None,
              fault: Optional[FaultSpec] = None, stream=None) -> int:
     stop = time.time() + minutes * 60 if minutes else None
     done = store.run_days("wiki_rc")
@@ -166,7 +167,7 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], reporter=
             manifest = run_stages("wiki_rc", batch, uuid.uuid4().hex[:12], window_end,
                                   day=None if fault else day, fault_spec=fault)
             _add_fetch_signal(manifest, "wiki_raw", reconnects, 0.0)
-            incidents = process_run(manifest, store, intent, reporter=reporter)
+            incidents = process_run(manifest, store, intent, **(run_kw or {}))
             done.add(day)
             made += 1
             print(f"{window_end:%H:%M:%S}  rows={len(batch):>5}  reconnects={reconnects}  "
@@ -248,21 +249,25 @@ def main(argv=None) -> int:
     if args.report:
         report(store, args.dataset, config.DATA_DIR / f"{Path(config.DB_URL).stem}_alerts_{args.dataset}.csv")
         return 0
-    reporter = None
+    # Same layers as the demo (seed_demo.py): memory of past incidents, Slack, optional LLM report.
+    # Memory gets its own folder per DB file, like the DB itself, so periods don't share past cases.
+    from memory.store import MemoryStore
+    run_kw = {"memory_store": MemoryStore(str(config.DATA_DIR / "chroma" / Path(config.DB_URL).stem)),
+              "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
     if args.llm:
         from reasoning.reporter import make_reporter
-        reporter = make_reporter()
+        run_kw["reporter"] = make_reporter()
 
     if args.dataset == "nyc311":
         if args.watch:
-            watch_311(store, intent, reporter)
+            watch_311(store, intent, run_kw)
         elif args.start and args.end:
-            process_311_range(store, intent, args.start, args.end, reporter, fault)
+            process_311_range(store, intent, args.start, args.end, run_kw, fault)
         else:
             ap.error("nyc311 needs --from and --to, or --watch")
     else:
         try:
-            run_wiki(store, intent, args.window, args.minutes, reporter, fault)
+            run_wiki(store, intent, args.window, args.minutes, run_kw, fault)
         except StreamBlocked as exc:
             print(exc, file=sys.stderr)
             return 2

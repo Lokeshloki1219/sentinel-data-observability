@@ -347,3 +347,15 @@ def test_dashboard_rerun_refuses_real_data_runs():
     with pytest.raises(RuntimeError, match="demo pipeline"):
         _make_rerun_fn(store, None)("nyc311_raw", "r311")
     assert store.max_run_day("nyc311") == date(2026, 12, 1).toordinal()  # no fake run was added
+
+
+def test_day_and_late_runs_get_memory_slack_and_reporter(fake_311, monkeypatch):
+    seen = []
+    monkeypatch.setattr(live, "process_run", lambda manifest, store, intent, **kw: seen.append(kw) or [])
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    kw = {"memory_store": object(), "slack_webhook": "https://hooks.example/x", "reporter": object()}
+    d = date(2026, 11, 1)
+    fake_311[d] = 6000
+    live.process_311_day(store, intent, d, kw)
+    live.late_run(store, intent, d + timedelta(days=1), rs.day_end_utc(d) + timedelta(days=30), kw)
+    assert seen == [kw, kw]
