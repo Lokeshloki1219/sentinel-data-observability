@@ -64,13 +64,35 @@ def _num(x) -> Optional[float]:
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
 
+def _obs(a: Anomaly) -> Optional[float]:
+    """The observed value; for an observed {min, max} range, the end that crossed its bound further."""
+    if not isinstance(a.observed, dict):
+        return _num(a.observed)
+    if not isinstance(a.expected, dict):
+        return None
+    lo, hi = _num(a.observed.get("min")), _num(a.observed.get("max"))
+    elo, ehi = _num(a.expected.get("min")), _num(a.expected.get("max"))
+    if None in (lo, hi, elo, ehi):
+        return None
+    return hi if hi - ehi >= elo - lo else lo
+
+
+def _both_bounds_crossed(a: Anomaly) -> bool:
+    obs, exp = a.observed, a.expected
+    if not (isinstance(obs, dict) and isinstance(exp, dict)):
+        return False
+    lo, hi = _num(obs.get("min")), _num(obs.get("max"))
+    elo, ehi = _num(exp.get("min")), _num(exp.get("max"))
+    return None not in (lo, hi, elo, ehi) and lo < elo and hi > ehi
+
+
 def _crossed_max(a: Anomaly) -> Optional[bool]:
     """For a min/max-bounded check: did *observed* cross the upper bound? (None if not bounded.)
 
     Taken from the value, not the deviation's sign: mean_range reports a positive
     deviation on either side of its range.
     """
-    obs = _num(a.observed)
+    obs = _obs(a)
     if not isinstance(a.expected, dict) or obs is None:
         return None
     hi = _num(a.expected.get("max"))
@@ -79,7 +101,7 @@ def _crossed_max(a: Anomaly) -> Optional[bool]:
 
 def _observed_limit(a: Anomaly) -> Optional[float]:
     """``expected + margin × (observed − expected)`` in the metric's own units, or None."""
-    obs, exp = _num(a.observed), a.expected
+    obs, exp = _obs(a), a.expected
     if isinstance(exp, dict):  # explicit bounds: measure from the bound that was crossed
         exp = exp.get("max") if _crossed_max(a) else exp.get("min")
     exp = _num(exp)
@@ -111,8 +133,10 @@ def rule_suppresses(rule: SuppressionRule, anomaly: Anomaly, now: Optional[datet
         if rule.match.condition == "same_sign" and rule.param != 0 and dev != 0:
             if math.copysign(1, dev) != math.copysign(1, rule.param):
                 return False
-        obs = _num(anomaly.observed)
+        obs = _obs(anomaly)
         if rule.observed_limit is not None and obs is not None:
+            if _both_bounds_crossed(anomaly):  # a rule covers one side of the range only
+                return False
             high = _crossed_max(anomaly)
             if high is None:  # unbounded metric: the deviation's sign gives the direction
                 return obs <= rule.observed_limit if rule.param > 0 else obs >= rule.observed_limit

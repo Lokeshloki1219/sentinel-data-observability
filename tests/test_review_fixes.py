@@ -86,6 +86,18 @@ def test_dismissed_mean_surge_does_not_hide_a_drop_below_the_range():
     assert not rule_suppresses(rule, drop)
 
 
+def test_dismissed_low_range_breach_does_not_hide_a_high_one():
+    bounds = {"min": 0.0, "max": 100.0}
+
+    def rng(lo, hi, dev):
+        return _anom(ct=CheckType.validity, metric="range.amount", observed={"min": lo, "max": hi},
+                     expected=bounds, dev=dev)
+    (rule,) = create_suppression_from_incident(_incident("i", [rng(-10.0, 50.0, 0.1)]), SentinelStore(":memory:"))
+    assert rule_suppresses(rule, rng(-11.0, 50.0, 0.11))      # the same low-side breach
+    assert not rule_suppresses(rule, rng(0.0, 110.0, 0.1))    # same size, other side
+    assert not rule_suppresses(rule, rng(-5.0, 105.0, 0.05))  # both sides crossed
+
+
 def test_a_stale_failed_approval_does_not_undo_a_successful_one():
     s = SentinelStore(":memory:")
     inc = _incident("i", [_anom()], status=IncidentStatus.acted)
