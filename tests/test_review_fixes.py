@@ -321,3 +321,17 @@ def test_an_undo_that_cannot_be_recorded_restores_nothing():
     assert s.get_incident("i").status == IncidentStatus.acted
     assert undo_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")["success"]
     assert s.count_batch_rows("raw_transactions", "r") == 5  # Undo still works afterwards
+
+
+def test_a_stale_undo_does_not_reopen_a_resolved_incident():
+    s = _store_with_rows()
+    ex = ActionExecutor(s)
+    execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")
+    stale = s.get_incident("i")  # the dashboard's copy, still `acted`
+    resolved = s.get_incident("i")
+    resolved.status = IncidentStatus.resolved  # auto-resolution ran meanwhile
+    s.update_incident(resolved)
+    res = undo_action(stale, ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")
+    assert not res["success"] and "resolved" in res["error"]
+    assert s.get_incident("i").status == IncidentStatus.resolved
+    assert s.count_batch_rows("raw_transactions", "r") == 0  # rows stay quarantined

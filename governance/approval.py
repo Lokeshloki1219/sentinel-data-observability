@@ -172,6 +172,9 @@ def undo_action(
     # One transaction: restored rows and the incident's new status land together or not at all.
     try:
         with store.transaction():
+            incident = store.get_incident(incident.incident_id) or incident
+            if incident.status != IncidentStatus.acted:  # a stale Undo must not reopen a decided incident
+                return {"success": False, "error": f"the incident is now {incident.status.value}; reload it"}
             result = executor.undo(action_type, target, incident.run_id)
             if not result.get("success"):
                 raise _ActionFailed(result)  # roll back anything a part-way undo wrote
