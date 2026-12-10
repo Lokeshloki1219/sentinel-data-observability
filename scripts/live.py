@@ -274,8 +274,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
-    if args.window < 60:  # windows are keyed by their end minute: two in one minute would collide
-        ap.error("--window must be at least 60 seconds")
+    if args.window <= 0:
+        ap.error("--window must be a positive number of seconds")
     if args.minutes is not None and args.minutes < 0:
         ap.error("--minutes must not be negative")
     try:

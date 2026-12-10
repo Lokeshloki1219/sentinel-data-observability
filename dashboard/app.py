@@ -199,7 +199,7 @@ def _access_gate() -> bool:
                 pw = st.text_input("Dashboard password", type="password", key="auth_pw")
                 ok = st.form_submit_button("Sign in", type="primary", use_container_width=True)
             if ok and pw:
-                if hmac.compare_digest(pw, expected):
+                if hmac.compare_digest(pw.encode(), expected.encode()):  # bytes: non-ASCII passwords work
                     st.session_state["auth_ok"] = True
                     st.session_state.pop("auth_pw", None)
                     st.rerun()

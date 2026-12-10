@@ -53,6 +53,11 @@ _TZ_COLUMNS = [
 ]
 
 
+# Sentinel's own tables: a stage (whose rows live in a table of its name) may not take one.
+_OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "incidents", "ops_signals", "outcomes",
+                         "resolution_log", "resolutions", "run_metrics", "runs", "suppression_rules"})
+
+
 def to_utc(dt: datetime) -> datetime:
     """A timezone-aware UTC datetime; a naive one is read as UTC."""
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
@@ -382,6 +387,8 @@ class SentinelStore:
         """
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError(f"Unsafe table name: {name!r}")
+        if name.lower() in _OWN_TABLES or name.lower().endswith("_quarantine"):
+            raise ValueError(f"Stage name {name!r} is reserved for Sentinel's own tables; rename the stage")
         return name
 
     def save_batch(self, stage: str, run_id: str, batch: "pd.DataFrame") -> None:

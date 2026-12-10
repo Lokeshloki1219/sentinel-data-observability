@@ -404,3 +404,21 @@ def test_14_run_added_by_older_code_is_filled_on_the_next_open(old_311):
     s = SentinelStore(old_311)
     run = s.get_run("oldcode")
     assert run["seq"] and (run["period_end"], run["attempt"]) == (when, 1)
+
+
+def test_a_stage_may_not_take_the_name_of_a_sentinel_table():
+    import pandas as pd
+
+    from observability.store import _OWN_TABLES
+    s = SentinelStore(":memory:")
+    assert {r[0] for r in s._fetchall("SELECT table_name FROM information_schema.tables")} == _OWN_TABLES
+    for name in ("runs", "Incidents", "orders_quarantine"):
+        with pytest.raises(ValueError, match="reserved"):
+            s.save_batch(name, "r", pd.DataFrame({"id": [1]}))
+    assert s._fetchall("SELECT COUNT(*) FROM runs")[0][0] == 0
+
+
+def test_a_typed_phrase_with_an_accent_is_wrong_not_a_crash():
+    from governance.policy import confirmation_ok
+    from schemas import GateType
+    assert confirmation_ok(GateType.typed_confirmation, "abc", "café") is False

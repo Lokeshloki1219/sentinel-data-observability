@@ -324,9 +324,9 @@ def test_quarantine_cascade_stays_inside_its_own_pipeline():
     assert ex._cascade("nyc311_raw") == ["nyc311_raw", "nyc311_typed"]
 
 
-def test_window_under_a_minute_is_refused():
+def test_window_must_be_positive():
     with pytest.raises(SystemExit):
-        live.main(["wiki_rc", "--window", "30"])
+        live.main(["wiki_rc", "--window", "0"])
 
 
 def test_report_leaves_out_test_fault_incidents(fake_311, tmp_path):
