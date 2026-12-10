@@ -525,3 +525,38 @@ def test_ctrl_c_stops_the_watcher_without_a_traceback(monkeypatch, capsys):
     monkeypatch.setattr(memory.store, "MemoryStore", lambda _dir: None)
     assert live.main(["nyc311", "--watch"]) == 130
     assert capsys.readouterr().err.strip() == "Stopped."
+
+
+# ── Weekend baselines ──────────────────────────────────────────────────────
+
+def test_a_day_is_weekend_by_its_nyc_date_not_its_utc_run_clock():
+    from types import SimpleNamespace
+
+    from observability.detection.rules import same_day_kind
+    intent = load_intent("nyc311")
+    runs = [SimpleNamespace(ts_run=rs.day_end_utc(date(2026, 11, d))) for d in range(20, 27)]  # Fri..Thu
+    sat = same_day_kind(runs, rs.day_end_utc(date(2026, 11, 28)), intent)
+    assert [r.ts_run for r in sat] == [rs.day_end_utc(date(2026, 11, d)) for d in (21, 22)]
+    assert len(same_day_kind(runs, rs.day_end_utc(date(2026, 11, 27)), intent)) == 5  # a Friday
+    assert len(same_day_kind(runs, sat[0].ts_run, intent.model_copy(update={"weekend_baseline_tz": None}))) == 7
+
+
+@pytest.mark.parametrize("split, alerts", [(True, False), (False, True)])
+def test_a_normal_weekend_mix_is_not_an_alert_with_weekend_baselines(monkeypatch, split, alerts):
+    def fetch(d):
+        df = rs.nyc311_frame(rows_311(d, 5200, seed=d.toordinal()))
+        if d.weekday() >= 5:  # weekends: a third of requests are noise complaints
+            df.loc[::3, "complaint_type"] = "Noise - Residential"
+        return df, 0
+    monkeypatch.setattr(live, "fetch_day", fetch)
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    if not split:
+        intent = intent.model_copy(update={"weekend_baseline_tz": None})
+    incidents = [i for k in range(21)  # Mon 2 Nov .. Sun 22 Nov
+                 for i in live.process_311_day(store, intent, date(2026, 11, 2) + timedelta(days=k))]
+    assert any(a.check_type.value == "distribution" for i in incidents for a in i.anomalies) == alerts
+
+
+def test_an_unknown_baseline_zone_fails_at_load():
+    with pytest.raises(ValueError):
+        load_intent("nyc311").model_validate({"dataset": "x", "owner": "o", "weekend_baseline_tz": "Mars/Base"})

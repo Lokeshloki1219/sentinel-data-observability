@@ -42,3 +42,6 @@ row_rules:
     expr: "closed_date >= created_date"
     where: "closed_date == closed_date"   # only closed requests (NaT != NaT)
     max_violation_pct: 0.01
+
+# Weekends get their own baseline: weekend complaint mix and volume differ from weekdays.
+weekend_baseline_tz: America/New_York

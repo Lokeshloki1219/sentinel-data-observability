@@ -25,6 +25,7 @@ from typing import Dict, List, Optional, Tuple
 from config import config
 from observability.detection.operational import check_operational
 from observability.detection.rules import (
+    baseline_fetch_n,
     check_distribution,
     check_freshness,
     check_null_rate,
@@ -32,6 +33,7 @@ from observability.detection.rules import (
     check_uniqueness,
     check_validity,
     check_volume,
+    same_day_kind,
 )
 from observability.store import SentinelStore
 from schemas import (
@@ -79,13 +81,13 @@ def run_detection(
     list[Anomaly]
         Escalated, de-duplicated anomalies ready for incident creation.
     """
-    n = config.BASELINE_WINDOW  # default 30
     # Baselines use only runs that raised no anomalies (no baseline poisoning);
     # this also makes the schema "prev" the last known-good schema.
-    history: List[RunMetrics] = store.get_recent_metrics(
-        metrics.dataset, metrics.stage, n, baseline_only=True
+    recent: List[RunMetrics] = store.get_recent_metrics(
+        metrics.dataset, metrics.stage, baseline_fetch_n(intent), baseline_only=True
     )
-    prev_metrics = history[0] if history else None
+    prev_metrics = recent[0] if recent else None
+    history = same_day_kind(recent, metrics.ts_run, intent)  # statistical baseline
 
     # ── 1. Run all checks ──────────────────────────────────────────────
     raw_anomalies: List[Anomaly] = []
@@ -117,7 +119,7 @@ def run_detection(
     # Operational checks (OOM/timeout/slow/retry) — same pass so they share the
     # stage's debounce/suppress/dedup cycle.
     if op is not None:
-        ok_runs = {h.run_id for h in history}
+        ok_runs = {h.run_id for h in recent[: config.BASELINE_WINDOW]}  # durations don't follow weekdays
         ops_history = store.get_ops_for_runs(op.job_name, ok_runs)[: config.BASELINE_WINDOW]
         raw_anomalies.extend(
             check_operational(op, ops_history, metrics.dataset, intent)

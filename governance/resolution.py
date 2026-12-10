@@ -21,12 +21,14 @@ from intent.parser import unknown_columns
 from memory.embed import build_summary_text
 from observability.detection.operational import check_operational
 from observability.detection.rules import (
+    baseline_fetch_n,
     check_distribution,
     check_freshness,
     check_null_rate,
     check_uniqueness,
     check_validity,
     check_volume,
+    same_day_kind,
 )
 from schemas import (
     ActionType,
@@ -89,14 +91,17 @@ def _still_anomalous(
 ) -> bool:
     """Re-run the rule that produced *a* on one post-incident run."""
     ct = a.check_type
+    if ct in (CheckType.volume, CheckType.null_rate, CheckType.distribution):
+        stat_before = same_day_kind(before, post.ts_run, intent)  # the baseline detection used
+    before = before[: config.BASELINE_WINDOW]
     if ct == CheckType.freshness:
         found = [check_freshness(post, intent)]
     elif ct == CheckType.volume:
-        found = [check_volume(post, intent, before)]
+        found = [check_volume(post, intent, stat_before)]
     elif ct == CheckType.null_rate:
-        found = check_null_rate(post, intent, before)
+        found = check_null_rate(post, intent, stat_before)
     elif ct == CheckType.distribution:
-        found = check_distribution(post, before, intent.key_columns, intent.criticality)
+        found = check_distribution(post, stat_before, intent.key_columns, intent.criticality)
     elif ct == CheckType.validity and a.metric == "contract.unknown_column":
         # A config typo clears when the contract is fixed, not when the data changes.
         return bool(unknown_columns(intent, store.known_columns(a.dataset)))
@@ -128,7 +133,7 @@ def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, sto
     post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k)
     if len(post) < k:
         return None
-    before = store.get_metrics_before(a.dataset, a.stage, created_at, config.BASELINE_WINDOW,
+    before = store.get_metrics_before(a.dataset, a.stage, created_at, baseline_fetch_n(intent),
                                       baseline_only=True)
     return not any(_still_anomalous(a, m, before, intent, store) for m in post[:k])
 

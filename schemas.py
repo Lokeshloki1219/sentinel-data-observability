@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -203,9 +204,17 @@ class IntentConfig(BaseModel):
     row_rules: List[RowRule] = Field(default_factory=list)
     accepted_values: Dict[str, List[Any]] = Field(default_factory=dict)
     mean_ranges: Dict[str, ColumnRange] = Field(default_factory=dict)  # e.g. a label rate
+    # Daily datasets: compare each day only with earlier days of the same kind (weekend or weekday)
+    # in this time zone. The run clock must be the end of the day (midnight that follows).
+    weekend_baseline_tz: Optional[str] = None
 
     @model_validator(mode="after")
     def _sane(self):
+        if self.weekend_baseline_tz:
+            try:
+                ZoneInfo(self.weekend_baseline_tz)  # an unknown zone fails at load, not mid-run
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"unknown weekend_baseline_tz {self.weekend_baseline_tz!r}") from exc
         if self.freshness_sla_minutes < 0:
             raise ValueError("freshness_sla_minutes must be >= 0 (0 disables the check)")
         for col, pct in self.accepted_null_pct.items():
