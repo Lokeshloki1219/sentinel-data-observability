@@ -11,6 +11,7 @@ proposed action, decision, who/when, and outcome."
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -75,10 +76,13 @@ def verify_audit_chain(store) -> Tuple[bool, Optional[int]]:
     """
     prev = AUDIT_GENESIS_HASH
     for expected_seq, row in enumerate(store.get_audit_chain(), start=1):
+        signed = json.loads(row["detail"])  # the hashed entry; the displayed columns must match it
         if (
             row["seq"] != expected_seq
             or row["prev_hash"] != prev
             or row["hash"] != audit_entry_hash(prev, row["detail"])
+            or (row["event"], row["actor"], row["incident_id"])
+            != (signed.get("event"), signed.get("actor"), signed.get("incident_id"))
         ):
             return False, row["seq"]
         prev = row["hash"]

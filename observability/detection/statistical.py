@@ -13,6 +13,8 @@ from typing import Dict, List
 
 import numpy as np
 
+_OTHER = "__other__"  # the bucket observability.metrics folds rare categories into
+
 logger = logging.getLogger(__name__)
 
 # Floor for empty categories in PSI (the usual 1e-4): a tiny epsilon makes a
@@ -87,6 +89,18 @@ def compute_psi(
         - 0.10–0.25 → moderate shift
         - > 0.25  → significant shift
     """
+    if _OTHER in current_dist or _OTHER in baseline_dist:
+        # Truncated profiles (top categories + "other") pick their top per run, so a category
+        # near the cut-off can switch buckets on a tiny count change. Compare only categories
+        # both sides list and fold the rest into "other" on both sides: a new or vanished
+        # large category still moves the "other" bucket.
+        shared = (set(current_dist) & set(baseline_dist)) - {_OTHER}
+
+        def fold(d: Dict[str, float]) -> Dict[str, float]:
+            return {**{k: v for k, v in d.items() if k in shared},
+                    _OTHER: sum(v for k, v in d.items() if k not in shared)}
+        current_dist, baseline_dist = fold(current_dist), fold(baseline_dist)
+
     all_keys = set(current_dist.keys()) | set(baseline_dist.keys())
     if not all_keys:
         return 0.0

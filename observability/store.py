@@ -368,12 +368,12 @@ class SentinelStore:
         )
         return [RunMetrics.model_validate_json(r[0]) for r in rows]
 
-    def get_metrics_after(self, dataset: str, stage: str, ts) -> List[RunMetrics]:
-        """All runs strictly after *ts*, newest first."""
+    def get_metrics_after(self, dataset: str, stage: str, ts, limit: Optional[int] = None) -> List[RunMetrics]:
+        """Runs strictly after *ts*, newest first (the newest *limit* when given)."""
         rows = self._fetchall(
             "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? AND ts_run > ? "
-            "ORDER BY ts_run DESC",
-            [dataset, stage, ts],
+            "ORDER BY ts_run DESC" + (" LIMIT ?" if limit else ""),
+            [dataset, stage, ts] + ([limit] if limit else []),
         )
         return [RunMetrics.model_validate_json(r[0]) for r in rows]
 
@@ -404,6 +404,19 @@ class SentinelStore:
             "SELECT data FROM ops_signals WHERE job_name = ? "
             "ORDER BY CAST(json_extract_string(data, '$.started_at') AS TIMESTAMPTZ) DESC LIMIT ?",
             [job_name, n],
+        )
+        return [OperationalSignals.model_validate_json(r[0]) for r in rows]
+
+    def get_ops_for_runs(self, job_name: str, run_ids) -> List[OperationalSignals]:
+        """A job's signals for exactly these runs, newest-first (filter first, so none are cut off)."""
+        ids = list(run_ids)
+        if not ids:
+            return []
+        rows = self._fetchall(
+            "SELECT data FROM ops_signals WHERE job_name = ? AND run_id IN ("
+            + ",".join("?" * len(ids)) + ") "
+            "ORDER BY CAST(json_extract_string(data, '$.started_at') AS TIMESTAMPTZ) DESC",
+            [job_name, *ids],
         )
         return [OperationalSignals.model_validate_json(r[0]) for r in rows]
 
@@ -452,6 +465,21 @@ class SentinelStore:
         """Return all incidents created from a given pipeline run."""
         rows = self._fetchall("SELECT data FROM incidents WHERE run_id = ?", [run_id])
         return [Incident.model_validate_json(r[0]) for r in rows]
+
+    def get_incidents_with_run(self, run_id: str) -> List[Incident]:
+        """Every incident holding a symptom from *run_id*, including runs attached later."""
+        rows = self._fetchall(
+            "SELECT data FROM incidents "
+            "WHERE list_contains(json_extract_string(data, '$.anomalies[*].run_id'), ?)",
+            [run_id],
+        )
+        out: List[Incident] = []
+        for (data,) in rows:
+            try:
+                out.append(Incident.model_validate_json(data))
+            except Exception:
+                logger.warning("Skipping unreadable incident row")
+        return out
 
     def list_incidents(self, limit: int = 500) -> List[Incident]:
         """Return the newest *limit* incidents (by ``created_at``), newest first."""
@@ -514,9 +542,11 @@ class SentinelStore:
     def get_audit_chain(self) -> List[Dict[str, Any]]:
         """All hash-chained audit rows in sequence order (for verification)."""
         rows = self._fetchall(
-            "SELECT seq, detail, prev_hash, hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq"
+            "SELECT seq, detail, prev_hash, hash, event, actor, incident_id FROM audit_log "
+            "WHERE seq IS NOT NULL ORDER BY seq"
         )
-        return [{"seq": s, "detail": d, "prev_hash": p, "hash": h} for s, d, p, h in rows]
+        return [{"seq": s, "detail": d, "prev_hash": p, "hash": h, "event": ev, "actor": ac, "incident_id": i}
+                for s, d, p, h, ev, ac, i in rows]
 
     def count_unchained_audit_rows(self) -> int:
         """Rows written before the hash chain existed (seq NULL): the chain can't vouch for them."""

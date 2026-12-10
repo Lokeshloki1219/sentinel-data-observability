@@ -96,9 +96,6 @@ def process_run(
     dataset = intent.dataset
     reference_now: datetime = manifest.get("reference_now") or datetime.now(timezone.utc)
 
-    store.save_run(run_id, dataset, manifest.get("day"), bool(manifest.get("fault_injected")),
-                   rerun_of=manifest.get("rerun_of"))
-
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
     for stage_name, batch in manifest["batches"].items():
@@ -178,6 +175,10 @@ def process_run(
                 send_incident_to_slack(incident, slack_webhook)
             except Exception:
                 logger.exception("Slack routing failed for incident %s", incident.incident_id)
+
+    # Recorded last: a run that stopped part-way isn't marked done, so live.py retries its day.
+    store.save_run(run_id, dataset, manifest.get("day"), bool(manifest.get("fault_injected")),
+                   rerun_of=manifest.get("rerun_of"))
 
     # ── 4. Auto-resolution sweep ────────────────────────────────────────────
     if auto_resolve:

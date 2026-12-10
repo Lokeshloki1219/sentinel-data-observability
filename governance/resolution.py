@@ -113,8 +113,7 @@ def _still_anomalous(
         if not ops:
             return True  # no signal for the job → cannot confirm recovery
         before_ids = {m.run_id for m in before}
-        history = [o for o in store.get_recent_ops(a.stage, config.BASELINE_WINDOW * 2)
-                   if o.run_id in before_ids]
+        history = store.get_ops_for_runs(a.stage, before_ids)
         found = check_operational(ops[0], history, a.dataset, intent)
     else:
         return True
@@ -123,7 +122,7 @@ def _still_anomalous(
 
 def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
-    post = store.get_metrics_after(a.dataset, a.stage, created_at)
+    post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k)
     if len(post) < k:
         return None
     before = store.get_metrics_before(a.dataset, a.stage, created_at, config.BASELINE_WINDOW,
@@ -157,8 +156,10 @@ def check_auto_resolution(
         try:  # one bad incident (e.g. no intent yaml) must not block the sweep
             inc_intent = intent if (intent and intent.dataset == incident.dataset) \
                 else _load_intent_cached(incident.dataset)
+            # A sustained symptom is attached once per run: judge each (stage, check, metric) once.
+            symptoms = {(a.stage, a.check_type, a.metric): a for a in incident.anomalies}
             verdicts = [_anomaly_cleared(a, incident.created_at, inc_intent, store, k)
-                        for a in incident.anomalies]
+                        for a in symptoms.values()]
         except Exception:
             logger.exception("Auto-resolution check failed for %s", incident.incident_id)
             continue
@@ -185,16 +186,17 @@ def check_auto_resolution(
         store.update_incident(incident)
 
         # A human-written record (wrong diagnosis, manual-fix note) wins.
-        if memory_store is not None and not memory_store.has_record(incident.incident_id):
-            try:
-                memory_store.add_record(MemoryRecord(
-                    incident_id=incident.incident_id,
-                    dataset=incident.dataset,
-                    check_type=incident.anomalies[0].check_type.value,
-                    summary_text=build_summary_text(incident),
-                    report=incident.report,
-                    outcome=outcome,
-                ))
+        if memory_store is not None:
+            try:  # best-effort: a memory error must not block the audit entry or later incidents
+                if not memory_store.has_record(incident.incident_id):
+                    memory_store.add_record(MemoryRecord(
+                        incident_id=incident.incident_id,
+                        dataset=incident.dataset,
+                        check_type=incident.anomalies[0].check_type.value,
+                        summary_text=build_summary_text(incident),
+                        report=incident.report,
+                        outcome=outcome,
+                    ))
             except Exception:
                 logger.exception("Memory write failed for %s", incident.incident_id)
 

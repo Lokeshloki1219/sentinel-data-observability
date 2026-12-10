@@ -64,11 +64,24 @@ def _num(x) -> Optional[float]:
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
 
+def _crossed_max(a: Anomaly) -> Optional[bool]:
+    """For a min/max-bounded check: did *observed* cross the upper bound? (None if not bounded.)
+
+    Taken from the value, not the deviation's sign: mean_range reports a positive
+    deviation on either side of its range.
+    """
+    obs = _num(a.observed)
+    if not isinstance(a.expected, dict) or obs is None:
+        return None
+    hi = _num(a.expected.get("max"))
+    return hi is not None and obs > hi
+
+
 def _observed_limit(a: Anomaly) -> Optional[float]:
     """``expected + margin × (observed − expected)`` in the metric's own units, or None."""
     obs, exp = _num(a.observed), a.expected
     if isinstance(exp, dict):  # explicit bounds: measure from the bound that was crossed
-        exp = exp.get("max") if a.deviation > 0 else exp.get("min")
+        exp = exp.get("max") if _crossed_max(a) else exp.get("min")
     exp = _num(exp)
     if obs is None or exp is None or obs == exp:
         return None
@@ -100,6 +113,12 @@ def rule_suppresses(rule: SuppressionRule, anomaly: Anomaly, now: Optional[datet
                 return False
         obs = _num(anomaly.observed)
         if rule.observed_limit is not None and obs is not None:
-            return obs <= rule.observed_limit if rule.param > 0 else obs >= rule.observed_limit
+            high = _crossed_max(anomaly)
+            if high is None:  # unbounded metric: the deviation's sign gives the direction
+                return obs <= rule.observed_limit if rule.param > 0 else obs >= rule.observed_limit
+            hi = _num(anomaly.expected.get("max"))
+            if high != (hi is not None and rule.observed_limit >= hi):  # dismissed the other bound
+                return False
+            return obs <= rule.observed_limit if high else obs >= rule.observed_limit
         return abs(dev) <= abs(rule.param)
     return False

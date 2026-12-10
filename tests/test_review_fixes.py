@@ -1,0 +1,105 @@
+"""Regressions for the PR #1 review findings (governance, detection, audit)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from governance.approval import _route_rejection, execute_approved_action
+from governance.audit import log_event, verify_audit_chain
+from governance.suppression import create_suppression_from_incident, rule_suppresses
+from observability.detection.statistical import compute_psi
+from observability.store import SentinelStore
+from schemas import (
+    ActionType,
+    Anomaly,
+    AuditEvent,
+    CheckType,
+    Incident,
+    IncidentStatus,
+    JobStatus,
+    OperationalSignals,
+    ReasonCode,
+    SeverityLevel,
+)
+
+NOW = datetime.now(timezone.utc)
+
+
+def _anom(run_id="r", stage="raw_transactions", ct=CheckType.volume, metric="row_count",
+          observed=0, expected=0, dev=4.0):
+    return Anomaly(anomaly_id=f"a-{run_id}-{metric}", run_id=run_id, dataset="transactions", stage=stage,
+                   metric=metric, check_type=ct, observed=observed, expected=expected, deviation=dev,
+                   severity_hint=SeverityLevel.high, detected_at=NOW)
+
+
+def _incident(iid, anomalies, status=IncidentStatus.open):
+    return Incident(incident_id=iid, created_at=NOW, dataset="transactions", stage="raw_transactions",
+                    run_id=anomalies[0].run_id, anomalies=anomalies, status=status)
+
+
+def test_audit_chain_catches_an_edited_event_or_actor_column():
+    s = SentinelStore(":memory:")
+    for i in range(3):
+        log_event(s, AuditEvent.anomaly_detected, detail={"i": i})
+    s.conn.execute("UPDATE audit_log SET actor = 'human' WHERE seq = 2")
+    assert verify_audit_chain(s) == (False, 2)
+
+
+def test_psi_ignores_categories_swapping_across_the_top_cutoff():
+    base = {f"c{i}": 201 / 10_050 for i in range(48)} | {"A": 201 / 10_050, "__other__": 0.0198}
+    cur = {f"c{i}": 201 / 10_050 for i in range(48)} | {"B": 201 / 10_050, "__other__": 0.0198}
+    assert compute_psi(cur, base) < 0.01  # A and B only traded places in "other"
+    flood = {f"c{i}": 0.5 / 48 for i in range(48)} | {"NEW": 0.45, "__other__": 0.05}
+    assert compute_psi(flood, base) > 0.2  # a new large category still shows up
+
+
+def test_dismissed_mean_surge_does_not_hide_a_drop_below_the_range():
+    bounds = {"min": 0.01, "max": 0.05}
+    surge = _anom(ct=CheckType.validity, metric="mean_range.isFraud", observed=0.06, expected=bounds, dev=0.25)
+    (rule,) = create_suppression_from_incident(_incident("i", [surge]), SentinelStore(":memory:"))
+    near = _anom(ct=CheckType.validity, metric="mean_range.isFraud", observed=0.061, expected=bounds, dev=0.27)
+    drop = _anom(ct=CheckType.validity, metric="mean_range.isFraud", observed=0.0, expected=bounds, dev=0.25)
+    assert rule_suppresses(rule, near)
+    assert not rule_suppresses(rule, drop)
+
+
+def test_a_stale_failed_approval_does_not_undo_a_successful_one():
+    s = SentinelStore(":memory:")
+    inc = _incident("i", [_anom()], status=IncidentStatus.acted)
+    s.save_incident(inc)
+    no_rows = SimpleNamespace(execute=lambda *a: {"success": False, "error": "no rows left"})
+    execute_approved_action(inc, ActionType.quarantine_batch, "raw_transactions", no_rows, s, "bob")
+    assert s.get_incident("i").status == IncidentStatus.acted  # Undo stays available
+
+
+def test_not_a_problem_keeps_runs_another_incident_still_excludes():
+    s = SentinelStore(":memory:")
+    a = _incident("A", [_anom("R6"), _anom("R7")])
+    b = _incident("B", [_anom("R7", ct=CheckType.null_rate, metric="null_rate.x")])
+    s.save_incident(a)
+    s.save_incident(b)
+    readmitted = []
+    s.set_baseline_ok = lambda run_id, stage, ok: readmitted.append(run_id)
+    _route_rejection(SimpleNamespace(reason=ReasonCode.not_a_problem), a, s, None)
+    assert readmitted == ["R6"]  # R7 stays out while B is open
+
+
+def test_operational_baseline_is_read_by_run_not_cut_off_by_newer_signals():
+    s = SentinelStore(":memory:")
+
+    def sig(rid, minutes_ago):
+        t = NOW - timedelta(minutes=minutes_ago)
+        return OperationalSignals(run_id=rid, job_name="raw_transactions", status=JobStatus.success,
+                                  started_at=t, ended_at=t, duration_seconds=2.0)
+    for i in range(30):
+        s.save_ops_signals(sig(f"ok{i}", 1000 + i))   # eligible, older
+    for i in range(70):
+        s.save_ops_signals(sig(f"slow{i}", i))        # newer, outside the baseline
+    assert len(s.get_ops_for_runs("raw_transactions", {f"ok{i}" for i in range(30)})) == 30
+
+
+def test_flow_graph_finds_an_old_incident_that_a_later_run_attached_to():
+    s = SentinelStore(":memory:")
+    s.save_incident(_incident("old", [_anom("R1"), _anom("R9")]))
+    assert [i.incident_id for i in s.get_incidents_with_run("R9")] == ["old"]

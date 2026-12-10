@@ -110,11 +110,13 @@ def execute_approved_action(
         incident.status = IncidentStatus.acted
         incident.executed_action = SuggestedAction(type=action_type, target=target,
                                                    rationale=f"approved by {operator}")
+        store.update_incident(incident)  # saved before the audit write: a failed log can't lose Undo
         log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
     else:
-        incident.status = IncidentStatus.awaiting_approval
+        if incident.status != IncidentStatus.acted:  # a stale second approval must not undo a success
+            incident.status = IncidentStatus.awaiting_approval
+            store.update_incident(incident)
         log_event(store, AuditEvent.action_failed, incident.incident_id, detail, actor=ActorType.human)
-    store.update_incident(incident)
     return result
 
 
@@ -158,8 +160,13 @@ def _route_rejection(
 
     if reason == ReasonCode.not_a_problem:
         rules = create_suppression_from_incident(incident, store)
-        # The pattern is accepted as normal: let these runs back into the baseline.
-        for run_id, stage in {(a.run_id, a.stage) for a in incident.anomalies}:
+        # The pattern is accepted as normal: let these runs back into the baseline, unless
+        # another incident still holds a (non-contract) symptom on the same run and stage.
+        from orchestrator import _CONTRACT_CHECKS  # lazy: orchestrator imports governance
+        held = {(a.run_id, a.stage) for other in store.list_incidents(100_000)
+                if other.incident_id != incident.incident_id and other.status != IncidentStatus.suppressed
+                for a in other.anomalies if a.check_type not in _CONTRACT_CHECKS}
+        for run_id, stage in {(a.run_id, a.stage) for a in incident.anomalies} - held:
             store.set_baseline_ok(run_id, stage, True)
         incident.status = IncidentStatus.suppressed
         logger.info("Incident %s: not_a_problem — %d scoped rule(s).", incident.incident_id, len(rules))

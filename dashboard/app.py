@@ -32,6 +32,7 @@ from dashboard.flow_graph import render_flow
 from governance.approval import execute_approved_action, process_resolution, snooze_expired, undo_action
 from governance.audit import verify_audit_chain
 from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
+from governance.resolution import check_auto_resolution
 from intent.parser import load_intent
 from memory.store import MemoryStore
 from observability.detection.engine import max_severity
@@ -226,8 +227,9 @@ def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
         manifest["rerun_of"] = run_id
         # Same logical day, placed just after the original on the run clock.
         manifest["reference_now"] = manifest["reference_now"] + timedelta(minutes=1)
+        # No sweep here: approval must first record the executed rerun (fix credit), then sweeps.
         incs = process_run(manifest, store, load_intent(run["dataset"]),
-                           memory_store=memory_store, reporter=None, auto_resolve=True)
+                           memory_store=memory_store, reporter=None, auto_resolve=False)
         return {"new_run_id": manifest["run_id"], "new_incidents": len(incs)}
 
     return rerun
@@ -405,8 +407,7 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     ops = {s.job_name: s for s in store.get_ops_signals(active_run)}
     # An incident may carry anomalies from later runs (sustained fault attached
     # to it), so select by the anomalies' run, not the incident's first run.
-    incidents = [inc for inc in store.list_incidents(500)
-                 if any(a.run_id == active_run for a in inc.anomalies)]
+    incidents = store.get_incidents_with_run(active_run)
 
     # Incidents that are handled no longer represent a live error on the graph.
     _CLEARED = {
@@ -744,6 +745,8 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
         updated = _decide(incident, store, memory_store,
                           DecisionType.modified if modified else DecisionType.approved, **extra)
         result = execute_approved_action(updated, action_type, target, executor, store, _operator())
+        if result.get("success") and action_type == ActionType.rerun_job:
+            check_auto_resolution(store, memory_store)  # the rerun may be the K-th clean run
         if result.get("success"):
             st.success(f"{result.get('description', 'Done')} — incident is `acted`; it resolves "
                        f"once {config.AUTO_RESOLVE_K} later runs are clean.")

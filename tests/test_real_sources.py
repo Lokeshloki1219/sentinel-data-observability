@@ -98,7 +98,7 @@ def test_socrata_503s_are_retried_and_counted_then_the_day_is_cached(monkeypatch
 
 def test_complete_day_needs_half_a_normal_next_day():
     d = date(2026, 12, 6)
-    counts = {d - timedelta(days=k): 11_000 for k in range(1, 15)}
+    counts = {d - timedelta(days=k): 11_000 for k in range(0, 15)}  # D itself and 14 days before
     assert not rs.is_complete(d, {**counts, d + timedelta(days=1): 415})   # the real 9 Dec case
     assert rs.is_complete(d, {**counts, d + timedelta(days=1): 6_000})
     assert not rs.is_complete(d, {d + timedelta(days=1): 6_000})           # no history: wait
@@ -374,3 +374,38 @@ def test_memory_folder_follows_the_db_file(db, folder):
                          env=env, capture_output=True, text=True, check=True,
                          cwd=Path(__file__).resolve().parent.parent).stdout.strip()
     assert Path(out) == Path(__file__).resolve().parent.parent / folder
+
+
+def test_slow_consumer_does_not_get_an_empty_window():
+    clock = {"t": 0.0}
+    responses = [_Stream(_sse("id1", _event("e1")), on_end=lambda: clock.update(t=11.0)),
+                 _Stream(_sse("id2", _event("e2")), on_end=lambda: clock.update(t=50.0))]
+    gen = rs.windows(10, get=lambda url, headers, **kw: responses.pop(0), clock=lambda: clock["t"],
+                     sleep=lambda s: None)
+    assert list(next(gen)[0]["meta_id"]) == ["e1"]
+    clock["t"] = 36.0  # processing window 1 took 25 s, past the next window's end
+    assert list(next(gen)[0]["meta_id"]) == ["e2"]  # not an empty window
+
+
+def test_an_unpublished_empty_day_is_never_complete_or_cached(monkeypatch, tmp_path):
+    d = date(2026, 12, 6)
+    counts = {d - timedelta(days=k): 11_000 for k in range(1, 15)}
+    assert not rs.is_complete(d, {**counts, d + timedelta(days=1): 6_000})  # D itself has no rows
+    monkeypatch.setattr(rs.requests, "get", lambda *a, **k: _Resp(200, []))
+    with pytest.raises(RuntimeError, match="no rows"):
+        rs.fetch_day(d, cache_dir=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_run_is_recorded_only_after_processing(monkeypatch):
+    import orchestrator
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    d = date(2026, 11, 1)
+    m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 50)), "r1", rs.day_end_utc(d), day=d.toordinal())
+
+    def boom(*a, **k):
+        raise RuntimeError("stopped part-way")
+    monkeypatch.setattr(orchestrator, "compute_metrics", boom)
+    with pytest.raises(RuntimeError):
+        orchestrator.process_run(m, store, intent)
+    assert d.toordinal() not in store.run_days("nyc311")  # the day will be retried

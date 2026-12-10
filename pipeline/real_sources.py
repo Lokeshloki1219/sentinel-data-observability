@@ -122,6 +122,8 @@ def fetch_day(d: date, cache_dir: Path = NYC311_CACHE) -> Tuple[pd.DataFrame, in
     })
     if len(rows) >= _PAGE_LIMIT:
         raise RuntimeError(f"311 day {d} hit the {_PAGE_LIMIT}-row page limit; it would be truncated")
+    if not rows:
+        raise RuntimeError(f"311 day {d} returned no rows; not caching it")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(rows), encoding="utf-8")
     return nyc311_frame(rows), retries
@@ -147,7 +149,7 @@ def is_complete(d: date, counts: Dict[date, int], history: int = 14) -> bool:
     had 415 of ~11k rows).
     """
     prior = [n for day, n in sorted(counts.items()) if day < d][-history:]
-    if not prior:
+    if not prior or not counts.get(d):  # an empty day isn't published yet: leave it to the overdue check
         return False
     return counts.get(d + timedelta(days=1), 0) >= 0.5 * median(prior)
 
@@ -224,7 +226,9 @@ def windows(
         while clock() >= window_end:
             yield wiki_frame(events), reconnects, datetime.fromtimestamp(window_end, timezone.utc)
             events, reconnects = [], 0
-            window_end += seconds
+            # A slow consumer (e.g. an LLM report) resumes us late: give the next window its full
+            # length from now, so it isn't closed empty before reading what the socket buffered.
+            window_end = max(window_end + seconds, clock() + seconds)
 
     while True:
         headers = {"User-Agent": WIKI_UA, "Accept": "text/event-stream"}
