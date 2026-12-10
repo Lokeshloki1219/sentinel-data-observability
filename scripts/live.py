@@ -116,8 +116,11 @@ def process_311_range(store, intent, start: date, end: date, run_kw: Optional[di
         elif not is_complete(d, counts):
             print(f"{d}  not complete yet (next day has {counts.get(d + timedelta(days=1), 0)} rows)")
         else:
-            process_311_day(store, intent, d, run_kw, fault)
-            made += 1
+            try:
+                process_311_day(store, intent, d, run_kw, fault)
+                made += 1
+            except Exception:  # one bad day (e.g. an empty answer) must not block the others
+                logger.exception("%s failed; it stays unrecorded and is retried later", d)
         d += timedelta(days=1)
     return made
 

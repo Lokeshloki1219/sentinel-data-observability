@@ -20,6 +20,8 @@ import collections
 import json
 import logging
 import os
+import queue
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -185,6 +187,7 @@ WIKI_COLS: Dict[str, str] = {
     "bot": "num", "minor": "num", "length_old": "num", "length_new": "num",
 }
 _READ_TIMEOUT_S = 15      # a silent stream must not block window closing
+_QUEUE_MAX = 200_000   # events held for a busy consumer (~75 min at ~43 events/s)
 _SEEN_MAX = 100_000       # recent event ids kept for de-duplication (~40 min at ~43 events/s)
 
 
@@ -209,63 +212,99 @@ def windows(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Iterator[Tuple[pd.DataFrame, int, datetime]]:
-    """Yield ``(frame, reconnects, window_end)`` every *seconds* of wall clock.
+    """Yield ``(frame, reconnects, window_end)`` for each *seconds* of wall clock.
 
-    Windows close on the clock, not on arrivals, so a dead stream still yields
-    (empty) windows. A dropped connection resumes with ``Last-Event-ID``;
-    Wikimedia then replays what was missed, so ids are de-duplicated.
+    A reader thread keeps reading the stream and stamps each event on arrival, so
+    an event lands in the window it arrived in even while the caller is busy
+    processing (several due windows are then yielded back to back). Windows close
+    on the clock, not on arrivals, so a dead stream still yields (empty) windows.
+    A dropped connection resumes with ``Last-Event-ID``; Wikimedia then replays
+    what was missed, so ids are de-duplicated.
     """
+    q: "queue.Queue[Tuple[float, Any]]" = queue.Queue(maxsize=_QUEUE_MAX)
+    stop = threading.Event()
     seen: "collections.OrderedDict[str, None]" = collections.OrderedDict()
-    last_id: Optional[str] = None
-    events: List[Dict[str, Any]] = []
-    reconnects, failures = 0, 0
     window_end = clock() + seconds
-
-    def due() -> Iterator[Tuple[pd.DataFrame, int, datetime]]:
-        nonlocal events, reconnects, window_end
-        while clock() >= window_end:
+    threading.Thread(target=_read_stream, args=(get, clock, sleep, q, stop), daemon=True).start()
+    held: Optional[Tuple[float, Any]] = None  # taken from the queue, belongs to a later window
+    try:
+        while True:
+            events: List[Dict[str, Any]] = []
+            reconnects = 0
+            while True:
+                if held is None:
+                    try:
+                        held = q.get(timeout=max(0.0, min(window_end - clock(), 0.5)))
+                    except queue.Empty:
+                        if clock() >= window_end:
+                            break
+                        continue
+                arrived, item = held
+                if arrived >= window_end:
+                    break
+                held = None
+                if isinstance(item, BaseException):
+                    raise item
+                if item is None:
+                    reconnects += 1
+                else:
+                    _accept(item, seen, events)
             yield wiki_frame(events), reconnects, datetime.fromtimestamp(window_end, timezone.utc)
-            events, reconnects = [], 0
-            # A slow consumer (e.g. an LLM report) resumes us late: give the next window its full
-            # length from now, so it isn't closed empty before reading what the socket buffered.
-            window_end = max(window_end + seconds, clock() + seconds)
+            window_end += seconds
+    finally:
+        stop.set()
 
-    while True:
-        headers = {"User-Agent": WIKI_UA, "Accept": "text/event-stream"}
-        if last_id:
-            headers["Last-Event-ID"] = last_id
-        try:
-            with get(WIKI_URL, headers=headers, stream=True, timeout=(10, _READ_TIMEOUT_S)) as r:
-                if r.status_code == 403:
-                    raise StreamBlocked(
-                        "Wikimedia refused the request (HTTP 403). Set SENTINEL_WIKI_UA to a descriptive "
-                        "User-Agent with contact details (see the Wikimedia User-Agent policy).")
-                r.raise_for_status()
-                failures = 0
-                ev_id, data = None, []
-                for line in r.iter_lines(decode_unicode=True):
-                    if line:  # SSE: "field: value" lines; a blank line dispatches the event
-                        field, _, value = line.partition(":")
-                        value = value[1:] if value.startswith(" ") else value
-                        if field == "id":
-                            ev_id = value
-                        elif field == "data":
-                            data.append(value)
-                    elif data:
-                        last_id = ev_id or last_id
-                        _accept(json.loads("\n".join(data)), seen, events)
-                        ev_id, data = None, []
-                    yield from due()
-        except StreamBlocked:
-            raise
-        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError,
-                requests.HTTPError) as exc:
-            logger.warning("Wikimedia stream dropped (%s); reconnecting", exc)
-            failures += 1
-        reconnects += 1
-        yield from due()
-        if failures:
-            sleep(min(2 ** failures, _READ_TIMEOUT_S))
+
+def _read_stream(get, clock, sleep, q: "queue.Queue[Tuple[float, Any]]", stop: threading.Event) -> None:
+    """Reader thread: put ``(arrival time, event)``; ``None`` marks a reconnect, an exception ends."""
+    def put(item: Any) -> None:
+        stamped = (clock(), item)
+        while not stop.is_set():
+            try:
+                q.put(stamped, timeout=1)
+                return
+            except queue.Full:  # the consumer is far behind: stop reading (TCP holds the rest)
+                pass
+
+    last_id: Optional[str] = None
+    failures = 0
+    try:
+        while not stop.is_set():
+            headers = {"User-Agent": WIKI_UA, "Accept": "text/event-stream"}
+            if last_id:
+                headers["Last-Event-ID"] = last_id
+            try:
+                with get(WIKI_URL, headers=headers, stream=True, timeout=(10, _READ_TIMEOUT_S)) as r:
+                    if r.status_code == 403:
+                        raise StreamBlocked(
+                            "Wikimedia refused the request (HTTP 403). Set SENTINEL_WIKI_UA to a descriptive "
+                            "User-Agent with contact details (see the Wikimedia User-Agent policy).")
+                    r.raise_for_status()
+                    failures = 0
+                    ev_id, data = None, []
+                    for line in r.iter_lines(decode_unicode=True):
+                        if stop.is_set():
+                            return
+                        if line:  # SSE: "field: value" lines; a blank line dispatches the event
+                            field, _, value = line.partition(":")
+                            value = value[1:] if value.startswith(" ") else value
+                            if field == "id":
+                                ev_id = value
+                            elif field == "data":
+                                data.append(value)
+                        elif data:
+                            last_id = ev_id or last_id
+                            put(json.loads("\n".join(data)))
+                            ev_id, data = None, []
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError,
+                    requests.HTTPError) as exc:
+                logger.warning("Wikimedia stream dropped (%s); reconnecting", exc)
+                failures += 1
+            put(None)
+            if failures:
+                sleep(min(2 ** failures, _READ_TIMEOUT_S))
+    except BaseException as exc:  # StreamBlocked, bad JSON, ...: the consumer re-raises it
+        put(exc)
 
 
 def _accept(e: Dict[str, Any], seen: "collections.OrderedDict[str, None]", events: List[Dict[str, Any]]) -> None:

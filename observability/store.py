@@ -85,7 +85,7 @@ class SentinelStore:
             return self._execute(sql, params).fetchall()
 
     @contextmanager
-    def _transaction(self):
+    def transaction(self):
         """BEGIN … COMMIT under the lock; ROLLBACK on any error."""
         with self._lock:
             self.con.execute("BEGIN TRANSACTION")
@@ -282,7 +282,7 @@ class SentinelStore:
         """
         tables = [self._safe_table(s) for s in ([stages] if isinstance(stages, str) else stages)]
         total = 0
-        with self._transaction():
+        with self.transaction():
             for table in tables:
                 if not self._has_table(table):
                     continue
@@ -298,7 +298,7 @@ class SentinelStore:
         """Atomically move one run's rows back from each ``<stage>_quarantine``."""
         tables = [self._safe_table(s) for s in ([stages] if isinstance(stages, str) else stages)]
         total = 0
-        with self._transaction():
+        with self.transaction():
             for table in tables:
                 qtable = f"{table}_quarantine"
                 if not self._has_table(qtable):

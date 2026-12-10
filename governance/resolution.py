@@ -114,6 +114,9 @@ def _still_anomalous(
             return True  # no signal for the job → cannot confirm recovery
         before_ids = {m.run_id for m in before}
         history = store.get_ops_for_runs(a.stage, before_ids)
+        if a.metric == "operational.slow" and sum(
+                h.duration_seconds is not None for h in history) < config.MIN_BASELINE:
+            return True  # too little pre-incident history to judge speed: recovery unconfirmed
         found = check_operational(ops[0], history, a.dataset, intent)
     else:
         return True

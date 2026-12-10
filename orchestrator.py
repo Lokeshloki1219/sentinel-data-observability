@@ -56,7 +56,15 @@ _CONTRACT_CHECKS = {CheckType.freshness, CheckType.validity, CheckType.uniquenes
 _NON_ACTIONABLE = {ActionType.none, ActionType.manual}
 
 
-def process_run(
+def process_run(manifest: Dict[str, Any], store, *args, **kwargs) -> List[Incident]:
+    """:func:`_process_run` as one transaction: a run that stops part-way leaves no metrics,
+    rows, incidents or audit entries behind, so its retry starts clean. (Slack messages and
+    memory records already written are not undone.)"""
+    with store.transaction():
+        return _process_run(manifest, store, *args, **kwargs)
+
+
+def _process_run(
     manifest: Dict[str, Any],
     store,
     intent: IntentConfig,

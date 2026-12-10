@@ -162,7 +162,7 @@ def test_stream_drops_canaries_dedupes_replays_and_resumes_from_last_id():
     sent = []
     first = _sse("id1", _event("e1")) + _sse("idc", _event("c", domain="canary")) + _sse("id2", _event("e2"))
     replay = _sse("id2", _event("e2")) + _sse("id3", _event("e3"))  # resume replays e2
-    responses = [_Stream(first), _Stream(replay, on_end=lambda: clock.update(t=11.0))]
+    responses = [_Stream(first), _Stream(replay), _Stream(on_end=lambda: clock.update(t=11.0))]
 
     def get(url, headers, **kw):
         sent.append(dict(headers))
@@ -176,7 +176,7 @@ def test_stream_drops_canaries_dedupes_replays_and_resumes_from_last_id():
 
 def test_silent_stream_still_closes_an_empty_window():
     clock = {"t": 0.0}
-    get = lambda url, headers, **kw: _Stream(on_end=lambda: clock.update(t=clock["t"] + 11))  # noqa: E731
+    get = lambda url, headers, **kw: _Stream(on_end=lambda: clock.update(t=clock["t"] + 6))  # noqa: E731
     frame, reconnects, _ = next(rs.windows(10, get=get, clock=lambda: clock["t"], sleep=lambda s: None))
     assert len(frame) == 0 and list(frame.columns) == list(rs.WIKI_COLS) and reconnects == 1
 
@@ -376,15 +376,18 @@ def test_memory_folder_follows_the_db_file(db, folder):
     assert Path(out) == Path(__file__).resolve().parent.parent / folder
 
 
-def test_slow_consumer_does_not_get_an_empty_window():
+def test_events_keep_their_arrival_window_while_the_consumer_is_busy():
     clock = {"t": 0.0}
-    responses = [_Stream(_sse("id1", _event("e1")), on_end=lambda: clock.update(t=11.0)),
-                 _Stream(_sse("id2", _event("e2")), on_end=lambda: clock.update(t=50.0))]
+    responses = [_Stream(_sse("id1", _event("e1")), on_end=lambda: clock.update(t=12.0)),
+                 _Stream(_sse("id2", _event("e2")), on_end=lambda: clock.update(t=25.0)),
+                 _Stream(_sse("id3", _event("e3")), on_end=lambda: clock.update(t=31.0))]
     gen = rs.windows(10, get=lambda url, headers, **kw: responses.pop(0), clock=lambda: clock["t"],
                      sleep=lambda s: None)
-    assert list(next(gen)[0]["meta_id"]) == ["e1"]
-    clock["t"] = 36.0  # processing window 1 took 25 s, past the next window's end
-    assert list(next(gen)[0]["meta_id"]) == ["e2"]  # not an empty window
+    got = []
+    for _ in range(3):  # the reader has already run to t=31: windows 2 and 3 are both due at once
+        frame, _, end = next(gen)
+        got.append((end.timestamp(), list(frame["meta_id"])))
+    assert got == [(10.0, ["e1"]), (20.0, ["e2"]), (30.0, ["e3"])]
 
 
 def test_an_unpublished_empty_day_is_never_complete_or_cached(monkeypatch, tmp_path):
@@ -409,3 +412,35 @@ def test_run_is_recorded_only_after_processing(monkeypatch):
     with pytest.raises(RuntimeError):
         orchestrator.process_run(m, store, intent)
     assert d.toordinal() not in store.run_days("nyc311")  # the day will be retried
+
+
+def test_a_run_that_stops_after_saving_a_stage_leaves_nothing_behind(monkeypatch):
+    import orchestrator
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    d = date(2026, 11, 1)
+    m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 50)), "r1", rs.day_end_utc(d), day=d.toordinal())
+
+    def boom(*a, **k):
+        raise RuntimeError("stopped after the first stage was saved")
+    monkeypatch.setattr(orchestrator, "run_detection", boom)
+    with pytest.raises(RuntimeError):
+        orchestrator.process_run(m, store, intent)
+    assert store.get_recent_metrics("nyc311", "nyc311_raw") == []  # no partial baseline for the retry
+    assert len(store.get_batch("nyc311_raw", "r1")) == 0
+
+
+def test_one_failing_day_does_not_stop_the_rest_of_the_range(fake_311, monkeypatch):
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    start = date(2026, 11, 1)
+    for k, n in enumerate(_SIZES):
+        fake_311[start + timedelta(days=k)] = n
+    fetch = live.fetch_day
+    bad = start + timedelta(days=2)
+
+    def flaky(d):
+        if d == bad:
+            raise RuntimeError(f"311 day {d} returned no rows; not caching it")
+        return fetch(d)
+    monkeypatch.setattr(live, "fetch_day", flaky)
+    assert live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5)) == 4
+    assert bad.toordinal() not in store.run_days("nyc311")

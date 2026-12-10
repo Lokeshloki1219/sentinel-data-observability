@@ -91,14 +91,21 @@ def compute_psi(
     """
     if _OTHER in current_dist or _OTHER in baseline_dist:
         # Truncated profiles (top categories + "other") pick their top per run, so a category
-        # near the cut-off can switch buckets on a tiny count change. Compare only categories
-        # both sides list and fold the rest into "other" on both sides: a new or vanished
-        # large category still moves the "other" bucket.
-        shared = (set(current_dist) & set(baseline_dist)) - {_OTHER}
+        # near the cut-off can switch buckets on a tiny count change. A category listed on one
+        # side only is folded into "other" on both sides when it is small enough to be hiding
+        # in the other side's "other" (no larger than the smallest category that side lists).
+        # A large category that appears, vanishes or is renamed stays explicit and still scores.
+        def smallest(d: Dict[str, float]) -> float:
+            listed = [v for k, v in d.items() if k != _OTHER]
+            return min(listed) if _OTHER in d and listed else -1.0  # no "other": nothing hides
+
+        hidden = ({k for k, v in baseline_dist.items() if k not in current_dist and v <= smallest(current_dist)}
+                  | {k for k, v in current_dist.items() if k not in baseline_dist and v <= smallest(baseline_dist)})
+        hidden.discard(_OTHER)
 
         def fold(d: Dict[str, float]) -> Dict[str, float]:
-            return {**{k: v for k, v in d.items() if k in shared},
-                    _OTHER: sum(v for k, v in d.items() if k not in shared)}
+            return {**{k: v for k, v in d.items() if k not in hidden and k != _OTHER},
+                    _OTHER: d.get(_OTHER, 0.0) + sum(v for k, v in d.items() if k in hidden)}
         current_dist, baseline_dist = fold(current_dist), fold(baseline_dist)
 
     all_keys = set(current_dist.keys()) | set(baseline_dist.keys())

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from governance.approval import _route_rejection, execute_approved_action
+from governance.approval import _route_rejection, execute_approved_action, process_resolution
 from governance.audit import log_event, verify_audit_chain
 from governance.suppression import create_suppression_from_incident, rule_suppresses
 from observability.detection.statistical import compute_psi
@@ -15,12 +15,15 @@ from schemas import (
     Anomaly,
     AuditEvent,
     CheckType,
+    DecisionType,
     Incident,
     IncidentStatus,
     JobStatus,
     OperationalSignals,
     ReasonCode,
+    Resolution,
     SeverityLevel,
+    SuggestedAction,
 )
 
 NOW = datetime.now(timezone.utc)
@@ -52,6 +55,14 @@ def test_psi_ignores_categories_swapping_across_the_top_cutoff():
     assert compute_psi(cur, base) < 0.01  # A and B only traded places in "other"
     flood = {f"c{i}": 0.5 / 48 for i in range(48)} | {"NEW": 0.45, "__other__": 0.05}
     assert compute_psi(flood, base) > 0.2  # a new large category still shows up
+
+
+def test_psi_still_sees_a_dominant_category_being_renamed():
+    fixed = {f"c{i}": 0.01 for i in range(48)}
+    before = fixed | {"OLD": 0.45, "__other__": 0.07}
+    after = fixed | {"NEW": 0.45, "__other__": 0.07}
+    assert compute_psi(after, before) > 0.2
+    assert compute_psi({"B": 0.5, "x": 0.4, "__other__": 0.1}, {"A": 0.5, "x": 0.4, "__other__": 0.1}) > 0.2
 
 
 def test_dismissed_mean_surge_does_not_hide_a_drop_below_the_range():
@@ -103,3 +114,48 @@ def test_flow_graph_finds_an_old_incident_that_a_later_run_attached_to():
     s = SentinelStore(":memory:")
     s.save_incident(_incident("old", [_anom("R1"), _anom("R9")]))
     assert [i.incident_id for i in s.get_incidents_with_run("R9")] == ["old"]
+
+
+def test_a_stale_approval_form_keeps_a_done_quarantine_undoable():
+    s = SentinelStore(":memory:")
+    done = _incident("i", [_anom()], status=IncidentStatus.acted)
+    done.executed_action = SuggestedAction(type=ActionType.quarantine_batch, target="raw_transactions",
+                                           rationale="approved by ann")
+    s.save_incident(done)
+    stale = _incident("i", [_anom()])  # a second tab still shows it open
+    res = Resolution(incident_id="i", decision=DecisionType.approved, decided_by="bob")
+    updated = process_resolution(res, stale, s, None)
+    no_rows = SimpleNamespace(execute=lambda *a: {"success": False, "error": "no rows left"})
+    execute_approved_action(updated, ActionType.quarantine_batch, "raw_transactions", no_rows, s, "bob")
+    after = s.get_incident("i")
+    assert after.status == IncidentStatus.acted and after.executed_action is not None
+
+
+def test_a_quarantine_that_cannot_be_recorded_is_reversed():
+    s = SentinelStore(":memory:")
+    s.save_incident(_incident("i", [_anom()]))
+    undone = []
+    ex = SimpleNamespace(execute=lambda *a: {"success": True},
+                         undo=lambda *a: undone.append(a) or {"success": True})
+
+    def broken(_):
+        raise RuntimeError("disk full")
+    s.update_incident = broken
+    try:
+        execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "bob")
+    except RuntimeError:
+        pass
+    assert undone == [(ActionType.quarantine_batch, "raw_transactions", "r")]
+
+
+def test_a_slowdown_is_not_cleared_without_enough_history_to_judge_it():
+    from governance.resolution import _still_anomalous
+    from intent.parser import load_intent
+
+    s = SentinelStore(":memory:")
+    sig = OperationalSignals(run_id="post", job_name="raw_transactions", status=JobStatus.success,
+                             started_at=NOW, ended_at=NOW, duration_seconds=2.0)
+    s.save_ops_signals(sig)
+    slow = _anom(ct=CheckType.operational, metric="operational.slow")
+    post = SimpleNamespace(run_id="post")
+    assert _still_anomalous(slow, post, [], load_intent("transactions"), s)  # 0 pre-incident durations

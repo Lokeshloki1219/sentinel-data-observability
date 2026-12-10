@@ -64,7 +64,11 @@ def process_resolution(
 
     if resolution.decision in (DecisionType.approved, DecisionType.modified):
         # Approval alone changes nothing; execute_approved_action sets `acted`.
-        incident.status = IncidentStatus.awaiting_approval
+        stored = store.get_incident(incident.incident_id)
+        if stored is not None and stored.status == IncidentStatus.acted:  # a stale form: keep Undo
+            incident.status, incident.executed_action = stored.status, stored.executed_action
+        else:
+            incident.status = IncidentStatus.awaiting_approval
     elif resolution.decision == DecisionType.rejected:
         _route_rejection(resolution, incident, store, memory_store)
     elif resolution.decision == DecisionType.snoozed:
@@ -110,7 +114,11 @@ def execute_approved_action(
         incident.status = IncidentStatus.acted
         incident.executed_action = SuggestedAction(type=action_type, target=target,
                                                    rationale=f"approved by {operator}")
-        store.update_incident(incident)  # saved before the audit write: a failed log can't lose Undo
+        try:  # saved before the audit write: a failed log can't lose Undo
+            store.update_incident(incident)
+        except Exception:  # unrecorded, the action could never be undone: reverse it now
+            executor.undo(action_type, target, incident.run_id)
+            raise
         log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
     else:
         if incident.status != IncidentStatus.acted:  # a stale second approval must not undo a success
