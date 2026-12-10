@@ -94,10 +94,17 @@ def _still_anomalous(
     if ct in (CheckType.volume, CheckType.null_rate, CheckType.distribution):
         stat_before = same_day_kind(before, post.ts_run, intent)  # the baseline detection used
         # A statistical rule skips itself on too little same-kind history: that is no proof of recovery.
-        col = a.metric.removeprefix("null_rate.")
+        col = a.metric.split(".", 1)[-1]  # null_rate.<col> / distribution.<col>
         statistical = (ct == CheckType.distribution or a.metric == "row_count"
                        or (ct == CheckType.null_rate and col not in intent.accepted_null_pct))
-        usable = [h for h in stat_before if ct != CheckType.null_rate or col in h.null_rate]
+
+        def has_col(h):  # the rules skip a column per run, so count only runs that profiled it
+            if ct == CheckType.null_rate:
+                return col in h.null_rate
+            if ct == CheckType.distribution:
+                return col in h.numeric_stats or col in h.categorical_dist
+            return True
+        usable = [h for h in stat_before if has_col(h)]
         if statistical and len(usable) < config.MIN_BASELINE:
             return True
     before = before[: config.BASELINE_WINDOW]
