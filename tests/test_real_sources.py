@@ -566,7 +566,8 @@ def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history()
     def run(d, rows):
         return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw",
                                ts_run=rs.day_end_utc(date(2026, 11, d)), row_count=rows, null_rate={},
-                               numeric_stats={"x": None} if d in (2, 3) else {}, categorical_dist={})
+                               numeric_stats={"x": None} if d in (2, 3) else {},
+                               categorical_dist={"borough": {"A": 0.5, "B": 0.5}} if d in (2, 3, 13) else {})
 
     def symptom(metric, ct=CheckType.volume):
         return Anomaly(anomaly_id=metric, run_id="inc", dataset="nyc311", stage="nyc311_raw", metric=metric,
@@ -580,6 +581,9 @@ def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history()
     assert not _still_anomalous(symptom("row_count_bounds"), saturday, before, intent, None)  # bounds need no history
     # 9 earlier weekdays, but only 2 profiled column x: its drift check would be skipped, so not cleared
     assert _still_anomalous(symptom("distribution.x", CheckType.distribution), run(13, 6000), before, intent, None)
+    # categorical drift needs only one earlier profile, as check_distribution does: an unchanged mix clears
+    assert not _still_anomalous(symptom("distribution.borough", CheckType.distribution), run(13, 6000),
+                                before, intent, None)
 
 
 def test_an_unknown_baseline_zone_fails_at_load():

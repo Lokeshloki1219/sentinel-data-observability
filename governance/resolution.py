@@ -97,15 +97,18 @@ def _still_anomalous(
         col = a.metric.split(".", 1)[-1]  # null_rate.<col> / distribution.<col>
         statistical = (ct == CheckType.distribution or a.metric == "row_count"
                        or (ct == CheckType.null_rate and col not in intent.accepted_null_pct))
-
-        def has_col(h):  # the rules skip a column per run, so count only runs that profiled it
-            if ct == CheckType.null_rate:
-                return col in h.null_rate
-            if ct == CheckType.distribution:
-                return col in h.numeric_stats or col in h.categorical_dist
-            return True
-        usable = [h for h in stat_before if has_col(h)]
-        if statistical and len(usable) < config.MIN_BASELINE:
+        # Mirror each rule's own skip: null rate and numeric drift need MIN_BASELINE runs that profiled
+        # the column; categorical drift needs MIN_BASELINE runs and one profile of it.
+        if ct == CheckType.null_rate:
+            short = sum(col in h.null_rate for h in stat_before) < config.MIN_BASELINE
+        elif ct == CheckType.distribution and col in post.categorical_dist:
+            short = (len(stat_before) < config.MIN_BASELINE
+                     or not any(col in h.categorical_dist for h in stat_before))
+        elif ct == CheckType.distribution:
+            short = sum(col in h.numeric_stats for h in stat_before) < config.MIN_BASELINE
+        else:
+            short = len(stat_before) < config.MIN_BASELINE
+        if statistical and short:
             return True
     before = before[: config.BASELINE_WINDOW]
     if ct == CheckType.freshness:
