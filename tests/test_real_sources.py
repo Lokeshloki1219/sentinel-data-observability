@@ -361,7 +361,11 @@ def test_day_and_late_runs_get_memory_slack_and_reporter(fake_311, monkeypatch):
     assert seen == [kw, kw]
 
 
-@pytest.mark.parametrize("db, folder", [("data/real.duckdb", "data/chroma/real"), (":memory:", "chroma_data")])
+@pytest.mark.parametrize("db, folder", [
+    ("data/real.duckdb", "data/real.chroma"),
+    ("scratch/real.duckdb", "scratch/real.chroma"),  # a copy elsewhere gets its own memory
+    (":memory:", "chroma_data"),
+])
 def test_memory_folder_follows_the_db_file(db, folder):
     import os
     import subprocess
