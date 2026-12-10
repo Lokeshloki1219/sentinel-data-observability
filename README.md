@@ -24,12 +24,18 @@ and the [design write-up](docs/writeup.md).
 
 ## Demo
 
-![Sentinel Pipeline Flow — data streams through the stages; the failed enriched job (red) causes a downstream data fault (amber), linked by a caused-by arc](docs/demo.gif)
+![Sentinel demo: every job in a run succeeds but raw_transactions gets 4,000 rows instead of about 9,900; Sentinel groups the symptoms into one incident, the LLM traces it to a partial batch from the source, a person approves quarantining it, and the incident closes after three clean runs. It ends with Sentinel flagging Hurricane Ida in real NYC 311 data.](docs/demo.gif)
 
-> _The **🔀 Pipeline Flow** tab renders this **live** in the browser: a batch streams through
-> `raw → cleaned → enriched → fraud_features`; the broken stage glows (🟠 data error / 🔴 pipeline
-> error) and a dashed "caused-by" arc links a job failure to the downstream data fault. Try it with
-> `python scripts/seed_demo.py --fresh` → `streamlit run dashboard/app.py`._
+> _One detection, followed round the loop. Every job in a `transactions` run exits 0, but
+> `raw_transactions` gets 4,000 rows where ~9,900 is normal. Sentinel groups the symptoms into one
+> incident, the LLM traces it to a partial batch from the source (82% confidence), a person approves
+> quarantining the batch, and the incident closes after three clean runs. The detection, numbers
+> and diagnosis come from a real run; the approval and the runs after it show what happens next.
+> The last scene is real NYC 311 data, where Sentinel flagged Hurricane Ida.
+> [Sharper MP4](docs/demo.mp4)._
+>
+> _Try it with `python scripts/seed_demo.py --fresh` → `streamlit run dashboard/app.py`; the
+> **🔀 Pipeline Flow** tab animates each run live._
 
 ## Architecture — six layers
 
