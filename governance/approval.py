@@ -169,13 +169,19 @@ def undo_action(
     operator: str,
 ) -> Dict[str, Any]:
     """Reverse an executed (reversible) action and return the incident to approval."""
-    result = executor.undo(action_type, target, incident.run_id)
-    if result.get("success"):
-        incident.status = IncidentStatus.awaiting_approval
-        store.update_incident(incident)
-        log_event(store, AuditEvent.action_undone, incident.incident_id,
-                  {**result, "operator": operator}, actor=ActorType.human)
-    return result
+    # One transaction: restored rows and the incident's new status land together or not at all.
+    try:
+        with store.transaction():
+            result = executor.undo(action_type, target, incident.run_id)
+            if not result.get("success"):
+                raise _ActionFailed(result)  # roll back anything a part-way undo wrote
+            incident.status = IncidentStatus.awaiting_approval
+            store.update_incident(incident)
+            log_event(store, AuditEvent.action_undone, incident.incident_id,
+                      {**result, "operator": operator}, actor=ActorType.human)
+            return result
+    except _ActionFailed as failed:
+        return failed.result
 
 
 def _memory_record(incident: Incident, summary: str) -> MemoryRecord:

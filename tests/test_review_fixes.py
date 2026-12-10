@@ -15,6 +15,7 @@ from governance.approval import (
     _route_rejection,
     execute_approved_action,
     process_resolution,
+    undo_action,
 )
 from governance.audit import log_event, verify_audit_chain
 from governance.suppression import create_suppression_from_incident, rule_suppresses
@@ -303,3 +304,20 @@ def test_recording_a_failure_keeps_a_decision_made_meanwhile():
     s.update_incident(inc)
     _record_failure("i", {"success": False, "error": "boom"}, s, "bob")
     assert s.get_incident("i").status == IncidentStatus.snoozed
+
+
+def test_an_undo_that_cannot_be_recorded_restores_nothing():
+    s = _store_with_rows()
+    ex = ActionExecutor(s)
+    execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")
+
+    def broken(_):
+        raise RuntimeError("disk full")
+    real_update, s.update_incident = s.update_incident, broken
+    with pytest.raises(RuntimeError):
+        undo_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")
+    s.update_incident = real_update
+    assert s.count_batch_rows("raw_transactions", "r") == 0  # rows stay quarantined, matching `acted`
+    assert s.get_incident("i").status == IncidentStatus.acted
+    assert undo_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")["success"]
+    assert s.count_batch_rows("raw_transactions", "r") == 5  # Undo still works afterwards
