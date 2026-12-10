@@ -223,7 +223,7 @@ def test_failed_action_never_resolves_and_is_audited():
     inc = s.get_incident("inc1")
     res = execute_approved_action(inc, ActionType.quarantine_batch, "incidents", ActionExecutor(s), s, "bob")
     assert not res["success"]
-    assert s.get_incident("inc1").status == IncidentStatus.awaiting_approval
+    assert s.get_incident("inc1").status == IncidentStatus.open  # unchanged: never acted or resolved
     events = [r[3] for r in s.get_audit_rows()]
     assert "action_failed" in events and "action_executed" not in events
 
