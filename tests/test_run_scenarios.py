@@ -305,6 +305,17 @@ def test_11a_old_file_first_opened_in_another_zone(old_311, monkeypatch):
                        "CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ)")[0][0] == 0
 
 
+def test_11b_upgrade_stopped_after_the_type_change_is_repaired_at_the_next_open(old_311):
+    import duckdb
+    con = duckdb.connect(old_311)  # a crash after the type change: times not yet copied from the JSON
+    con.execute("ALTER TABLE run_metrics ALTER ts_run SET DATA TYPE TIMESTAMPTZ USING CAST(ts_run AS TIMESTAMPTZ)")
+    con.execute("UPDATE run_metrics SET ts_run = ts_run + INTERVAL 5 HOUR")
+    con.close()
+    s = SentinelStore(old_311)
+    assert s._fetchall("SELECT COUNT(*) FROM run_metrics WHERE ts_run IS DISTINCT FROM "
+                       "CAST(json_extract_string(data, '$.ts_run') AS TIMESTAMPTZ)")[0][0] == 0
+
+
 def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkeypatch):
     from dashboard.app import _make_rerun_fn
     old_db.in_chicago(monkeypatch)

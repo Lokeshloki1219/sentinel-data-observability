@@ -45,13 +45,11 @@ AUDIT_GENESIS_HASH = "0" * 64
 _ELIGIBLE = "COALESCE(r.probe, FALSE) = FALSE AND COALESCE(r.superseded, FALSE) = FALSE"
 
 # Moments, not wall times: TIMESTAMP columns made DuckDB store the computer's local time.
+# (table, column, its UTC copy in the row's JSON): the JSON holds the true time.
 _TZ_COLUMNS = [
     ("run_metrics", "ts_run", "CAST(json_extract_string(data, '$.ts_run') AS TIMESTAMPTZ)"),
-    # The JSON copies hold the true UTC time; the column cast (this computer's zone) is the fallback.
-    ("audit_log", "ts",
-     "COALESCE(CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ), CAST(ts AS TIMESTAMPTZ))"),
-    ("resolution_log", "decided_at",
-     "COALESCE(CAST(json_extract_string(data, '$.decided_at') AS TIMESTAMPTZ), CAST(decided_at AS TIMESTAMPTZ))"),
+    ("audit_log", "ts", "CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ)"),
+    ("resolution_log", "decided_at", "CAST(json_extract_string(data, '$.decided_at') AS TIMESTAMPTZ)"),
 ]
 
 
@@ -259,21 +257,38 @@ class SentinelStore:
         ]
         for ddl in ddl_statements:
             self._execute(ddl)
+        self._upgrade_types()
         with self.transaction():
             self._upgrade()
         # After the commit: DuckDB can't build an index over rows updated in the same transaction.
         self._execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_attempt ON runs (dataset, period_end, attempt)")
         logger.info("SentinelStore tables initialised at %s", self.db_path)
 
-    def _upgrade(self) -> None:
-        """Bring a file written by older code up to date. Every step is safe to repeat, so rows
-        that older code adds later are filled at the next open."""
-        for table, column, using in _TZ_COLUMNS:
+    def _upgrade_types(self) -> None:
+        """Older code stored moments as local wall time (TIMESTAMP): make them TIMESTAMPTZ.
+
+        A plain cast (this computer's zone) here; :meth:`_upgrade` then copies the exact UTC
+        time from each row's JSON. The checkpoint matters: DuckDB 1.5 loses an UPDATE of a
+        type-changed column when both are replayed from one write-ahead log after a crash.
+        """
+        changed = False
+        for table, column, _ in _TZ_COLUMNS:
             kind = self._fetchall(
                 "SELECT data_type FROM information_schema.columns WHERE table_name = ? AND column_name = ?",
                 [table, column])
             if kind and kind[0][0] == "TIMESTAMP":
-                self._execute(f"ALTER TABLE {table} ALTER {column} SET DATA TYPE TIMESTAMPTZ USING {using}")
+                self._execute(f"ALTER TABLE {table} ALTER {column} SET DATA TYPE TIMESTAMPTZ "
+                              f"USING CAST({column} AS TIMESTAMPTZ)")
+                changed = True
+        if changed:
+            self._execute("CHECKPOINT")
+
+    def _upgrade(self) -> None:
+        """Bring a file written by older code up to date. Every step is safe to repeat, so rows
+        that older code adds later are filled at the next open."""
+        for table, column, utc in _TZ_COLUMNS:  # the JSON's UTC time wins (also after a crash above)
+            self._execute(f"UPDATE {table} SET {column} = {utc} "
+                          f"WHERE {utc} IS NOT NULL AND {column} IS DISTINCT FROM {utc}")
         for column, kind in (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"),
                              ("attempt", "INTEGER"), ("seq", "BIGINT"), ("probe", "BOOLEAN"),
                              ("superseded", "BOOLEAN"), ("source", "JSON")):
