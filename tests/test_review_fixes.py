@@ -10,7 +10,12 @@ import pandas as pd
 import pytest
 
 from action.executor import ActionExecutor
-from governance.approval import _route_rejection, execute_approved_action, process_resolution
+from governance.approval import (
+    StaleIncident,
+    _route_rejection,
+    execute_approved_action,
+    process_resolution,
+)
 from governance.audit import log_event, verify_audit_chain
 from governance.suppression import create_suppression_from_incident, rule_suppresses
 from observability.detection.statistical import compute_psi
@@ -128,12 +133,47 @@ def test_a_stale_approval_form_keeps_a_done_quarantine_undoable():
                                            rationale="approved by ann")
     s.save_incident(done)
     stale = _incident("i", [_anom()])  # a second tab still shows it open
-    res = Resolution(incident_id="i", decision=DecisionType.approved, decided_by="bob")
-    updated = process_resolution(res, stale, s, None)
-    no_rows = SimpleNamespace(execute=lambda *a: {"success": False, "error": "no rows left"})
-    execute_approved_action(updated, ActionType.quarantine_batch, "raw_transactions", no_rows, s, "bob")
+    for decision in (DecisionType.approved, DecisionType.snoozed, DecisionType.rejected):
+        res = Resolution(incident_id="i", decision=decision, decided_by="bob")
+        with pytest.raises(StaleIncident, match="reload"):
+            process_resolution(res, stale, s, None)
     after = s.get_incident("i")
     assert after.status == IncidentStatus.acted and after.executed_action is not None
+
+
+def test_a_second_action_never_replaces_a_completed_one():
+    s = _store_with_rows()
+    execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions",
+                            ActionExecutor(s), s, "ann")
+    ran = []
+    rerun = SimpleNamespace(execute=lambda *a: ran.append(a) or {"success": True})
+    res = execute_approved_action(s.get_incident("i"), ActionType.rerun_job, "raw_transactions", rerun, s, "bob")
+    assert not res["success"] and ran == []  # refused before running
+    assert s.get_incident("i").executed_action.type == ActionType.quarantine_batch  # Undo still there
+
+
+def test_a_failed_action_leaves_none_of_its_writes():
+    s = _store_with_rows()
+
+    def half_done(*a):  # e.g. a rerun whose second stage fails after the first was saved
+        try:
+            with s.transaction():
+                s.save_batch("enriched", "r", pd.DataFrame({"a": [1]}))
+                raise MemoryError("stage 2")
+        except MemoryError as exc:
+            return {"success": False, "error": str(exc)}
+    res = execute_approved_action(s.get_incident("i"), ActionType.rerun_job, "raw_transactions",
+                                  SimpleNamespace(execute=half_done), s, "bob")
+    assert not res["success"]
+    assert s.count_batch_rows("enriched", "r") == 0
+    assert s.get_incident("i").status == IncidentStatus.awaiting_approval
+
+
+def test_psi_ignores_many_categories_crossing_the_cutoff_together():
+    n = 49 * 105 + 49 * 95
+    before = {f"A{i}": 105 / n for i in range(49)} | {"__other__": 49 * 95 / n}  # B's folded
+    after = {f"B{i}": 105 / n for i in range(49)} | {"__other__": 49 * 95 / n}   # A's folded
+    assert compute_psi(after, before) < 0.02  # the full distributions give ~0.0099
 
 
 def _store_with_rows():

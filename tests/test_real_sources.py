@@ -432,6 +432,16 @@ def test_a_timed_capture_processes_every_window_it_collected(monkeypatch):
     assert live.run_wiki(store, intent, 60, 3, stream=iter(stream)) == 3
 
 
+@pytest.mark.parametrize("minutes, windows_made", [(2.6, 2), (0.5, 0)])
+def test_a_timed_capture_never_processes_a_window_past_its_duration(minutes, windows_made):
+    store, intent = SentinelStore(":memory:"), load_intent("wiki_rc")
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    frame = rs.wiki_frame([_event(f"e{i}") for i in range(600)])
+    stream = iter([(frame, 0, t0 + timedelta(minutes=k)) for k in range(1, 6)])
+    assert live.run_wiki(store, intent, 60, minutes, stream=stream) == windows_made
+    assert len(list(stream)) == 5 - windows_made  # nothing past the duration was read
+
+
 def test_an_unpublished_empty_day_is_never_complete_or_cached(monkeypatch, tmp_path):
     d = date(2026, 12, 6)
     counts = {d - timedelta(days=k): 11_000 for k in range(1, 15)}

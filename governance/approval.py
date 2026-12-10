@@ -40,6 +40,16 @@ from schemas import (
 logger = logging.getLogger(__name__)
 
 
+class StaleIncident(RuntimeError):
+    """The incident changed since the caller read it: reload it before deciding."""
+
+
+class _ActionFailed(Exception):
+    def __init__(self, result: Dict[str, Any]):
+        super().__init__(result.get("error"))
+        self.result = result
+
+
 def process_resolution(
     resolution: Resolution,
     incident: Incident,
@@ -52,6 +62,10 @@ def process_resolution(
 
 
 def _process_resolution(resolution: Resolution, incident: Incident, store, memory_store) -> Incident:
+    stored = store.get_incident(incident.incident_id)
+    if stored is not None and stored.status != incident.status:  # e.g. another session acted on it
+        raise StaleIncident(f"Incident {incident.incident_id} is now `{stored.status.value}`; "
+                            f"reload it before deciding.")
     incident.resolution = resolution
     store.save_resolution(resolution)
 
@@ -69,11 +83,7 @@ def _process_resolution(resolution: Resolution, incident: Incident, store, memor
 
     if resolution.decision in (DecisionType.approved, DecisionType.modified):
         # Approval alone changes nothing; execute_approved_action sets `acted`.
-        stored = store.get_incident(incident.incident_id)
-        if stored is not None and stored.status == IncidentStatus.acted:  # a stale form: keep Undo
-            incident.status, incident.executed_action = stored.status, stored.executed_action
-        else:
-            incident.status = IncidentStatus.awaiting_approval
+        incident.status = IncidentStatus.awaiting_approval
     elif resolution.decision == DecisionType.rejected:
         _route_rejection(resolution, incident, store, memory_store)
     elif resolution.decision == DecisionType.snoozed:
@@ -108,30 +118,47 @@ def execute_approved_action(
 ) -> Dict[str, Any]:
     """Run an approved action; mark ``acted`` only if it actually succeeded."""
     # One transaction: the action and the record that makes it undoable land together or not at all.
-    with store.transaction():
-        return _execute_approved_action(incident, action_type, target, executor, store, operator)
+    try:
+        with store.transaction():
+            return _execute_approved_action(incident, action_type, target, executor, store, operator)
+    except _ActionFailed as failed:  # its partial writes are rolled back; record the failure on its own
+        with store.transaction():
+            return _record_failure(incident.incident_id, failed.result, store, operator)
 
 
 def _execute_approved_action(incident, action_type, target, executor, store, operator) -> Dict[str, Any]:
-    result = executor.execute(action_type, target, incident.run_id)
-    detail = {**result, "operator": operator}
     current = store.get_incident(incident.incident_id)
     if current is not None:
         incident = current
+    if incident.status in (IncidentStatus.acted, IncidentStatus.resolved):
+        # A stale approval: a second action must not replace the first (and its Undo).
+        result = {"success": False, "error": f"the incident is already {incident.status.value}; reload it"}
+        log_event(store, AuditEvent.action_failed, incident.incident_id, {**result, "operator": operator},
+                  actor=ActorType.human)
+        return result
+    result = executor.execute(action_type, target, incident.run_id)
+    if not result.get("success"):
+        raise _ActionFailed(result)
+    detail = {**result, "operator": operator}
+    incident = store.get_incident(incident.incident_id) or incident  # a rerun may have resolved it
     if incident.status == IncidentStatus.resolved:  # the rerun already confirmed the fix
         log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
         return result
-    if result.get("success"):
-        incident.status = IncidentStatus.acted
-        incident.executed_action = SuggestedAction(type=action_type, target=target,
-                                                   rationale=f"approved by {operator}")
+    incident.status = IncidentStatus.acted
+    incident.executed_action = SuggestedAction(type=action_type, target=target,
+                                               rationale=f"approved by {operator}")
+    store.update_incident(incident)
+    log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
+    return result
+
+
+def _record_failure(incident_id: str, result: Dict[str, Any], store, operator: str) -> Dict[str, Any]:
+    incident = store.get_incident(incident_id)
+    if incident is not None and incident.status not in (IncidentStatus.acted, IncidentStatus.resolved):
+        incident.status = IncidentStatus.awaiting_approval
         store.update_incident(incident)
-        log_event(store, AuditEvent.action_executed, incident.incident_id, detail, actor=ActorType.human)
-    else:
-        if incident.status != IncidentStatus.acted:  # a stale second approval must not undo a success
-            incident.status = IncidentStatus.awaiting_approval
-            store.update_incident(incident)
-        log_event(store, AuditEvent.action_failed, incident.incident_id, detail, actor=ActorType.human)
+    log_event(store, AuditEvent.action_failed, incident_id, {**result, "operator": operator},
+              actor=ActorType.human)
     return result
 
 

@@ -60,6 +60,7 @@ class SentinelStore:
         self.db_path = db_path
         self._lock = threading.RLock()
         self._tx_depth = 0  # transaction() nesting: only the outermost one commits
+        self._tx_failed = False  # a nested step raised: the outermost must not commit
         try:
             self.con = duckdb.connect(db_path)
         except duckdb.IOException as exc:
@@ -87,19 +88,26 @@ class SentinelStore:
 
     @contextmanager
     def transaction(self):
-        """BEGIN … COMMIT under the lock; ROLLBACK on any error. Nested calls join the outer one."""
+        """BEGIN … COMMIT under the lock; ROLLBACK on any error. Nested calls join the outer one,
+        and a nested step that raised rolls the whole transaction back, even if its caller
+        caught the error (its partial writes would otherwise be committed)."""
         with self._lock:
             if self._tx_depth:
                 self._tx_depth += 1
                 try:
                     yield
+                except BaseException:
+                    self._tx_failed = True
+                    raise
                 finally:
                     self._tx_depth -= 1
                 return
-            self._tx_depth = 1
+            self._tx_depth, self._tx_failed = 1, False
             try:
                 with self._own_transaction():
                     yield
+                    if self._tx_failed:
+                        raise RuntimeError("a nested step failed; the transaction was rolled back")
             finally:
                 self._tx_depth = 0
 

@@ -176,7 +176,10 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
              fault: Optional[FaultSpec] = None, stream=None) -> int:
     # The duration counts windows, not wall time: windows collected while a slow run was
     # processed are still drained, and none ending after the duration is waited for.
-    left = max(1, round(minutes * 60 / window_s)) if minutes else None
+    left = int(minutes * 60 // window_s) if minutes else None
+    if left == 0:
+        print(f"--minutes {minutes} is shorter than one {window_s:g}s window: nothing to capture")
+        return 0
     done = store.run_days("wiki_rc")
     made = 0
     for batch, reconnects, window_end in (stream if stream is not None else windows(window_s)):

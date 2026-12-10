@@ -29,7 +29,13 @@ from action.preview import preview_action
 from action.registry import ACTION_REGISTRY, get_action, is_blocked
 from config import config
 from dashboard.flow_graph import render_flow
-from governance.approval import execute_approved_action, process_resolution, snooze_expired, undo_action
+from governance.approval import (
+    StaleIncident,
+    execute_approved_action,
+    process_resolution,
+    snooze_expired,
+    undo_action,
+)
 from governance.audit import verify_audit_chain
 from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
 from governance.resolution import check_auto_resolution
@@ -708,7 +714,11 @@ _DECIDABLE = {
 def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, **extra) -> Incident:
     resolution = Resolution(incident_id=incident.incident_id, decision=decision, reason=reason,
                             decided_by=_operator(), **extra)
-    return process_resolution(resolution, incident, store, memory_store)
+    try:
+        return process_resolution(resolution, incident, store, memory_store)
+    except StaleIncident as exc:  # another session changed it since this page was drawn
+        st.warning(str(exc))
+        st.stop()
 
 
 def _render_approval(incident, action_type, target, store, memory_store, executor, key, modified=False):

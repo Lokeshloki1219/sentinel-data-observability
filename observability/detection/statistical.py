@@ -63,9 +63,9 @@ def align_profiles(profiles: List[Dict[str, float]]) -> List[Dict[str, float]]:
 
     A category a profile doesn't list is hiding in its "other" bucket at no more than
     the profile's smallest listed share. It is estimated at the share the other profiles
-    list for it, capped by that bound and by what is left of "other". A category crossing
-    the top-N cut-off then isn't mistaken for drift, while a large category that appears,
-    vanishes or is renamed can't hide: it is far above the bound.
+    list for it, capped by that bound; together the estimates share out what is in "other".
+    A category crossing the top-N cut-off then isn't mistaken for drift, while a large
+    category that appears, vanishes or is renamed can't hide: it is far above the bound.
     """
     if not any(_OTHER in p for p in profiles):
         return profiles
@@ -81,11 +81,13 @@ def align_profiles(profiles: List[Dict[str, float]]) -> List[Dict[str, float]]:
         if _OTHER in p:  # an untruncated profile lists everything it has: missing means 0
             left = p[_OTHER]
             bound = min(q.values(), default=left)
-            for k in sorted(typical, key=typical.get, reverse=True):
-                if k not in q:
-                    q[k] = min(typical[k], bound, left)
-                    left -= q[k]
-            q[_OTHER] = left
+            est = {k: min(t, bound) for k, t in typical.items() if k not in q}
+            total = sum(est.values())
+            # Share "other" across all missing categories in proportion, not first-come:
+            # several categories crossing the cut-off together must not leave some at zero.
+            scale = min(1.0, left / total) if total > 0 else 1.0
+            q.update({k: v * scale for k, v in est.items()})
+            q[_OTHER] = left - total * scale
         out.append(q)
     return out
 
