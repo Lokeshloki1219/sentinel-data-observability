@@ -432,7 +432,7 @@ def test_a_timed_capture_processes_every_window_it_collected(monkeypatch):
     assert live.run_wiki(store, intent, 60, 3, stream=iter(stream)) == 3
 
 
-@pytest.mark.parametrize("minutes, windows_made", [(2.6, 2), (0.5, 0)])
+@pytest.mark.parametrize("minutes, windows_made", [(2.6, 2), (0.5, 0), (0, 0)])
 def test_a_timed_capture_never_processes_a_window_past_its_duration(minutes, windows_made):
     store, intent = SentinelStore(":memory:"), load_intent("wiki_rc")
     t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
@@ -507,3 +507,9 @@ def test_one_failing_day_does_not_stop_the_rest_of_the_range(fake_311, monkeypat
     assert failed == [bad] and bad.toordinal() not in store.run_days("nyc311")
     with pytest.raises(RuntimeError, match="1 complete day"):  # the one-shot CLI exits nonzero
         live.process_311_range(store, intent, start + timedelta(days=1), start + timedelta(days=5))
+
+
+def test_a_negative_duration_is_refused_before_anything_runs(capsys):
+    with pytest.raises(SystemExit):
+        live.main(["wiki_rc", "--minutes", "-1"])
+    assert "--minutes must not be negative" in capsys.readouterr().err

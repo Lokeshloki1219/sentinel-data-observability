@@ -176,7 +176,7 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
              fault: Optional[FaultSpec] = None, stream=None) -> int:
     # The duration counts windows, not wall time: windows collected while a slow run was
     # processed are still drained, and none ending after the duration is waited for.
-    left = int(minutes * 60 // window_s) if minutes else None
+    left = int(minutes * 60 // window_s) if minutes is not None else None
     if left == 0:
         print(f"--minutes {minutes} is shorter than one {window_s:g}s window: nothing to capture")
         return 0
@@ -264,6 +264,8 @@ def main(argv=None) -> int:
 
     if args.window < 60:  # windows are keyed by their end minute: two in one minute would collide
         ap.error("--window must be at least 60 seconds")
+    if args.minutes is not None and args.minutes < 0:
+        ap.error("--minutes must not be negative")
     try:
         fault = parse_fault(args.fault, args.dataset)
     except ValueError as exc:

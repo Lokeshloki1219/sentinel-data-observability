@@ -153,10 +153,8 @@ def _execute_approved_action(incident, action_type, target, executor, store, ope
 
 
 def _record_failure(incident_id: str, result: Dict[str, Any], store, operator: str) -> Dict[str, Any]:
-    incident = store.get_incident(incident_id)
-    if incident is not None and incident.status not in (IncidentStatus.acted, IncidentStatus.resolved):
-        incident.status = IncidentStatus.awaiting_approval
-        store.update_incident(incident)
+    # Log only: the rollback left the incident as committed (awaiting_approval after an approval,
+    # or whatever another session has decided since), so there is no status to change here.
     log_event(store, AuditEvent.action_failed, incident_id, {**result, "operator": operator},
               actor=ActorType.human)
     return result

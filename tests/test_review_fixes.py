@@ -275,3 +275,31 @@ def test_a_slowdown_is_not_cleared_without_enough_history_to_judge_it():
     slow = _anom(ct=CheckType.operational, metric="operational.slow")
     post = SimpleNamespace(run_id="post")
     assert _still_anomalous(slow, post, [], load_intent("transactions"), s)  # 0 pre-incident durations
+
+
+def test_a_quarantine_failing_part_way_through_its_cascade_hides_no_rows():
+    s = _store_with_rows()
+    s.save_batch("cleaned_typed", "r", pd.DataFrame({"a": range(5)}))
+    real, checked = s._has_table, []
+
+    def has_table(table):  # the second stage of the cascade fails after the first was moved
+        checked.append(table)
+        if len(checked) == 2:
+            raise RuntimeError("disk full")
+        return real(table)
+    s._has_table = has_table
+    res = execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions",
+                                  ActionExecutor(s), s, "bob")
+    assert not res["success"] and len(checked) == 2
+    assert s.count_batch_rows("raw_transactions", "r") == 5  # the first stage's move was rolled back
+    assert s.count_batch_rows("raw_transactions", "r", quarantined=True) == 0
+
+
+def test_recording_a_failure_keeps_a_decision_made_meanwhile():
+    from governance.approval import _record_failure
+    s = _store_with_rows()
+    inc = s.get_incident("i")
+    inc.status = IncidentStatus.snoozed  # another session snoozed it while the action rolled back
+    s.update_incident(inc)
+    _record_failure("i", {"success": False, "error": "boom"}, s, "bob")
+    assert s.get_incident("i").status == IncidentStatus.snoozed
