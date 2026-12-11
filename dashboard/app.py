@@ -480,11 +480,12 @@ def _render_health_timeline(store: SentinelStore):
     dataset = c1.selectbox("Dataset", ["transactions"], key="health_dataset")
     stage = c2.selectbox("Stage", _STAGE_ORDER, format_func=lambda x: _STAGE_LABELS[x], key="health_stage")
 
-    metrics_list = store.get_recent_metrics(dataset, stage, n=60)
+    # Every attempt, so a failed run stays visible after its re-run (as in the run picker).
+    metrics_list = store.get_recent_metrics(dataset, stage, n=60, with_replaced=True)
     if not metrics_list:
         st.info("No metrics yet. Run a batch from the Pipeline flow tab.")
         return
-    metrics_list.sort(key=lambda m: m.ts_run)
+    metrics_list.reverse()  # oldest first; a day's attempts in the order they ran
 
     # Runs that raised an incident at this stage, by worst severity.
     flagged = {}

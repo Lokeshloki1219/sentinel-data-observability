@@ -515,19 +515,22 @@ class SentinelStore:
                           [ok, run_id, stage])
 
     def get_recent_metrics(
-        self, dataset: str, stage: str, n: int = 30, baseline_only: bool = False
+        self, dataset: str, stage: str, n: int = 30, baseline_only: bool = False,
+        with_replaced: bool = False,
     ) -> List[RunMetrics]:
         """Return the *n* most recent RunMetrics for a (dataset, stage) pair.
 
         Results are ordered newest-first so ``history[0]`` is the latest
-        previous run.  Test probes and replaced attempts are left out;
+        previous run (a period's attempts newest first).  Test probes are left out, and
+        replaced attempts too unless ``with_replaced`` (history views);
         ``baseline_only`` also skips runs that raised anomalies.
         """
+        eligible = "COALESCE(r.probe, FALSE) = FALSE" if with_replaced else _ELIGIBLE
         rows = self._fetchall(
             "SELECT m.data FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id "
-            f"WHERE m.dataset = ? AND m.stage = ? AND {_ELIGIBLE} "
+            f"WHERE m.dataset = ? AND m.stage = ? AND {eligible} "
             + ("AND m.baseline_ok IS NOT FALSE " if baseline_only else "")
-            + "ORDER BY m.ts_run DESC LIMIT ?",
+            + "ORDER BY m.ts_run DESC, r.seq DESC NULLS LAST LIMIT ?",
             [dataset, stage, n],
         )
         return [RunMetrics.model_validate_json(row[0]) for row in rows]

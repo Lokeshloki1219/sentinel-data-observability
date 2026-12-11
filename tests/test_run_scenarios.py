@@ -321,6 +321,15 @@ def test_22a_probe_metrics_stay_out_of_recent_history():
     assert {m.run_id for m in s.get_recent_metrics("transactions", "raw_transactions")} == {real}
 
 
+def test_22b_history_view_keeps_the_replaced_attempt():
+    s = SentinelStore(":memory:")
+    first, _ = day(s, 0, fault=DROP)
+    rerun, _ = day(s, 0)
+    assert [m.run_id for m in s.get_recent_metrics("transactions", "raw_transactions")] == [rerun]
+    assert [m.run_id for m in s.get_recent_metrics("transactions", "raw_transactions",
+                                                   with_replaced=True)] == [rerun, first]
+
+
 # ── Upgrading files written by older code ──────────────────────────────────
 
 START = date(2026, 11, 1)  # DST ends that day: its NYC midnight is 05:00Z, Chicago 23:00
