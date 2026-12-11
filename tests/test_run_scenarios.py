@@ -310,7 +310,7 @@ def test_20a_dismissed_probe_creates_no_rules_and_no_memory():
 
     from governance.approval import _route_rejection
     from governance.resolution import check_auto_resolution
-    from schemas import IncidentStatus, ReasonCode
+    from schemas import ReasonCode
     s, memory = SentinelStore(":memory:"), _Memory()
     clean_days(s, range(6))
     _, (dismissed,) = day(s, 5, fault=DROP, probe=True)
@@ -524,7 +524,6 @@ def test_14_run_added_by_older_code_is_filled_on_the_next_open(old_311):
 
 
 def test_a_stage_may_not_take_the_name_of_a_sentinel_table():
-    import pandas as pd
 
     from observability.store import _OWN_TABLES
     s = SentinelStore(":memory:")

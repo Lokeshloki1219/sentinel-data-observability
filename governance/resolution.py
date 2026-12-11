@@ -155,6 +155,9 @@ def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store
         return None
     before = store.get_metrics_before(a.dataset, a.stage, incident.created_at, baseline_fetch_n(intent),
                                       baseline_only=True)
+    # A backfilled older day processed after the incident is a post run: it is not its own baseline.
+    post_ids = {m.run_id for m in post}
+    before = [m for m in before if m.run_id not in post_ids]
     # Judge the newest k runs that can be judged: a weekend incident with too few earlier weekdays
     # is closed by weekend runs, not held open by every weekday in a three-day window.
     judged: List[bool] = []
