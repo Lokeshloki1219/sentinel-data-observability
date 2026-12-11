@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -34,6 +35,27 @@ from schemas import (
     RunMetrics,
     SeverityLevel,
 )
+
+
+def baseline_fetch_n(intent: IntentConfig) -> int:
+    """Runs to read so the same-kind filter still leaves about ``BASELINE_WINDOW`` (weekends are 2 in 7)."""
+    return config.BASELINE_WINDOW * (4 if intent.weekend_baseline_tz else 1)
+
+
+def same_day_kind(history: List[RunMetrics], ts: datetime, intent: IntentConfig) -> List[RunMetrics]:
+    """The newest ``BASELINE_WINDOW`` runs of *history*; with ``weekend_baseline_tz``, only runs whose
+    day is of the same kind (weekend or weekday) as the day ending at *ts*."""
+    if not intent.weekend_baseline_tz:
+        return history[: config.BASELINE_WINDOW]
+    tz = ZoneInfo(intent.weekend_baseline_tz)
+
+    def weekend(t: datetime) -> bool:
+        t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+        return (t.astimezone(tz) - timedelta(seconds=1)).weekday() >= 5  # ts = midnight after the day
+
+    kind = weekend(ts)
+    return [h for h in history if weekend(h.ts_run) == kind][: config.BASELINE_WINDOW]
+
 
 logger = logging.getLogger(__name__)
 

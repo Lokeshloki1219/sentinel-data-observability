@@ -21,12 +21,14 @@ from intent.parser import unknown_columns
 from memory.embed import build_summary_text
 from observability.detection.operational import check_operational
 from observability.detection.rules import (
+    baseline_fetch_n,
     check_distribution,
     check_freshness,
     check_null_rate,
     check_uniqueness,
     check_validity,
     check_volume,
+    same_day_kind,
 )
 from schemas import (
     ActionType,
@@ -86,17 +88,37 @@ def _still_anomalous(
     before: List[RunMetrics],
     intent: IntentConfig,
     store,
-) -> bool:
-    """Re-run the rule that produced *a* on one post-incident run."""
+) -> Optional[bool]:
+    """Re-run the rule that produced *a* on one post-incident run; None when it can't be judged."""
     ct = a.check_type
+    if ct in (CheckType.volume, CheckType.null_rate, CheckType.distribution):
+        stat_before = same_day_kind(before, post.ts_run, intent)  # the baseline detection used
+        # A statistical rule skips itself on too little same-kind history: that is no proof of recovery.
+        col = a.metric.split(".", 1)[-1]  # null_rate.<col> / distribution.<col>
+        statistical = (ct == CheckType.distribution or a.metric == "row_count"
+                       or (ct == CheckType.null_rate and col not in intent.accepted_null_pct))
+        # Mirror each rule's own skip: null rate and numeric drift need MIN_BASELINE runs that profiled
+        # the column; categorical drift needs MIN_BASELINE runs and one profile of it.
+        if ct == CheckType.null_rate:
+            short = sum(col in h.null_rate for h in stat_before) < config.MIN_BASELINE
+        elif ct == CheckType.distribution and col in post.categorical_dist:
+            short = (len(stat_before) < config.MIN_BASELINE
+                     or not any(col in h.categorical_dist for h in stat_before))
+        elif ct == CheckType.distribution:
+            short = sum(col in h.numeric_stats for h in stat_before) < config.MIN_BASELINE
+        else:
+            short = len(stat_before) < config.MIN_BASELINE
+        if statistical and short:
+            return None  # this run's own day kind can't be judged yet: neither clean nor anomalous
+    before = before[: config.BASELINE_WINDOW]
     if ct == CheckType.freshness:
         found = [check_freshness(post, intent)]
     elif ct == CheckType.volume:
-        found = [check_volume(post, intent, before)]
+        found = [check_volume(post, intent, stat_before)]
     elif ct == CheckType.null_rate:
-        found = check_null_rate(post, intent, before)
+        found = check_null_rate(post, intent, stat_before)
     elif ct == CheckType.distribution:
-        found = check_distribution(post, before, intent.key_columns, intent.criticality)
+        found = check_distribution(post, stat_before, intent.key_columns, intent.criticality)
     elif ct == CheckType.validity and a.metric == "contract.unknown_column":
         # A config typo clears when the contract is fixed, not when the data changes.
         return bool(unknown_columns(intent, store.known_columns(a.dataset)))
@@ -125,12 +147,24 @@ def _still_anomalous(
 
 def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
-    post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k)
+    # Newest first, bounded: a week's worth of k-windows reaches past unjudgeable weekdays.
+    # shortcut: with sub-daily runs the newest k*7 can all be unjudgeable weekdays, so the incident
+    # waits for its own day kind to come round (never closes early); page further back if that delay matters.
+    post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k * 7)
     if len(post) < k:
         return None
-    before = store.get_metrics_before(a.dataset, a.stage, created_at, config.BASELINE_WINDOW,
+    before = store.get_metrics_before(a.dataset, a.stage, created_at, baseline_fetch_n(intent),
                                       baseline_only=True)
-    return not any(_still_anomalous(a, m, before, intent, store) for m in post[:k])
+    # Judge the newest k runs that can be judged: a weekend incident with too few earlier weekdays
+    # is closed by weekend runs, not held open by every weekday in a three-day window.
+    judged: List[bool] = []
+    for m in post:
+        verdict = _still_anomalous(a, m, before, intent, store)
+        if verdict is not None:
+            judged.append(verdict)
+            if len(judged) == k:
+                return not any(judged)
+    return None
 
 
 def check_auto_resolution(

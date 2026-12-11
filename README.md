@@ -380,16 +380,30 @@ below are alert rates, not false-alarm rates (the CSV has an empty `verdict` col
 | Wikimedia stream, 30 × 60 s windows | 30 | 0 | 2,022–3,265 events per window, 0.07–0.25 s to process each. Wikimedia dropped the connection once; the stream resumed from the last event id with no gap and no duplicate alert. |
 | Hurricane Ida replay, 2021-07-25 … 09-08 | 46 | 12 (0.26/day) | **Ida caught on both days**: 1 Sep, complaint mix shifts to Sewer (16%); 2 Sep, volume 15,205 vs ~9,188 expected (both critical). 9 weekend complaint-mix shifts. 1 day with 1.04% of requests closed before they were opened. |
 
+**Weekend baselines** (added after the run above). Weekend noise complaints were the largest group
+of those alerts (15 of 26). NYC 311 now compares a weekend day only with earlier weekend days, and
+a weekday only with weekdays (`weekend_baseline_tz` in the contract). Replaying the same cached
+days into fresh DBs, before and after:
+
+| Replay | Incidents before | After | Weekend incidents before → after |
+|---|---|---|---|
+| 2026-10-08 … 12-06 | 6 | 3 | 3 → 0 |
+| Ida, 2021-07-25 … 09-08 | 11 | 5 | 8 → 1 |
+
+Ida is still caught on 1 and 2 Sep. Two alerts are new: 22 Aug 2021, the Sunday Tropical Storm Henri
+reached NYC (complaint mix and agency shift), and 7 Sep, still about 25% above a normal weekday after
+Ida. A replay has no slow-ingest alerts, so it shows fewer incidents than the live run in the table.
+
 Known limits:
-- **Weekends:** baselines don't know weekdays from weekends, so weekend noise complaints are the
-  largest group of alerts (15 of 26). Comparing each day with the same weekday is the next fix.
+- **Weekend baselines:** a weekend day needs 5 earlier weekend days (about 3 weeks of runs) before
+  its statistical checks run. Public holidays count as weekdays.
 - **Overdue days:** `--watch` records one `late-YYYY-MM-DD` run when a day is still not complete
   at D+4 12:00 NYC. That incident closes after 3 later clean runs, even if D itself arrives later;
   D is still processed when it arrives. A late D is checked against a baseline that includes the
   days after it.
 - **Reproducing the numbers:** downloaded days are cached in `data/real/nyc311/`. A replay from
-  the cache into a fresh DB gives 11 incidents for 2026, not 14: the slow-ingest alerts need a slow
-  download, and the baselines shift slightly without them.
+  the cache into a fresh DB gives the replay numbers above, not the live run's: the slow-ingest
+  alerts need a slow download, and fixes made since 9 Dec changed some checks.
 - **Test faults on past days:** `--fault` on a day that already has 3 later runs in the DB shows as
   resolved at once, because auto-resolution finds those later clean runs. Use a scratch DB copy.
 - **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are

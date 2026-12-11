@@ -525,3 +525,110 @@ def test_ctrl_c_stops_the_watcher_without_a_traceback(monkeypatch, capsys):
     monkeypatch.setattr(memory.store, "MemoryStore", lambda _dir: None)
     assert live.main(["nyc311", "--watch"]) == 130
     assert capsys.readouterr().err.strip() == "Stopped."
+
+
+# ── Weekend baselines ──────────────────────────────────────────────────────
+
+def test_a_day_is_weekend_by_its_nyc_date_not_its_utc_run_clock():
+    from types import SimpleNamespace
+
+    from observability.detection.rules import same_day_kind
+    intent = load_intent("nyc311")
+    runs = [SimpleNamespace(ts_run=rs.day_end_utc(date(2026, 11, d))) for d in range(20, 27)]  # Fri..Thu
+    sat = same_day_kind(runs, rs.day_end_utc(date(2026, 11, 28)), intent)
+    assert [r.ts_run for r in sat] == [rs.day_end_utc(date(2026, 11, d)) for d in (21, 22)]
+    assert len(same_day_kind(runs, rs.day_end_utc(date(2026, 11, 27)), intent)) == 5  # a Friday
+    assert len(same_day_kind(runs, sat[0].ts_run, intent.model_copy(update={"weekend_baseline_tz": None}))) == 7
+
+
+@pytest.mark.parametrize("split, alerts", [(True, False), (False, True)])
+def test_a_normal_weekend_mix_is_not_an_alert_with_weekend_baselines(monkeypatch, split, alerts):
+    def fetch(d):
+        df = rs.nyc311_frame(rows_311(d, 5200, seed=d.toordinal()))
+        if d.weekday() >= 5:  # weekends: a third of requests are noise complaints
+            df.loc[::3, "complaint_type"] = "Noise - Residential"
+        return df, 0
+    monkeypatch.setattr(live, "fetch_day", fetch)
+    store, intent = SentinelStore(":memory:"), load_intent("nyc311")
+    if not split:
+        intent = intent.model_copy(update={"weekend_baseline_tz": None})
+    incidents = [i for k in range(21)  # Mon 2 Nov .. Sun 22 Nov
+                 for i in live.process_311_day(store, intent, date(2026, 11, 2) + timedelta(days=k))]
+    assert any(a.check_type.value == "distribution" for i in incidents for a in i.anomalies) == alerts
+
+
+def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history():
+    from types import SimpleNamespace
+
+    from governance.resolution import _still_anomalous
+    from schemas import Anomaly, CheckType, SeverityLevel
+
+    def run(d, rows):
+        return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw",
+                               ts_run=rs.day_end_utc(date(2026, 11, d)), row_count=rows, null_rate={},
+                               numeric_stats={"x": None} if d in (2, 3) else {},
+                               categorical_dist={"borough": {"A": 0.5, "B": 0.5}} if d in (2, 3, 13) else {})
+
+    def symptom(metric, ct=CheckType.volume):
+        return Anomaly(anomaly_id=metric, run_id="inc", dataset="nyc311", stage="nyc311_raw", metric=metric,
+                       check_type=ct, observed=12000, expected=6000, deviation=4.0,
+                       severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc))
+
+    before = [run(d, 6000) for d in (12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2)]  # 9 weekdays, only 2 weekend days
+    saturday = run(14, 12000)  # inside the contract's bounds, but double the usual weekend
+    intent = load_intent("nyc311")
+    assert _still_anomalous(symptom("row_count"), saturday, before, intent, None) is None  # unjudged, not clean
+    assert not _still_anomalous(symptom("row_count_bounds"), saturday, before, intent, None)  # bounds need no history
+    # 9 earlier weekdays, but only 2 profiled column x: its drift check would be skipped, so not cleared
+    assert _still_anomalous(symptom("distribution.x", CheckType.distribution), run(13, 6000), before, intent,
+                            None) is None
+    # categorical drift needs only one earlier profile, as check_distribution does: an unchanged mix clears
+    assert not _still_anomalous(symptom("distribution.borough", CheckType.distribution), run(13, 6000),
+                                before, intent, None)
+
+    def profiled(d, numeric, categorical):  # column m profiled as a number and/or a category
+        r = run(d, 6000)
+        r.numeric_stats = {"m": None} if numeric else {}
+        r.categorical_dist = {"m": {"A": 1.0}} if categorical else {}
+        return r
+    weekdays, drift_m = (12, 11, 10, 9, 6, 5, 4, 3, 2), symptom("distribution.m", CheckType.distribution)
+    # a categorical run with only numeric history: no categorical comparison is possible
+    assert _still_anomalous(drift_m, profiled(13, False, True), [profiled(d, True, False) for d in weekdays],
+                            intent, None) is None
+    # a numeric run with 4 numeric profiles and 1 categorical: still too few numeric profiles
+    mixed = [profiled(d, i < 4, i == 4) for i, d in enumerate(weekdays)]
+    assert _still_anomalous(drift_m, profiled(13, True, False), mixed, intent, None) is None
+
+
+def test_a_weekend_incident_closes_on_weekend_runs_when_weekdays_lack_history():
+    from types import SimpleNamespace
+
+    from governance.resolution import _anomaly_cleared
+    from schemas import Anomaly, CheckType, SeverityLevel
+
+    def run(d, rows):
+        return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw", null_rate={},
+                               ts_run=rs.day_end_utc(date(2026, 11, 1) + timedelta(days=d - 1)), row_count=rows,
+                               numeric_stats={}, categorical_dist={})
+
+    # before the incident: 6 weekend days (Nov 7/8, 14/15, 21/22) but only 2 weekdays (Nov 19/20)
+    before = [run(d, 9000 + 10 * d) for d in (22, 21, 20, 19, 15, 14, 8, 7)]
+    a = Anomaly(anomaly_id="v", run_id="r22", dataset="nyc311", stage="nyc311_raw", metric="row_count",
+                check_type=CheckType.volume, observed=20000, expected=9000, deviation=6.0,
+                severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc))
+    intent = load_intent("nyc311")
+
+    def cleared(post_days):
+        post = [run(d, 9150) for d in sorted(post_days, reverse=True)]  # normal again, newest first
+        store = SimpleNamespace(get_metrics_after=lambda *_a, limit, **_k: post[:limit],
+                                get_metrics_before=lambda *_a, **_k: before)
+        return _anomaly_cleared(a, before[0].ts_run, intent, store, 3)
+
+    assert cleared(range(23, 28)) is None  # Mon-Fri only: none can be judged, so not yet
+    assert cleared(range(23, 37)) is True  # two weeks of daily runs: the weekend runs close it
+
+
+@pytest.mark.parametrize("zone", ["Mars/Base", "", "America", "a" * 300])
+def test_an_unknown_baseline_zone_fails_at_load(zone):
+    with pytest.raises(ValueError, match="unknown weekend_baseline_tz"):
+        load_intent("nyc311").model_validate({"dataset": "x", "owner": "o", "weekend_baseline_tz": zone})
