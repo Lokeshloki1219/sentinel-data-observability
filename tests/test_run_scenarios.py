@@ -440,3 +440,91 @@ def test_a_typed_phrase_with_an_accent_is_wrong_not_a_crash():
     from governance.policy import confirmation_ok
     from schemas import GateType
     assert confirmation_ok(GateType.typed_confirmation, "abc", "café") is False
+
+
+# ── Gaps found by the PR 1 test review (each fails when its guarded line is removed) ──
+
+def test_08b_backfilled_older_days_do_not_close_an_incident():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(3, 10))
+    _, (inc,) = day(s, 10, fault=DROP)
+    clean_days(s, [0, 1, 2])
+    assert status(s, inc) != IncidentStatus.resolved
+
+
+def test_08c_clean_probes_do_not_close_a_real_incident():
+    s = SentinelStore(":memory:")
+    clean_days(s, range(7))
+    _, (inc,) = day(s, 7, fault=DROP)
+    for d in (8, 9, 10):
+        day(s, d, probe=True)
+    assert status(s, inc) != IncidentStatus.resolved
+
+
+def test_01b_a_repeated_delivery_writes_no_metrics():
+    s = SentinelStore(":memory:")
+    day(s, 0, delivery_id="inv-1")
+    n = s._fetchall("SELECT COUNT(*) FROM run_metrics")[0][0]
+    day(s, 0, delivery_id="inv-1")
+    assert s._fetchall("SELECT COUNT(*) FROM run_metrics")[0][0] == n
+
+
+def test_01c_a_crashed_delivery_can_be_retried(monkeypatch):
+    import orchestrator
+    s = SentinelStore(":memory:")
+    real = orchestrator.run_detection
+
+    def boom(*_a, **_k):
+        raise RuntimeError("crash")
+    monkeypatch.setattr(orchestrator, "run_detection", boom)
+    with pytest.raises(RuntimeError):
+        day(s, 0, delivery_id="inv-1")
+    monkeypatch.setattr(orchestrator, "run_detection", real)
+    day(s, 0, delivery_id="inv-1")
+    assert s.count_runs("transactions") == 1
+    assert s._fetchall("SELECT COUNT(*) FROM run_metrics")[0][0] > 0
+
+
+def test_10b_a_late_placeholder_is_recorded_for_each_day():
+    s = SentinelStore(":memory:")
+    a, b = rs.day_end_utc(date(2026, 12, 5)), rs.day_end_utc(date(2026, 12, 6))
+    assert s.record_run("a", "nyc311", a, delivery_id="late", probe=True) is not None
+    assert s.record_run("b", "nyc311", b, delivery_id="late", probe=True) is not None
+    assert s.record_run("c", "wiki_rc", a, delivery_id="late", probe=True) is not None
+
+
+def test_12d_an_upgraded_rerun_stays_on_its_period_after_a_second_open(tmp_path, monkeypatch):
+    old_db.in_chicago(monkeypatch)
+    path = str(tmp_path / "s.duckdb")
+    s = SentinelStore(path)
+    parent, _ = day(s, 1)
+    m = run_pipeline(1, num_rows=2000)
+    m["reference_now"] += timedelta(minutes=1)
+    process_run(m, s, PAYSIM, reporter=None)
+    s.con.close()
+    old_db.downgrade(path)
+    old_db.sql(path, "UPDATE runs SET rerun_of = ? WHERE run_id = ?", [parent, m["run_id"]])
+    SentinelStore(path).con.close()
+    s = SentinelStore(path)
+    assert s._fetchall("SELECT COUNT(DISTINCT ts_run) FROM run_metrics")[0][0] == 1
+
+
+def test_13b_an_old_demo_fault_day_stays_a_delivery(tmp_path, monkeypatch):
+    old_db.in_chicago(monkeypatch)
+    path = str(tmp_path / "s.duckdb")
+    s = SentinelStore(path)
+    clean_days(s, range(6))
+    rid, _ = day(s, 6, fault=DROP)
+    s.con.close()
+    old_db.downgrade(path)
+    old_db.sql(path, "UPDATE runs SET fault_injected = TRUE WHERE run_id = ?", [rid])
+    run = SentinelStore(path).get_run(rid)
+    assert (run["probe"], run["attempt"]) == (False, 1)
+
+
+def test_21d_a_clean_probe_keeps_the_real_streak():
+    s = SentinelStore(":memory:")
+    day(s, 12)
+    s.set_anomaly_streak("transactions", "raw_transactions", "null_rate.amount", 1, "D12")
+    day(s, 12, probe=True)
+    assert s.get_anomaly_streaks("transactions", "raw_transactions") == {"null_rate.amount": 1}
