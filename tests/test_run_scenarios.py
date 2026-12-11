@@ -536,6 +536,22 @@ def test_14_run_added_by_older_code_is_filled_on_the_next_open(old_311):
     assert run["seq"] and (run["period_end"], run["attempt"]) == (when, 1)
 
 
+def test_14a_a_job_signal_added_by_older_code_gets_its_dataset(old_311):
+    SentinelStore(old_311).con.close()  # upgrade
+    when = rs.day_end_utc(START + timedelta(days=20))
+    data = json.loads(old_db.sql(old_311, "SELECT data FROM run_metrics LIMIT 1")[0][0])
+    data.update(run_id="oldjob", ts_run=when.isoformat())
+    old_db.sql(old_311, "INSERT INTO run_metrics (run_id, dataset, stage, ts_run, data) VALUES (?, ?, ?, ?, ?)",
+               ["oldjob", "nyc311", data["stage"], when, json.dumps(data)])
+    old_db.sql(old_311, "INSERT INTO runs (run_id, dataset, day, fault_injected) VALUES (?, ?, ?, ?)",
+               ["oldjob", "nyc311", (START + timedelta(days=20)).toordinal(), False])
+    old = sig("fetch").model_copy(update={"run_id": "oldjob"})
+    old_db.sql(old_311, "INSERT INTO ops_signals (run_id, job_name, status, data) VALUES (?, ?, ?, ?)",
+               ["oldjob", "fetch", "success", old.model_dump_json(by_alias=True)])  # no dataset: older code
+    s = SentinelStore(old_311)
+    assert [h.run_id for h in s.get_ops_history("nyc311", "fetch", when + timedelta(days=1))] == ["oldjob"]
+
+
 # ── PR 2: signals, external checks, registry ───────────────────────────────
 
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
