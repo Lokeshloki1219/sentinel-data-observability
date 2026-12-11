@@ -158,8 +158,8 @@ def test_08_09_probe_incident_waits_for_new_runs_then_closes_with_the_real_day()
 def test_10_late_delivery_is_recorded_once():
     s = SentinelStore(":memory:")
     end = rs.day_end_utc(date(2026, 12, 5))
-    assert s.record_run("a", "nyc311", end, delivery_id="late", probe=True) is not None
-    assert s.record_run("b", "nyc311", end, delivery_id="late", probe=True) is None
+    assert s.record_run("a", "nyc311", end, delivery_id="late", probe=True) is True
+    assert s.record_run("b", "nyc311", end, delivery_id="late", probe=True) is False
 
 
 def test_15_dst_day_is_not_counted_done_by_the_day_before():
@@ -488,9 +488,9 @@ def test_01c_a_crashed_delivery_can_be_retried(monkeypatch):
 def test_10b_a_late_placeholder_is_recorded_for_each_day():
     s = SentinelStore(":memory:")
     a, b = rs.day_end_utc(date(2026, 12, 5)), rs.day_end_utc(date(2026, 12, 6))
-    assert s.record_run("a", "nyc311", a, delivery_id="late", probe=True) is not None
-    assert s.record_run("b", "nyc311", b, delivery_id="late", probe=True) is not None
-    assert s.record_run("c", "wiki_rc", a, delivery_id="late", probe=True) is not None
+    assert s.record_run("a", "nyc311", a, delivery_id="late", probe=True) is True
+    assert s.record_run("b", "nyc311", b, delivery_id="late", probe=True) is True
+    assert s.record_run("c", "wiki_rc", a, delivery_id="late", probe=True) is True
 
 
 def test_12d_an_upgraded_rerun_stays_on_its_period_after_a_second_open(tmp_path, monkeypatch):

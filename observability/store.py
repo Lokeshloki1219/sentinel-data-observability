@@ -805,10 +805,10 @@ class SentinelStore:
     def record_run(self, run_id: str, dataset: str, period_end: datetime, *,
                    delivery_id: Optional[str] = None, probe: bool = False,
                    fault_injected: bool = False, day: Optional[int] = None,
-                   source: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+                   source: Optional[dict] = None) -> bool:
         """Record a run before it is processed; the only place attempts are decided.
 
-        Returns None when this delivery is already stored (the caller does nothing). A probe
+        Returns False when this delivery is already stored (the caller does nothing). A probe
         (test fault, "late" placeholder) gets no attempt and replaces nothing. Any other run is
         the next attempt of its period: earlier attempts are superseded, and ``rerun_of`` is
         the attempt it replaces. ``seq`` records the processing order.
@@ -817,7 +817,7 @@ class SentinelStore:
         if delivery_id is not None and self._fetchall(
                 "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ?",
                 [dataset, period_end, delivery_id]):
-            return None
+            return False
         attempt, rerun_of = None, None
         if not probe:
             last = self._fetchall(
@@ -833,7 +833,11 @@ class SentinelStore:
              probe, json.dumps(source or {})])
         if rerun_of:
             self._mark_superseded(dataset, period_end)
-        return {"attempt": attempt, "rerun_of": rerun_of, "seq": seq}
+        return True
+
+    def is_probe(self, run_id: str) -> bool:
+        """True for a recorded test fault or "late" placeholder (an unrecorded run is not one)."""
+        return bool((self.get_run(run_id) or {}).get("probe"))
 
     def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         k = ("run_id", "dataset", "day", "fault_injected", "rerun_of", "period_end", "delivery_id",
@@ -853,11 +857,13 @@ class SentinelStore:
             [dataset])
         return rows[0][0] if rows else None
 
-    def has_period(self, dataset: str, start: datetime, end: datetime) -> bool:
-        """True when a delivered (eligible) run's period ends in ``(start, end]``."""
+    def has_period(self, dataset: str, start: datetime, end: Optional[datetime] = None) -> bool:
+        """True when a delivered (eligible) run's period ends in ``(start, end]`` (no end: any later)."""
+        end = to_utc(end) if end is not None else None
         return bool(self._fetchall(
-            f"SELECT 1 FROM runs r WHERE r.dataset = ? AND r.period_end > ? AND r.period_end <= ? "
-            f"AND {_ELIGIBLE} LIMIT 1", [dataset, to_utc(start), to_utc(end)]))
+            f"SELECT 1 FROM runs r WHERE r.dataset = ? AND r.period_end > ? "
+            f"AND (CAST(? AS TIMESTAMPTZ) IS NULL OR r.period_end <= ?) AND {_ELIGIBLE} LIMIT 1",
+            [dataset, to_utc(start), end, end]))
 
     def count_runs(self, dataset: str) -> int:
         """Delivered (eligible) runs of *dataset*."""

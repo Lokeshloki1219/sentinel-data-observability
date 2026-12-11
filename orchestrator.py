@@ -155,15 +155,15 @@ def _process_run(
     probe = bool(manifest.get("probe"))
 
     # ── 0. Run identity: the store alone decides attempts (one transaction with the rest) ──
-    if store.record_run(run_id, dataset, reference_now, delivery_id=manifest.get("delivery_id"),
-                        probe=probe, fault_injected=bool(manifest.get("fault_injected")),
-                        day=manifest.get("day"), source=manifest.get("source")) is None:
+    if not store.record_run(run_id, dataset, reference_now, delivery_id=manifest.get("delivery_id"),
+                            probe=probe, fault_injected=bool(manifest.get("fault_injected")),
+                            day=manifest.get("day"), source=manifest.get("source")):
         logger.info("Delivery %s for %s at %s is already recorded; nothing to do",
                     manifest.get("delivery_id"), dataset, reference_now.isoformat())
         return []
 
     # A delivered run of a later period is stored: this one is a backfill (or a late day).
-    backfill = not probe and store.has_period(dataset, reference_now, datetime.max.replace(tzinfo=timezone.utc))
+    backfill = not probe and store.has_period(dataset, reference_now)
 
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
@@ -227,7 +227,7 @@ def _process_run(
 
     # ── 3. Reason + create incidents (one per run) ──────────────────────────
     stage_order = list(manifest["batches"].keys())
-    open_by_key = _open_incident_index(store, dataset, run_id)
+    open_by_key = _open_incident_index(store, dataset, run_id) if all_anomalies else {}
     incidents: List[Incident] = []
     for group in group_related(all_anomalies, stage_order):
         # A symptom already tracked by an open incident is attached to it —

@@ -223,7 +223,7 @@ def check_auto_resolution(
         store.update_incident(incident)
 
         # A human-written record (wrong diagnosis, manual-fix note) wins; a test run is no example.
-        if memory_store is not None and not (store.get_run(incident.run_id) or {}).get("probe"):
+        if memory_store is not None and not store.is_probe(incident.run_id):
             try:  # best-effort: a memory error must not block the audit entry or later incidents
                 if not memory_store.has_record(incident.incident_id):
                     memory_store.add_record(MemoryRecord(

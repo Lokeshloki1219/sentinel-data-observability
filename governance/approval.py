@@ -207,7 +207,7 @@ def _route_rejection(
     """Route a rejection by its reason code (§7.9)."""
     reason = resolution.reason
     # A probe (test fault, "late" placeholder) must not change how real runs are judged.
-    probe = bool((store.get_run(incident.run_id) or {}).get("probe"))
+    probe = store.is_probe(incident.run_id)
     if probe:
         memory_store = None  # nor become a past example for real diagnoses
 
