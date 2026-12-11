@@ -520,12 +520,14 @@ class SentinelStore:
         """Return the *n* most recent RunMetrics for a (dataset, stage) pair.
 
         Results are ordered newest-first so ``history[0]`` is the latest
-        previous run.  ``baseline_only`` skips runs that raised anomalies.
+        previous run.  Test probes and replaced attempts are left out;
+        ``baseline_only`` also skips runs that raised anomalies.
         """
         rows = self._fetchall(
-            "SELECT data FROM run_metrics WHERE dataset = ? AND stage = ? "
-            + ("AND baseline_ok IS NOT FALSE " if baseline_only else "")
-            + "ORDER BY ts_run DESC LIMIT ?",
+            "SELECT m.data FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id "
+            f"WHERE m.dataset = ? AND m.stage = ? AND {_ELIGIBLE} "
+            + ("AND m.baseline_ok IS NOT FALSE " if baseline_only else "")
+            + "ORDER BY m.ts_run DESC LIMIT ?",
             [dataset, stage, n],
         )
         return [RunMetrics.model_validate_json(row[0]) for row in rows]
@@ -890,11 +892,17 @@ class SentinelStore:
 
     # ── Anomaly streaks (debounce, Section 11) ──────────────────────────────
 
-    def get_anomaly_streaks(self, dataset: str, stage: str) -> dict[str, int]:
-        """Return ``{metric: streak}`` for a (dataset, stage) pair."""
+    def get_anomaly_streaks(self, dataset: str, stage: str,
+                            replacing: Optional[str] = None) -> dict[str, int]:
+        """Return ``{metric: streak}`` for a (dataset, stage) pair.
+
+        *replacing*: the attempt a re-run replaces; its own count is taken back off, so the
+        re-run takes its place instead of counting as the next period.
+        """
         rows = self._fetchall(
-            "SELECT metric, streak FROM anomaly_streaks WHERE dataset = ? AND stage = ?",
-            [dataset, stage],
+            "SELECT metric, streak - CASE WHEN last_run_id = ? THEN 1 ELSE 0 END "
+            "FROM anomaly_streaks WHERE dataset = ? AND stage = ?",
+            [replacing, dataset, stage],
         )
         return {metric: streak for metric, streak in rows}
 

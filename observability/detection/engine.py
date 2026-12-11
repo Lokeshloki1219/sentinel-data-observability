@@ -224,7 +224,11 @@ def debounce(
     # The streak counts consecutive periods; an older period is not next to the stored count.
     # shortcut: backfilled days never build a streak; count per period from stored history
     # if teams need medium alerts on backfills.
-    prior_streaks = {} if backfill else store.get_anomaly_streaks(dataset, stage)
+    # A re-run replaces its period's earlier attempt, so it is not the next period in a row.
+    # shortcut: a clean earlier attempt already cleared the streak, so a failing re-run of it
+    # starts at 1 (fewer alerts, never extra); keep per-period history if that matters.
+    replaces = None if backfill else (store.get_run(anomalies[0].run_id) or {}).get("rerun_of")
+    prior_streaks = {} if backfill else store.get_anomaly_streaks(dataset, stage, replacing=replaces)
     current_metrics = [a.metric for a in anomalies]
     write = not (probe or backfill)
 

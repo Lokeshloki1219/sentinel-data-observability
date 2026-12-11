@@ -303,6 +303,24 @@ def test_21c_a_clean_backfilled_day_keeps_the_latest_count():
     assert "null_rate.amount" not in s.get_anomaly_streaks("transactions", "raw_transactions")
 
 
+def test_21e_a_rerun_takes_its_attempts_place_in_the_streak():
+    s = SentinelStore(":memory:")
+    d10, d11 = reference_now_for_day(10), reference_now_for_day(11)
+    s.record_run("A", "transactions", d10)
+    assert debounce([_medium("A")], [], s) == []
+    s.record_run("B", "transactions", d10)  # the same day re-run, drift still there
+    assert debounce([_medium("B")], [], s) == [], "one bad day, seen twice, is not two in a row"
+    s.record_run("C", "transactions", d11)
+    assert debounce([_medium("C")], [], s), "the next day in a row alerts"
+
+
+def test_22a_probe_metrics_stay_out_of_recent_history():
+    s = SentinelStore(":memory:")
+    real, _ = day(s, 0)
+    day(s, 0, fault=DROP, probe=True)
+    assert {m.run_id for m in s.get_recent_metrics("transactions", "raw_transactions")} == {real}
+
+
 # ── Upgrading files written by older code ──────────────────────────────────
 
 START = date(2026, 11, 1)  # DST ends that day: its NYC midnight is 05:00Z, Chicago 23:00

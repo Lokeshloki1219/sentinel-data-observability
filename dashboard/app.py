@@ -242,7 +242,6 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
     attention = [i for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i)]
     critical = sum(1 for i in attention if _severity(i) == "critical")
     confirming = sum(1 for i in incidents if i.status == IncidentStatus.acted)
-    runs = store.get_recent_run_ids("transactions", 1000)
     intact, _ = verify_audit_chain(store)
     unchained = store.count_unchained_audit_rows()
 
@@ -257,7 +256,7 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
               "#f59e0b" if attention else "#22c55e")
         + kpi("Critical", critical, "among those needing attention", "#ef4444" if critical else "#f1f5f9")
         + kpi("Confirming a fix", confirming, f"waiting for {config.AUTO_RESOLVE_K} clean runs")
-        + kpi("Runs observed", len(runs), "transactions pipeline")
+        + kpi("Runs observed", store.count_runs("transactions"), "transactions pipeline")
         + kpi("Audit log", "Intact" if intact else "BROKEN",
               f"{unchained} older entries not verifiable" if unchained else "hash chain verified on load",
               "#22c55e" if intact else "#ef4444")
