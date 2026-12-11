@@ -383,6 +383,16 @@ def test_21e_a_rerun_takes_its_attempts_place_in_the_streak():
     assert debounce([_medium("C")], [], s), "the next day in a row alerts"
 
 
+def test_21f_a_signals_only_attempt_between_repeats_is_still_one_day():
+    s = SentinelStore(":memory:")
+    d10 = reference_now_for_day(10)
+    s.record_run("A", "transactions", d10)
+    assert debounce([_medium("A")], [], s) == []
+    s.record_run("B", "transactions", d10)  # signals only: no stage detection, streak untouched
+    s.record_run("C", "transactions", d10)  # the first batch again
+    assert debounce([_medium("C")], [], s) == [], "one bad day, seen twice, is not two in a row"
+
+
 def test_22a_probe_metrics_stay_out_of_recent_history():
     s = SentinelStore(":memory:")
     real, _ = day(s, 0)

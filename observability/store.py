@@ -902,12 +902,15 @@ class SentinelStore:
                             replacing: Optional[str] = None) -> dict[str, int]:
         """Return ``{metric: streak}`` for a (dataset, stage) pair.
 
-        *replacing*: the attempt a re-run replaces; its own count is taken back off, so the
-        re-run takes its place instead of counting as the next period.
+        *replacing*: the attempt a re-run replaces. A count left by any attempt of that period is
+        taken back off (also through a signals-only attempt between), so the re-run takes its
+        place instead of counting as the next period.
         """
         rows = self._fetchall(
-            "SELECT metric, streak - CASE WHEN last_run_id = ? THEN 1 ELSE 0 END "
-            "FROM anomaly_streaks WHERE dataset = ? AND stage = ?",
+            "SELECT s.metric, s.streak - CASE WHEN r.period_end = "
+            "(SELECT period_end FROM runs WHERE run_id = ?) THEN 1 ELSE 0 END "
+            "FROM anomaly_streaks s LEFT JOIN runs r ON r.run_id = s.last_run_id "
+            "WHERE s.dataset = ? AND s.stage = ?",
             [replacing, dataset, stage],
         )
         return {metric: streak for metric, streak in rows}
