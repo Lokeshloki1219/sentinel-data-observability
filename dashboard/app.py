@@ -17,6 +17,7 @@ if _root not in sys.path:
 
 import hmac
 import html
+import logging
 import os
 
 import plotly.graph_objects as go
@@ -27,6 +28,7 @@ from plotly.subplots import make_subplots
 from action.executor import ActionExecutor
 from action.preview import preview_action
 from action.registry import ACTION_REGISTRY, get_action, is_blocked
+from action.rerun import make_rerun_fn, rerun_unavailable
 from config import config
 from dashboard.flow_graph import render_flow
 from governance.approval import (
@@ -38,14 +40,14 @@ from governance.approval import (
 )
 from governance.audit import verify_audit_chain
 from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from governance.resolution import check_auto_resolution
-from intent.parser import load_intent
+from governance.resolution import WATCHABLE, check_auto_resolution, unreported
+from intent.parser import load_contract, load_intent
 from memory.store import MemoryStore
 from observability.detection.engine import max_severity
 from observability.store import SentinelStore
 from orchestrator import process_run
 from pipeline.faults import FaultSpec
-from pipeline.flows import run_pipeline, stage_names
+from pipeline.flows import run_pipeline
 from schemas import (
     ActionType,
     DecisionType,
@@ -55,6 +57,8 @@ from schemas import (
     ReasonCode,
     Resolution,
 )
+
+logger = logging.getLogger(__name__)
 
 # Pipeline lineage (stage order + display labels) for the flow graph.
 _STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
@@ -170,6 +174,11 @@ def _e(x) -> str:
     return html.escape(str(x), quote=True)
 
 
+def _or_dash(x) -> str:
+    """A limit for display: "—" only when unset, so a limit of 0 still shows."""
+    return "—" if x is None else str(x)
+
+
 def _pill(text: str, color: str) -> str:
     return (f'<span class="sn-pill" style="background:{color}1f;color:{color};'
             f'border-color:{color}55">{_e(text)}</span>')
@@ -219,29 +228,11 @@ def _operator() -> str:
     return st.session_state.get("operator", "")
 
 
-def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
-    """rerun_job hook: re-execute the pipeline for the run's logical day (no fault)."""
-
-    def rerun(stage: str, run_id: str) -> dict:
-        run = store.get_run(run_id)
-        source = (run or {}).get("source") or {}
-        if source.get("kind") != "demo" or source.get("day") is None:
-            # run_pipeline generates demo data; real days come from scripts/live.py
-            raise RuntimeError("Re-run works only for the demo pipeline; use scripts/live.py for real data")
-        # Same period, so the store records it as the next attempt of the run's day.
-        manifest = run_pipeline(day=int(source["day"]))
-        # No sweep here: approval must first record the executed rerun (fix credit), then sweeps.
-        incs = process_run(manifest, store, load_intent(run["dataset"]),
-                           memory_store=memory_store, reporter=None, auto_resolve=False)
-        return {"new_run_id": manifest["run_id"], "new_incidents": len(incs)}
-
-    return rerun
-
-
 def _render_header(store: SentinelStore, incidents: list[Incident]):
     attention = [i for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i)]
     critical = sum(1 for i in attention if _severity(i) == "critical")
     confirming = sum(1 for i in incidents if i.status == IncidentStatus.acted)
+    runs = store.count_runs()
     intact, _ = verify_audit_chain(store)
     unchained = store.count_unchained_audit_rows()
 
@@ -256,7 +247,7 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
               "#f59e0b" if attention else "#22c55e")
         + kpi("Critical", critical, "among those needing attention", "#ef4444" if critical else "#f1f5f9")
         + kpi("Confirming a fix", confirming, f"waiting for {config.AUTO_RESOLVE_K} clean runs")
-        + kpi("Runs observed", store.count_runs("transactions"), "transactions pipeline")
+        + kpi("Runs observed", runs, "all datasets")
         + kpi("Audit log", "Intact" if intact else "BROKEN",
               f"{unchained} older entries not verifiable" if unchained else "hash chain verified on load",
               "#22c55e" if intact else "#ef4444")
@@ -265,10 +256,13 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
     )
 
 
-def _render_sidebar():
+def _render_sidebar(store: SentinelStore):
     with st.sidebar:
-        intent = load_intent("transactions")
-        st.markdown('<div class="sn-h">Data contract · transactions</div>', unsafe_allow_html=True)
+        datasets = store.contract_datasets() or ["transactions"]
+        dataset = st.selectbox("Dataset", datasets, key="sidebar_dataset",
+                               index=datasets.index("transactions") if "transactions" in datasets else 0)
+        intent = load_contract(store, dataset)
+        st.markdown(f'<div class="sn-h">Data contract · {_e(dataset)}</div>', unsafe_allow_html=True)
         ev = intent.expected_volume
         rules = [
             ("Owner", intent.owner),
@@ -280,7 +274,9 @@ def _render_sidebar():
             ("Ranges", ", ".join(f"{c} {r.min}–{r.max:,.0f}" for c, r in intent.expected_ranges.items()) or "—"),
             ("Unique key", " + ".join(intent.unique_key) or "—"),
             ("Drift watched", ", ".join(intent.key_columns) or "—"),
-            ("Job limits", f"{intent.max_duration_seconds or '—'} s · {intent.max_retries or '—'} retries"),
+            ("Job limits", f"{_or_dash(intent.max_duration_seconds)} s · {_or_dash(intent.max_retries)} retries"
+             + "".join(f"; {j}: {_or_dash(lim.max_duration_seconds)} s · {_or_dash(lim.max_retries)} retries"
+                       for j, lim in intent.job_limits.items())),
         ]
         st.markdown('<div class="sn-side">' + "".join(
             f"<b>{_e(k)}</b> · {_e(v)}<br>" for k, v in rules) + "</div>", unsafe_allow_html=True)
@@ -302,13 +298,13 @@ def main():
     _access_gate()
     store = _get_store()
     memory_store = _get_memory_store()
-    executor = ActionExecutor(store, rerun_fn=_make_rerun_fn(store, memory_store))
+    executor = ActionExecutor(store, rerun_fn=make_rerun_fn(store, memory_store))
 
     try:
         incidents = store.list_incidents(500)
     except Exception:
         incidents = []
-    _render_sidebar()
+    _render_sidebar(store)
     _render_header(store, incidents)
 
     n_att = sum(1 for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i))
@@ -677,6 +673,10 @@ def _render_incident_card(
                 hide_index=True, use_container_width=True,
                 height=min(38 + 35 * len(incident.anomalies), 320),
             )
+            if incident.status in WATCHABLE and (missing := unreported(incident, store)):
+                st.warning(f"No later run reported {', '.join(missing)} (checked the last "
+                           f"{config.AUTO_RESOLVE_K}+ runs), so this incident can't close on its own. "
+                           "If it was renamed or removed, close the incident by hand.")
 
         if incident.status in _DECIDABLE:
             st.markdown('<div class="sn-h">Decision</div>', unsafe_allow_html=True)
@@ -724,8 +724,14 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
     if action_def is None or is_blocked(action_type):
         st.warning(f"`{action_type.value}` is blocked by policy — manual intervention required.")
         return
-    if not executor.is_valid_target(target):
-        st.error(f"Target `{target}` is not a pipeline stage — cannot be approved.")
+    if not executor.is_valid_target(target, incident.run_id):
+        st.error(f"Target `{target}` is not a stage or job of this run — cannot be approved.")
+        return
+    unavailable = rerun_unavailable(store.get_run(incident.run_id)) if action_type == ActionType.rerun_job \
+        else None
+    if unavailable:
+        st.button("✅ Approve & execute", key=f"{key}_approve", disabled=True, help=unavailable)
+        st.caption(unavailable)
         return
 
     preview = preview_action(action_type, target, incident.dataset, run_id=incident.run_id, store=store)
@@ -737,9 +743,11 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
         f"Effect: {preview.estimated_effect}"
     )
     try:
-        gate = evaluate_gate(action_def, load_intent(incident.dataset).criticality)
-    except Exception:
-        gate = action_def.gate
+        gate = evaluate_gate(action_def, load_contract(store, incident.dataset).criticality)
+    except Exception:  # no readable contract: ask for the strongest confirmation, never a weaker one
+        logger.exception("No contract for %s; asking for typed confirmation", incident.dataset)
+        st.warning(f"No readable contract for `{incident.dataset}`, so this action needs typed confirmation.")
+        gate = GateType.blocked if action_def.gate == GateType.blocked else GateType.typed_confirmation
 
     typed = ""
     if gate == GateType.typed_confirmation:
@@ -797,7 +805,7 @@ def _render_resolution_controls(
     with st.expander("✏️ Modify action"):
         types = list(ACTION_REGISTRY.keys())
         m_type = st.selectbox("Action", types, format_func=lambda t: t.value, key=f"{key_prefix}_mtype")
-        stages = list(stage_names(incident.dataset))
+        stages = sorted(executor.allowed(incident.run_id), key=lambda s: (s != incident.stage, s))
         m_target = st.selectbox("Stage", stages,
                                 index=stages.index(incident.stage) if incident.stage in stages else 0,
                                 key=f"{key_prefix}_mtarget")

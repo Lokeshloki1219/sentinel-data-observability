@@ -38,6 +38,7 @@ class JobStatus(str, Enum):
     skipped = "skipped"
     running = "running"
     retrying = "retrying"
+    upstream_failed = "upstream_failed"   # not run because a job it depends on failed
 
 
 class CheckType(str, Enum):
@@ -49,6 +50,15 @@ class CheckType(str, Enum):
     validity = "validity"          # value out of plausible range
     uniqueness = "uniqueness"      # duplicate rows on a key
     operational = "operational"    # job failed/slow/retried (OOM, timeout, …)
+    external = "external"          # a check the team's own tooling ran (e.g. a dbt test)
+
+
+class CheckStatus(str, Enum):
+    pass_ = "pass"
+    fail = "fail"
+    warn = "warn"
+    error = "error"
+    not_run = "not_run"   # skipped: not stored, so it never confirms a recovery
 
 
 class SeverityLevel(str, Enum):
@@ -184,6 +194,12 @@ class RowRule(BaseModel):
     max_violation_pct: float = Field(0.0, ge=0.0, le=1.0)
 
 
+class JobLimits(BaseModel):
+    """Duration / retry limits for one job that is not a data stage (e.g. a fetch task)."""
+    max_duration_seconds: Optional[float] = Field(None, gt=0)
+    max_retries: Optional[int] = Field(None, ge=0)
+
+
 class IntentConfig(BaseModel):
     dataset: str
     owner: str
@@ -199,8 +215,13 @@ class IntentConfig(BaseModel):
     unique_key: List[str] = Field(default_factory=list)                    # uniqueness
     max_duration_seconds: Optional[float] = None                           # operational: timeout
     max_retries: Optional[int] = None                                      # operational: retry storm
+    # Duration, retry and slowness checks apply to data stages and to the jobs named here
+    # (with their own limits); every other job is only checked for failing.
+    job_limits: Dict[str, JobLimits] = Field(default_factory=dict)
     # ── client rules (data contract) ──
-    event_time_column: Optional[str] = None      # explicit freshness column (else `step` / datetime dtype)
+    event_time_column: Optional[str] = None      # explicit freshness column (else a datetime column)
+    # Set when event_time_column counts hours since this moment (PaySim's `step`).
+    event_time_hours_since: Optional[datetime] = None
     row_rules: List[RowRule] = Field(default_factory=list)
     accepted_values: Dict[str, List[Any]] = Field(default_factory=dict)
     mean_ranges: Dict[str, ColumnRange] = Field(default_factory=dict)  # e.g. a label rate
@@ -210,6 +231,10 @@ class IntentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _sane(self):
+        if self.event_time_hours_since is not None:  # a plain date means midnight UTC
+            t = self.event_time_hours_since
+            self.event_time_hours_since = (t.replace(tzinfo=timezone.utc) if t.tzinfo is None
+                                           else t.astimezone(timezone.utc))
         if self.weekend_baseline_tz is not None:  # "" is a typo, not "off": leave the key out for off
             try:
                 ZoneInfo(self.weekend_baseline_tz)  # an unknown zone fails at load, not mid-run
@@ -291,6 +316,14 @@ class OperationalSignals(BaseModel):
     retries: int = 0
     exit_code: Optional[int] = None
     upstream_jobs: List[str] = Field(default_factory=list)
+
+
+class ExternalCheck(BaseModel):
+    """The result of a check the team's own tooling ran (a dbt test, a Great Expectations suite)."""
+    name: str = Field(min_length=1)
+    status: CheckStatus
+    stage: Optional[str] = None   # the stage (model, table) it tested, if any
+    message: str = ""
 
 
 # ── 7.4  Anomaly ──────────────────────────────────────────────────────────

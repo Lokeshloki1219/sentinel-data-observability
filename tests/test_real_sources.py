@@ -320,8 +320,8 @@ def test_empty_first_batch_does_not_break_later_saves():
 def test_quarantine_cascade_stays_inside_its_own_pipeline():
     from action.executor import ActionExecutor
     ex = ActionExecutor(SentinelStore(":memory:"))
-    assert ex._cascade("enriched") == ["enriched", "fraud_scoring_features"]
-    assert ex._cascade("nyc311_raw") == ["nyc311_raw", "nyc311_typed"]
+    assert ex._cascade("enriched", None) == ["enriched", "fraud_scoring_features"]  # unrecorded run
+    assert ex._cascade("nyc311_raw", None) == ["nyc311_raw", "nyc311_typed"]
 
 
 def test_window_must_be_positive():
@@ -341,11 +341,11 @@ def test_report_leaves_out_test_fault_incidents(fake_311, tmp_path):
 
 
 def test_dashboard_rerun_refuses_real_data_runs():
-    from dashboard.app import _make_rerun_fn
+    from action.rerun import make_rerun_fn
     store = SentinelStore(":memory:")
     store.record_run("r311", "nyc311", rs.day_end_utc(date(2026, 12, 1)), source={"kind": "sample"})
     with pytest.raises(RuntimeError, match="demo pipeline"):
-        _make_rerun_fn(store, None)("nyc311_raw", "r311")
+        make_rerun_fn(store, None)("nyc311_raw", "r311")
     assert store.count_runs("nyc311") == 1  # no fake run was added
 
 

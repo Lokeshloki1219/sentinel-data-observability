@@ -52,6 +52,10 @@ unique_key:
   - amount
   - step
 
+# Business time: `step` counts hours since the demo's start (freshness reads it).
+event_time_column: step
+event_time_hours_since: 2024-01-01T00:00:00Z
+
 # Operational SLAs — drive timeout / retry-storm detection.
 max_duration_seconds: 30
 max_retries: 2

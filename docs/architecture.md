@@ -1,8 +1,8 @@
 # Sentinel — Architecture
 
 > These diagrams use [Mermaid](https://mermaid.js.org/), which GitHub renders natively.
-> To produce the `architecture.png` named in the spec, open this file on GitHub (or in
-> VS Code with a Mermaid extension) and export the rendered diagram.
+> The `architecture.png` named in the spec is [docs/architecture.png](architecture.png), with the
+> animated loop in [docs/operating-loop.gif](operating-loop.gif). Both are drawn in Figma.
 
 ## Six-layer reference architecture + data flow
 

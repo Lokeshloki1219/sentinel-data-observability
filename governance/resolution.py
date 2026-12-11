@@ -19,7 +19,7 @@ from config import config
 from governance.audit import log_event
 from intent.parser import unknown_columns
 from memory.embed import build_summary_text
-from observability.detection.operational import check_operational
+from observability.detection.operational import check_operational, is_limited
 from observability.detection.rules import (
     baseline_fetch_n,
     check_distribution,
@@ -34,6 +34,7 @@ from schemas import (
     ActionType,
     Anomaly,
     AuditEvent,
+    CheckStatus,
     CheckType,
     Incident,
     IncidentStatus,
@@ -53,7 +54,7 @@ def _as_aware(dt: datetime) -> datetime:
 
 
 # Statuses eligible for auto-resolution checking (everything non-terminal).
-_WATCHABLE = {
+WATCHABLE = {
     IncidentStatus.open,
     IncidentStatus.acted,
     IncidentStatus.awaiting_approval,
@@ -130,23 +131,44 @@ def _still_anomalous(
         # Recovered when the schema is back to the pre-incident one.  An
         # intentional migration is accepted by a human (not_a_problem) instead.
         return not before or post.schema_hash != before[0].schema_hash
-    elif ct == CheckType.operational:
-        ops = [o for o in store.get_ops_signals(post.run_id) if o.job_name == a.stage]
-        if not ops:
-            return True  # no signal for the job → cannot confirm recovery
-        before_ids = {m.run_id for m in before}
-        history = store.get_ops_for_runs(a.stage, before_ids)
-        if a.metric == "operational.slow" and sum(
-                h.duration_seconds is not None for h in history) < config.MIN_BASELINE:
-            return True  # too little pre-incident history to judge speed: recovery unconfirmed
-        found = check_operational(ops[0], history, a.dataset, intent)
     else:
         return True
     return any(x is not None and x.metric == a.metric for x in found)
 
 
+def _later_results(a: Anomaly, incident: Incident, store, limit: int) -> Optional[list]:
+    """A check's results or a job's signals in the runs after the incident; None for data symptoms."""
+    if a.check_type == CheckType.external:
+        return store.get_checks_after_run(a.dataset, a.metric.removeprefix("external."), incident.run_id,
+                                          incident.created_at, limit=limit)
+    if a.check_type == CheckType.operational:
+        return store.get_ops_after_run(a.dataset, a.stage, incident.run_id, incident.created_at, limit=limit)
+    return None
+
+
 def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
+    if a.check_type == CheckType.external:  # only a later "pass" confirms; not_run is never stored
+        checks = _later_results(a, incident, store, k)
+        return None if len(checks) < k else all(c.status == CheckStatus.pass_ for c in checks)
+    if a.check_type == CheckType.operational:  # judged on the job's later signals, table or not
+        ops = _later_results(a, incident, store, k)
+        if len(ops) < k:
+            return None
+        # A duration symptom (slow, or a timeout measured in seconds rather than by exit code)
+        # clears only on runs that report a duration: no duration is no evidence of speed.
+        by_duration = a.metric == "operational.slow" or (
+            a.metric == "operational.timeout" and not isinstance(a.observed, dict))
+        if by_duration and any(op.duration_seconds is None for op in ops):
+            return None
+        history = store.get_ops_history(a.dataset, a.stage, incident.created_at, config.BASELINE_WINDOW)
+        if a.metric == "operational.slow" and sum(
+                h.duration_seconds is not None for h in history) < config.MIN_BASELINE:
+            return False  # too little pre-incident history to judge speed: recovery unconfirmed
+        recorded = store.run_stages(incident.run_id)  # unknown stages: keep every limit, never clear early
+        limited = recorded is None or is_limited(intent, a.stage, recorded["data"])
+        return not any(x.metric == a.metric for op in ops
+                       for x in check_operational(op, history, a.dataset, intent, limited))
     # Newest first, bounded: a week's worth of k-windows reaches past unjudgeable weekdays.
     # shortcut: with sub-daily runs the newest k*7 can all be unjudgeable weekdays, so the incident
     # waits for its own day kind to come round (never closes early); page further back if that delay matters.
@@ -170,6 +192,25 @@ def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store
     return None
 
 
+def unreported(incident: Incident, store, k: Optional[int] = None) -> List[str]:
+    """The incident's check and job symptoms with no result in the latest k later runs.
+
+    Only a later result can confirm their recovery, so a renamed or removed check or job keeps
+    its incident open: the dashboard says so instead of leaving it waiting in silence.
+    """
+    k = k or config.AUTO_RESOLVE_K
+    latest = store.get_runs_after_run(incident.dataset, incident.run_id, incident.created_at, limit=k)
+    if len(latest) < k:
+        return []
+    # A sustained symptom is attached once per run: ask once per distinct symptom.
+    distinct = {(a.check_type, a.stage, a.metric): a for a in incident.anomalies
+                if a.check_type in (CheckType.external, CheckType.operational)}
+    return sorted({a.metric if a.check_type == CheckType.external else f"job {a.stage}"
+                   for a in distinct.values() if not (
+                       store.has_result_in(latest, check=a.metric.removeprefix("external."))
+                       if a.check_type == CheckType.external else store.has_result_in(latest, job=a.stage))})
+
+
 def check_auto_resolution(
     store,
     memory_store=None,
@@ -191,11 +232,12 @@ def check_auto_resolution(
     resolved_ids: List[str] = []
 
     for incident in store.get_open_incidents():
-        if incident.status not in _WATCHABLE or not incident.anomalies:
+        if incident.status not in WATCHABLE or not incident.anomalies:
             continue
         try:  # one bad incident (e.g. no intent yaml) must not block the sweep
+            # The contract passed in wins for its own dataset; others use the copy their runs stored.
             inc_intent = intent if (intent and intent.dataset == incident.dataset) \
-                else _load_intent_cached(incident.dataset)
+                else store.get_contract(incident.dataset) or _load_intent_cached(incident.dataset)
             # A sustained symptom is attached once per run: judge each (stage, check, metric) once.
             symptoms = {(a.stage, a.check_type, a.metric): a for a in incident.anomalies}
             verdicts = [_anomaly_cleared(a, incident, inc_intent, store, k)

@@ -111,7 +111,7 @@ def _flow_preview(out: Path) -> None:
     fig.savefig(out, dpi=130, facecolor="#0e1117"); plt.close(fig)
 
 
-def make_demo_gif(out: str = "docs/demo.gif", frames: int = 48, fps: int = 16) -> None:
+def make_demo_gif(out: str = "docs/pipeline_flow.gif", frames: int = 48, fps: int = 16) -> None:
     """Programmatic animated demo of the Pipeline Flow (no screen recording).
 
     Data particles stream left->right; downstream of the failed `enriched`
