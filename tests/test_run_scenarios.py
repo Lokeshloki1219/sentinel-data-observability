@@ -863,3 +863,68 @@ def test_27a_a_dismissed_warning_or_error_does_not_hide_a_later_failure():
     assert not rule_suppresses(warn_rule, check(CheckStatus.error))
     assert rule_suppresses(error_rule, check(CheckStatus.error))
     assert not rule_suppresses(error_rule, check(CheckStatus.fail))
+
+def test_24d_a_clean_job_in_another_dataset_does_not_close_the_incident(tmp_path):
+    s = SentinelStore(":memory:")
+    a, b = contract(tmp_path, "a"), contract(tmp_path, "b")
+    (inc,) = obs(s, a, 0, signals=[sig("load", "failed")])
+    for d in (1, 2, 3):
+        obs(s, b, d, signals=[sig("load")])
+    assert status(s, inc) != IncidentStatus.resolved
+    from governance.resolution import unreported
+    assert unreported(inc, s) == []  # b's runs are not a's later runs
+
+def test_27c_a_pass_in_another_dataset_does_not_close_the_check(tmp_path):
+    s = SentinelStore(":memory:")
+    a, b = contract(tmp_path, "a"), contract(tmp_path, "b")
+    (inc,) = obs(s, a, 0, checks=[check("fail")])
+    for d in (1, 2, 3):
+        obs(s, b, d, checks=[check("pass")])
+    assert status(s, inc) != IncidentStatus.resolved
+
+def test_27d_a_failing_check_that_now_warns_or_errors_stays_open(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (inc,) = obs(s, c, 0, checks=[check("fail")])
+    for d, st in ((1, "warn"), (2, "error"), (3, "warn")):
+        obs(s, c, d, checks=[check(st)])
+    assert status(s, inc) != IncidentStatus.resolved
+
+def test_25a_a_limited_job_that_still_times_out_stays_open(tmp_path):
+    s = SentinelStore(":memory:")
+    c = contract(tmp_path, "feed", job_limits={"fetch": {"max_duration_seconds": 60}})
+    (inc,) = obs(s, c, 0, signals=[sig("fetch", duration=120)])
+    for d in (1, 2, 3):
+        obs(s, c, d, signals=[sig("fetch", duration=120)])
+    assert status(s, inc) != IncidentStatus.resolved
+
+def test_26a_a_flagged_job_signal_stays_out_of_the_baseline(tmp_path):
+    s = SentinelStore(":memory:")
+    c = contract(tmp_path, "a", job_limits={"load": {"max_duration_seconds": 50}})
+    obs(s, c, 0, signals=[sig("load", duration=10)])
+    obs(s, c, 1, signals=[sig("load", duration=100)])  # SLA breach
+    hist = s.get_ops_history("a", "load", T0 + timedelta(days=5))
+    assert [h.duration_seconds for h in hist] == [10]
+
+def test_registry_a_probe_does_not_replace_the_stored_contract(tmp_path):
+    s = SentinelStore(":memory:")
+    obs(s, contract(tmp_path, "a", criticality="high"), 0)
+    p = tmp_path / "t"; p.mkdir()
+    obs(s, contract(p, "a", criticality="low"), 1, probe=True)
+    assert s.get_contract("a").criticality.value == "high"
+
+def test_25b_a_jobs_own_limit_overrides_the_dataset_limit(tmp_path):
+    s = SentinelStore(":memory:")
+    c = contract(tmp_path, "feed", max_duration_seconds=30, job_limits={"fetch": {"max_duration_seconds": 600}})
+    assert obs(s, c, 0, signals=[sig("fetch", duration=120)]) == []
+
+def test_26b_a_probe_signal_stays_out_of_the_baseline(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "a", job_limits={"load": {}})
+    obs(s, c, 0, signals=[sig("load", duration=10)], probe=True)
+    assert s.get_ops_history("a", "load", T0 + timedelta(days=5)) == []
+
+
+def test_registry_a_case_variant_of_another_datasets_kept_table_is_refused():
+    s = SentinelStore(":memory:")
+    s.record_run("r1", "a", T0, stages={"data": ["orders"], "signals": [], "kept": True})
+    with pytest.raises(ValueError, match="another dataset"):
+        s.record_run("r2", "b", T0, stages={"data": ["ORDERS"], "signals": [], "kept": True})

@@ -889,7 +889,8 @@ class SentinelStore:
                 self._safe_table(stage)  # kept rows live in a table named after the stage
                 if self._fetchall(
                         "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') AS BOOLEAN) "
-                        "AND list_contains(CAST(json_extract(stages, '$.data') AS VARCHAR[]), ?) LIMIT 1",
+                        "AND list_contains(list_transform(CAST(json_extract(stages, '$.data') AS VARCHAR[]), "
+                        "x -> lower(x)), lower(?)) LIMIT 1",  # table names ignore case
                         [dataset, stage]):
                     raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
                                      "rename the stage or don't keep rows")
