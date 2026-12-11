@@ -285,6 +285,24 @@ def test_22_probe_with_the_drift_alerts_but_leaves_the_streak():
     assert s.get_anomaly_streaks("transactions", "raw_transactions") == {"null_rate.amount": 1}
 
 
+
+def test_21b_a_backfilled_day_neither_reads_nor_moves_the_count():
+    s = SentinelStore(":memory:")
+    assert debounce([_medium("D")], [], s) == []
+    assert debounce([_medium("D-10")], [], s, backfill=True) == [], "no stale alert off the latest day's count"
+    assert s.get_anomaly_streaks("transactions", "raw_transactions") == {"null_rate.amount": 1}
+
+
+def test_21c_a_clean_backfilled_day_keeps_the_latest_count():
+    s = SentinelStore(":memory:")
+    day(s, 12)  # the latest delivered day
+    s.set_anomaly_streak("transactions", "raw_transactions", "null_rate.amount", 1, "D12")
+    day(s, 2)  # an older day, processed afterwards (a backfill)
+    assert s.get_anomaly_streaks("transactions", "raw_transactions") == {"null_rate.amount": 1}
+    day(s, 13)  # the next real day: a clean one breaks the streak as before
+    assert "null_rate.amount" not in s.get_anomaly_streaks("transactions", "raw_transactions")
+
+
 # ── Upgrading files written by older code ──────────────────────────────────
 
 START = date(2026, 11, 1)  # DST ends that day: its NYC midnight is 05:00Z, Chicago 23:00

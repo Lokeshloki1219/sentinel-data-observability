@@ -58,6 +58,7 @@ def run_detection(
     op: Optional[OperationalSignals] = None,
     raw_out: Optional[List[Anomaly]] = None,
     probe: bool = False,
+    backfill: bool = False,
 ) -> List[Anomaly]:
     """Execute the full detection pipeline for one run.
 
@@ -78,6 +79,8 @@ def run_detection(
         with any is kept out of future baselines by the caller.
     probe : bool
         A test or placeholder run: it reads the debounce streaks but never changes them.
+    backfill : bool
+        A run of an older period than one already stored: it neither reads nor changes the streaks.
 
     Returns
     -------
@@ -131,7 +134,7 @@ def run_detection(
 
     if not raw_anomalies:
         # A clean run breaks every streak — debounce means *consecutive* runs.
-        if not probe:
+        if not (probe or backfill):
             store.clear_anomaly_streaks(metrics.dataset, metrics.stage, keep_metrics=[])
         logger.debug(
             "No anomalies detected for %s/%s run=%s",
@@ -150,7 +153,7 @@ def run_detection(
     )
 
     # ── 2. Debounce ────────────────────────────────────────────────────
-    escalated = debounce(raw_anomalies, history, store, probe=probe)
+    escalated = debounce(raw_anomalies, history, store, probe=probe, backfill=backfill)
 
     # ── 3. Suppress ────────────────────────────────────────────────────
     rules = store.get_active_suppressions(metrics.dataset)
@@ -192,6 +195,7 @@ def debounce(
     history: List[RunMetrics],
     store: SentinelStore,
     probe: bool = False,
+    backfill: bool = False,
 ) -> List[Anomaly]:
     """Apply debounce logic to raw anomalies (spec §11).
 
@@ -217,18 +221,22 @@ def debounce(
     stage = anomalies[0].stage
     threshold = config.DEBOUNCE_RUNS
 
-    prior_streaks = store.get_anomaly_streaks(dataset, stage)
+    # The streak counts consecutive periods; an older period is not next to the stored count.
+    # shortcut: backfilled days never build a streak; count per period from stored history
+    # if teams need medium alerts on backfills.
+    prior_streaks = {} if backfill else store.get_anomaly_streaks(dataset, stage)
     current_metrics = [a.metric for a in anomalies]
+    write = not (probe or backfill)
 
-    # Break streaks for metrics that recovered (anomalous before, not now). A probe only reads:
-    # a test run must not change whether a real run's alert fires.
-    if not probe:
+    # Break streaks for metrics that recovered (anomalous before, not now). A probe or backfill only
+    # reads: an off-order run must not change whether the latest run's alert fires.
+    if write:
         store.clear_anomaly_streaks(dataset, stage, keep_metrics=current_metrics)
 
     escalated: List[Anomaly] = []
     for anomaly in anomalies:
         new_streak = prior_streaks.get(anomaly.metric, 0) + 1
-        if not probe:
+        if write:
             store.set_anomaly_streak(
                 dataset, stage, anomaly.metric, new_streak, anomaly.run_id
             )

@@ -162,6 +162,9 @@ def _process_run(
                     manifest.get("delivery_id"), dataset, reference_now.isoformat())
         return []
 
+    # A delivered run of a later period is stored: this one is a backfill (or a late day).
+    backfill = not probe and store.has_period(dataset, reference_now, datetime.max.replace(tzinfo=timezone.utc))
+
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
     current: Dict[str, Any] = {}  # this run's metrics per stage, for the incident context
@@ -182,7 +185,8 @@ def _process_run(
         # The stage's operational signal feeds OOM/timeout/slow/retry detection.
         op_sig = manifest.get("operational_signals", {}).get(stage_name)
         raw: List[Anomaly] = []
-        anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw, probe=probe)
+        anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw, probe=probe,
+                                  backfill=backfill)
         current[stage_name] = metrics
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
