@@ -690,9 +690,9 @@ def test_31_default_observe_run_keeps_no_rows_and_offers_no_quarantine(tmp_path)
     run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
     assert not s._has_table("customers")
     preview = preview_action(ActionType.quarantine_batch, "customers", "shop", run_id=run_id, store=s)
-    assert preview.rows_affected == 0 and "not kept" in preview.description
+    assert preview.rows_affected == 0 and "stored no rows" in preview.description
     res = ActionExecutor(s).execute(ActionType.quarantine_batch, "customers", run_id)
-    assert not res["success"] and "not kept" in res["error"]
+    assert not res["success"] and "stored no rows" in res["error"]
 
 
 def test_registry_any_stage_name_and_targets_from_the_run(tmp_path):

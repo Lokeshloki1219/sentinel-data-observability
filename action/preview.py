@@ -173,7 +173,8 @@ def preview_action(
         from action.executor import rows_not_kept, run_cascade
         if rows_not_kept(store, run_id):
             result.rows_affected = 0
-            result.description += " This run's rows were not kept (keep_rows=False): nothing to quarantine."
+            result.description += (" This run stored no rows (keep_rows off, empty, or not insertable): "
+                                   "nothing to quarantine.")
             return result
         try:
             stages = run_cascade(store, target, run_id)

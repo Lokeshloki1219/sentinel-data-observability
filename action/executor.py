@@ -123,7 +123,7 @@ class ActionExecutor:
     def _execute_quarantine_batch(self, target: str, run_id: str) -> Dict[str, Any]:
         """Atomically move one run's rows of *target* and its downstream stages to quarantine."""
         if rows_not_kept(self._store, run_id):
-            raise RuntimeError(f"Rows of run '{run_id}' were not kept (observe_run keep_rows=False); "
+            raise RuntimeError(f"Run '{run_id}' stored no rows (keep_rows off, empty, or not insertable); "
                                "nothing to quarantine")
         stages = self._cascade(target, run_id)
         moved = self._store.quarantine_rows(stages, run_id)
