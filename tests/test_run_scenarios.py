@@ -804,3 +804,23 @@ def test_21d_a_clean_probe_keeps_the_real_streak():
     s.set_anomaly_streak("transactions", "raw_transactions", "null_rate.amount", 1, "D12")
     day(s, 12, probe=True)
     assert s.get_anomaly_streaks("transactions", "raw_transactions") == {"null_rate.amount": 1}
+
+
+def test_27a_a_dismissed_warning_or_error_does_not_hide_a_later_failure():
+    from governance.suppression import create_suppression_from_incident, rule_suppresses
+    from orchestrator import _check_anomaly
+    from schemas import Incident
+
+    def check(status):
+        return _check_anomaly(ExternalCheck(name="not_null_id", status=status, message=""), "r", "orders")
+    def rule(status):
+        r, = create_suppression_from_incident(
+            Incident.model_construct(incident_id="i", dataset="orders", anomalies=[check(status)]),
+            SentinelStore(":memory:"))
+        return r
+    warn_rule, error_rule = rule(CheckStatus.warn), rule(CheckStatus.error)
+    assert rule_suppresses(warn_rule, check(CheckStatus.warn))
+    assert not rule_suppresses(warn_rule, check(CheckStatus.fail))
+    assert not rule_suppresses(warn_rule, check(CheckStatus.error))
+    assert rule_suppresses(error_rule, check(CheckStatus.error))
+    assert not rule_suppresses(error_rule, check(CheckStatus.fail))

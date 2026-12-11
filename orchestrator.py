@@ -331,7 +331,10 @@ def _check_anomaly(chk: ExternalCheck, run_id: str, dataset: str) -> Anomaly:
         anomaly_id=str(uuid.uuid4()), run_id=run_id, dataset=dataset, stage=chk.stage or "checks",
         metric=f"external.{chk.name}", check_type=CheckType.external,
         observed={"status": chk.status.value, "message": chk.message[:500]}, expected="pass",
-        deviation=1.0, detected_at=datetime.now(timezone.utc),
+        # A dismissed warning (rule 1.5) must not hide a fail (2.0); "could not run" (error) gets the
+        # other sign, so a dismissed broken test never hides its real failures once repaired.
+        deviation={CheckStatus.warn: 1.0, CheckStatus.fail: 2.0, CheckStatus.error: -2.0}[chk.status],
+        detected_at=datetime.now(timezone.utc),
         severity_hint=SeverityLevel.low if chk.status == CheckStatus.warn else SeverityLevel.high)
 
 
