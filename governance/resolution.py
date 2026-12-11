@@ -177,6 +177,29 @@ def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store
     return None
 
 
+def unreported(incident: Incident, store, k: Optional[int] = None) -> List[str]:
+    """The incident's check and job symptoms with no result in any of k or more later runs.
+
+    Only a later result can confirm their recovery, so a renamed or removed check or job keeps
+    its incident open: the dashboard says so instead of leaving it waiting in silence.
+    """
+    k = k or config.AUTO_RESOLVE_K
+    if len(store.get_runs_after_run(incident.dataset, incident.run_id, incident.created_at, limit=k)) < k:
+        return []
+    missing = set()
+    for a in incident.anomalies:
+        if a.check_type == CheckType.external:
+            seen = store.get_checks_after_run(a.dataset, a.metric.removeprefix("external."), incident.run_id,
+                                              incident.created_at, limit=1)
+        elif a.check_type == CheckType.operational:
+            seen = store.get_ops_after_run(a.dataset, a.stage, incident.run_id, incident.created_at, limit=1)
+        else:
+            continue
+        if not seen:
+            missing.add(a.metric if a.check_type == CheckType.external else f"job {a.stage}")
+    return sorted(missing)
+
+
 def check_auto_resolution(
     store,
     memory_store=None,

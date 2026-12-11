@@ -40,7 +40,7 @@ from governance.approval import (
 )
 from governance.audit import verify_audit_chain
 from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from governance.resolution import check_auto_resolution
+from governance.resolution import check_auto_resolution, unreported
 from intent.parser import load_intent
 from memory.store import MemoryStore
 from observability.detection.engine import max_severity
@@ -673,6 +673,10 @@ def _render_incident_card(
                 hide_index=True, use_container_width=True,
                 height=min(38 + 35 * len(incident.anomalies), 320),
             )
+            if incident.status not in _TERMINAL and (missing := unreported(incident, store)):
+                st.warning(f"No later run reported {', '.join(missing)} (checked the last "
+                           f"{config.AUTO_RESOLVE_K}+ runs), so this incident can't close on its own. "
+                           "If it was renamed or removed, close the incident by hand.")
 
         if incident.status in _DECIDABLE:
             st.markdown('<div class="sn-h">Decision</div>', unsafe_allow_html=True)
@@ -694,6 +698,8 @@ def _render_incident_card(
                 + f"<span>Time to resolve <b>{_e(ttr)}</b></span></div>",
                 unsafe_allow_html=True)
 
+
+_TERMINAL = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected}
 
 _DECIDABLE = {
     IncidentStatus.open,

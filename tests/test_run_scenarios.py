@@ -586,6 +586,15 @@ def test_24b_a_dismissed_skipped_job_does_not_hide_its_failures(tmp_path):
     assert not rule_suppresses(skip_rule, job("failed"))
 
 
+def test_24c_a_job_that_stops_reporting_is_flagged(tmp_path):
+    from governance.resolution import unreported
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
+    (inc,) = obs(s, c, 0, signals=[sig("load", "failed")])
+    for d in (1, 2, 3):
+        obs(s, c, d, signals=[sig("other")])
+    assert unreported(inc, s) == ["job load"]
+
+
 def test_24a_upstream_failed_task_alerts(tmp_path):
     s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
     (inc,) = obs(s, c, 0, signals=[sig("fetch", "failed"), sig("build", "upstream_failed", upstream=["fetch"])])
@@ -627,6 +636,20 @@ def test_27_failed_check_closes_only_after_three_passes(tmp_path):
     assert status(s, inc) != IncidentStatus.resolved
     obs(s, c, 4, checks=[check("pass")])
     assert status(s, inc) == IncidentStatus.resolved
+
+
+def test_27b_a_check_that_stops_reporting_is_flagged_not_closed(tmp_path):
+    from governance.resolution import unreported
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (inc,) = obs(s, c, 0, checks=[check("fail")])
+    obs(s, c, 1)
+    obs(s, c, 2)
+    assert unreported(inc, s) == []  # only 2 later runs: still waiting normally
+    obs(s, c, 3)
+    assert unreported(inc, s) == ["external.not_null_id"]
+    assert status(s, inc) != IncidentStatus.resolved
+    obs(s, c, 4, checks=[check("pass")])
+    assert unreported(inc, s) == []
 
 
 def test_27a_check_statuses(tmp_path):

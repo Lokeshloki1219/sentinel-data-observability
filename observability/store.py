@@ -624,6 +624,12 @@ class SentinelStore:
                                "o.run_id", run_id, created_at, limit)
         return [OperationalSignals.model_validate_json(r) for r in rows]
 
+    def get_runs_after_run(self, dataset: str, run_id: str, created_at: datetime,
+                           limit: Optional[int] = None) -> List[str]:
+        """IDs of the eligible runs of *dataset* after the incident run (see :meth:`_after_run`)."""
+        return self._after_run("SELECT r.run_id FROM runs r", "r.dataset = ?", [dataset], "r.period_end",
+                               "r.run_id", run_id, created_at, limit)
+
     def get_checks_after_run(self, dataset: str, name: str, run_id: str, created_at: datetime,
                              limit: Optional[int] = None) -> List[ExternalCheck]:
         """A check's results in the eligible runs after the incident run (see :meth:`_after_run`)."""
