@@ -244,6 +244,27 @@ def test_18d_without_stored_rows_a_quarantine_stays_a_diagnosis():
     assert incs and all(i.status == IncidentStatus.open for i in incs)
 
 
+def test_18e_an_empty_kept_stage_has_nothing_to_quarantine():
+    from schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+
+    class Quarantine:
+        def generate_report(self, ctx):
+            return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
+                                   caused_by=CausedBy.data_source, confidence=0.7,
+                                   suggested_action=SuggestedAction(type=ActionType.quarantine_batch,
+                                                                    target="raw_transactions")), True
+
+    s = SentinelStore(":memory:")
+    for d in range(6):
+        observe_run(s, PAYSIM, period_end=reference_now_for_day(d), keep_rows=True,
+                    stages=run_pipeline(d, num_rows=2000)["batches"], auto_resolve=False)
+    stages = run_pipeline(6, num_rows=2000)["batches"]
+    stages["raw_transactions"] = stages["raw_transactions"].iloc[0:0]  # the stage delivered no rows
+    incs = observe_run(s, PAYSIM, period_end=reference_now_for_day(6), reporter=Quarantine(),
+                       keep_rows=True, stages=stages)
+    assert incs and all(i.status == IncidentStatus.open for i in incs)
+
+
 def test_19_superseded_failed_attempt_is_never_counted():
     s = SentinelStore(":memory:")
     clean_days(s, range(7))

@@ -171,6 +171,7 @@ def _process_run(
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
     current: Dict[str, Any] = {}  # this run's metrics per stage, for the incident context
+    kept: set = set()  # stages whose rows this run stored (what a quarantine can act on)
     for stage_name, batch in manifest["batches"].items():
         metrics = compute_metrics(
             run_id=run_id,
@@ -196,8 +197,9 @@ def _process_run(
         # Anomalous runs stay out of future baselines (no baseline poisoning).
         store.save_metrics(metrics, baseline_ok=not any(a.check_type not in _CONTRACT_CHECKS for a in raw))
         try:
-            if manifest.get("keep_rows", True):  # observe_run keeps no copy of a team's rows by default
+            if manifest.get("keep_rows", True) and not batch.empty:  # observe_run keeps none by default
                 store.save_batch(stage_name, run_id, batch)
+                kept.add(stage_name)
         except Exception as exc:
             # Best-effort: a schema-change fault legitimately can't append to a
             # fixed-schema warehouse table; quarantine simply won't apply there.
@@ -241,7 +243,7 @@ def _process_run(
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
             current=current, allowed_stages=list(manifest["batches"].keys()),
-            rows_kept=manifest.get("keep_rows", True),
+            kept_stages=kept,
             pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
@@ -352,7 +354,7 @@ def _build_incident(
     current: Optional[Dict[str, Any]] = None,
     allowed_stages: Optional[List[str]] = None,
     pipeline_version: str = "",
-    rows_kept: bool = True,
+    kept_stages: frozenset = frozenset(),
 ) -> Incident:
     """Assemble context, run reasoning, and persist one incident (spec §10)."""
     primary = group[0]
@@ -423,8 +425,9 @@ def _build_incident(
     # ── Gate evaluation ─────────────────────────────────────────────────────
     if report is not None and status != IncidentStatus.report_invalid:
         action = report.suggested_action
-        # No stored rows: a quarantine has nothing to act on, so it stays a diagnosis.
-        no_rows = action.type == ActionType.quarantine_batch and not rows_kept
+        # The target's rows weren't stored (none kept, empty, or not insertable): a quarantine
+        # has nothing to act on, so it stays a diagnosis.
+        no_rows = action.type == ActionType.quarantine_batch and action.target not in kept_stages
         if action.type in _NON_ACTIONABLE or is_blocked(action.type) or no_rows:
             incident.status = IncidentStatus.open  # report-only, no action proposed
         else:
