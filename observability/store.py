@@ -820,27 +820,28 @@ class SentinelStore:
         the attempt it replaces. ``seq`` records the processing order.
         """
         period_end = to_utc(period_end)
-        # A probe and a real delivery never share a token: neither may hide the other.
-        if delivery_id is not None and self._fetchall(
-                "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ? "
-                "AND COALESCE(probe, FALSE) = ?", [dataset, period_end, delivery_id, probe]):
-            return False
-        attempt, rerun_of = None, None
-        if not probe:
-            last = self._fetchall(
-                "SELECT run_id, attempt FROM runs WHERE dataset = ? AND period_end = ? "
-                "AND attempt IS NOT NULL ORDER BY attempt DESC LIMIT 1", [dataset, period_end])
-            attempt = last[0][1] + 1 if last else 1
-            rerun_of = last[0][0] if last else None
-        seq = self._fetchall("SELECT COALESCE(MAX(seq), 0) + 1 FROM runs")[0][0]
-        self._execute(
-            "INSERT INTO runs (run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, "
-            "attempt, seq, probe, superseded, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?)",
-            [run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, attempt, seq,
-             probe, json.dumps(source or {})])
-        if rerun_of:
-            self._mark_superseded(dataset, period_end)
-        return True
+        with self.transaction():  # checks and insert as one step (Streamlit threads share a store)
+            # A probe and a real delivery never share a token: neither may hide the other.
+            if delivery_id is not None and self._fetchall(
+                    "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ? "
+                    "AND COALESCE(probe, FALSE) = ?", [dataset, period_end, delivery_id, probe]):
+                return False
+            attempt, rerun_of = None, None
+            if not probe:
+                last = self._fetchall(
+                    "SELECT run_id, attempt FROM runs WHERE dataset = ? AND period_end = ? "
+                    "AND attempt IS NOT NULL ORDER BY attempt DESC LIMIT 1", [dataset, period_end])
+                attempt = last[0][1] + 1 if last else 1
+                rerun_of = last[0][0] if last else None
+            seq = self._fetchall("SELECT COALESCE(MAX(seq), 0) + 1 FROM runs")[0][0]
+            self._execute(
+                "INSERT INTO runs (run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, "
+                "attempt, seq, probe, superseded, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?)",
+                [run_id, dataset, day, fault_injected, rerun_of, period_end, delivery_id, attempt, seq,
+                 probe, json.dumps(source or {})])
+            if rerun_of:
+                self._mark_superseded(dataset, period_end)
+            return True
 
     def is_probe(self, run_id: str) -> bool:
         """True for a recorded test fault or "late" placeholder (an unrecorded run is not one)."""

@@ -163,6 +163,15 @@ def test_10_late_delivery_is_recorded_once():
     assert s.record_run("b", "nyc311", end, delivery_id="late", probe=True) is False
 
 
+def test_10a_threads_recording_one_period_get_distinct_attempts():
+    from concurrent.futures import ThreadPoolExecutor
+    s = SentinelStore(":memory:")
+    end = reference_now_for_day(3)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda k: s.record_run(f"r{k}", "transactions", end), range(16)))
+    assert sorted(r[0] for r in s._fetchall("SELECT attempt FROM runs")) == list(range(1, 17))
+
+
 def test_15_dst_day_is_not_counted_done_by_the_day_before():
     s = SentinelStore(":memory:")
     s.record_run("r", "nyc311", rs.day_end_utc(date(2027, 3, 13)))

@@ -27,12 +27,14 @@ def in_chicago(monkeypatch, zone: str = ZONE) -> None:
 def downgrade(path: str) -> None:
     """Rewrite *path* the way older code stored it: local-time TIMESTAMPs, no run identity."""
     con = duckdb.connect(path)
-    for table, column, _ in _TZ_COLUMNS:
-        con.execute(f"ALTER TABLE {table} ALTER {column} SET DATA TYPE TIMESTAMP USING CAST({column} AS TIMESTAMP)")
-    con.execute("DROP INDEX IF EXISTS runs_attempt")
-    for column in NEW_RUN_COLUMNS:
-        con.execute(f"ALTER TABLE runs DROP COLUMN {column}")
-    con.close()
+    try:
+        for table, column, _ in _TZ_COLUMNS:
+            con.execute(f"ALTER TABLE {table} ALTER {column} SET DATA TYPE TIMESTAMP USING CAST({column} AS TIMESTAMP)")
+        con.execute("DROP INDEX IF EXISTS runs_attempt")
+        for column in NEW_RUN_COLUMNS:
+            con.execute(f"ALTER TABLE runs DROP COLUMN {column}")
+    finally:
+        con.close()
 
 
 def sql(path: str, statement: str, params=None) -> list:
