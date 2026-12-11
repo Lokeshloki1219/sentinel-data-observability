@@ -323,17 +323,21 @@ class SentinelStore:
         self._fill_old_stages()
 
     def _fill_old_stages(self) -> None:
-        """Runs recorded before stages were: a built-in pipeline's stages with rows kept, else
-        the stages the run has metrics for, rows not kept (observe_run's default)."""
-        from pipeline.flows import PIPELINES  # lazy: only old files need it
-        for run_id, dataset in self._fetchall("SELECT run_id, dataset FROM runs WHERE stages IS NULL"):
-            built_in = dataset in PIPELINES
-            data = [n for n, _, _ in PIPELINES[dataset]] if built_in else [s for (s,) in self._fetchall(
-                "SELECT DISTINCT stage FROM run_metrics WHERE run_id = ? ORDER BY stage", [run_id])]
+        """Runs recorded before stages were: the stages the run has metrics for, in the order it
+        wrote them, and "kept" only where its rows are really in those stages' tables."""
+        for (run_id,) in self._fetchall("SELECT run_id FROM runs WHERE stages IS NULL"):
+            data = [s for (s,) in self._fetchall(
+                "SELECT stage FROM run_metrics WHERE run_id = ? GROUP BY stage ORDER BY MIN(rowid)", [run_id])]
             jobs = [j for (j,) in self._fetchall("SELECT job_name FROM ops_signals WHERE run_id = ? "
                                                  "ORDER BY job_name", [run_id]) if j not in data]
-            self._execute("UPDATE runs SET stages = ? WHERE run_id = ?",
-                          [json.dumps({"data": data, "signals": jobs, "kept": built_in}), run_id])
+            self._execute("UPDATE runs SET stages = ? WHERE run_id = ?", [json.dumps(
+                {"data": data, "signals": jobs, "kept": any(self._kept_rows(s, run_id) for s in data)}), run_id])
+
+    def _kept_rows(self, stage: str, run_id: str) -> bool:
+        try:
+            return self.count_batch_rows(stage, run_id) > 0
+        except ValueError:  # not a usable table name: no rows were ever kept under it
+            return False
 
     def _fill_old_runs(self) -> None:
         """Give runs recorded by older code (``seq IS NULL``) their period, attempt and order."""
@@ -638,6 +642,15 @@ class SentinelStore:
                                "c.run_id", run_id, created_at, limit)
         return [ExternalCheck.model_validate_json(r) for r in rows]
 
+    def has_result_in(self, run_ids: List[str], *, check: Optional[str] = None,
+                      job: Optional[str] = None) -> bool:
+        """Whether the check *check* (or the job *job*) reported in any of *run_ids*."""
+        table, column, name = ("check_results", "name", check) if check is not None else (
+            "ops_signals", "job_name", job)
+        return bool(run_ids) and bool(self._fetchall(
+            f"SELECT 1 FROM {table} WHERE {column} = ? AND list_contains(?, run_id) LIMIT 1",
+            [name, list(run_ids)]))
+
     def save_check_result(self, run_id: str, dataset: str, check: ExternalCheck) -> None:
         self._execute("INSERT INTO check_results (run_id, dataset, name, status, data) VALUES (?, ?, ?, ?, ?)",
                       [run_id, dataset, check.name, check.status.value, check.model_dump_json()])
@@ -886,6 +899,12 @@ class SentinelStore:
         """
         period_end = to_utc(period_end)
         with self.transaction():  # checks and insert as one step (Streamlit threads share a store)
+            # A probe and a real delivery never share a token: neither may hide the other.
+            # Asked first: a stored delivery replayed is a no-op even if its tables changed hands.
+            if delivery_id is not None and self._fetchall(
+                    "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ? "
+                    "AND COALESCE(probe, FALSE) = ?", [dataset, period_end, delivery_id, probe]):
+                return False
             if stages and stages.get("kept"):
                 for stage in stages["data"]:
                     self._safe_table(stage)  # kept rows live in a table named after the stage
@@ -896,11 +915,6 @@ class SentinelStore:
                             [dataset, stage]):
                         raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
                                          "rename the stage or don't keep rows")
-            # A probe and a real delivery never share a token: neither may hide the other.
-            if delivery_id is not None and self._fetchall(
-                    "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ? "
-                    "AND COALESCE(probe, FALSE) = ?", [dataset, period_end, delivery_id, probe]):
-                return False
             attempt, rerun_of = None, None
             if not probe:
                 last = self._fetchall(

@@ -155,6 +155,12 @@ def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store
         ops = _later_results(a, incident, store, k)
         if len(ops) < k:
             return None
+        # A duration symptom (slow, or a timeout measured in seconds rather than by exit code)
+        # clears only on runs that report a duration: no duration is no evidence of speed.
+        by_duration = a.metric == "operational.slow" or (
+            a.metric == "operational.timeout" and not isinstance(a.observed, dict))
+        if by_duration and any(op.duration_seconds is None for op in ops):
+            return None
         history = store.get_ops_history(a.dataset, a.stage, incident.created_at, config.BASELINE_WINDOW)
         if a.metric == "operational.slow" and sum(
                 h.duration_seconds is not None for h in history) < config.MIN_BASELINE:
@@ -187,19 +193,22 @@ def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store
 
 
 def unreported(incident: Incident, store, k: Optional[int] = None) -> List[str]:
-    """The incident's check and job symptoms with no result in any of k or more later runs.
+    """The incident's check and job symptoms with no result in the latest k later runs.
 
     Only a later result can confirm their recovery, so a renamed or removed check or job keeps
     its incident open: the dashboard says so instead of leaving it waiting in silence.
     """
     k = k or config.AUTO_RESOLVE_K
-    if len(store.get_runs_after_run(incident.dataset, incident.run_id, incident.created_at, limit=k)) < k:
+    latest = store.get_runs_after_run(incident.dataset, incident.run_id, incident.created_at, limit=k)
+    if len(latest) < k:
         return []
     # A sustained symptom is attached once per run: ask once per distinct symptom.
     distinct = {(a.check_type, a.stage, a.metric): a for a in incident.anomalies
                 if a.check_type in (CheckType.external, CheckType.operational)}
     return sorted({a.metric if a.check_type == CheckType.external else f"job {a.stage}"
-                   for a in distinct.values() if not _later_results(a, incident, store, 1)})
+                   for a in distinct.values() if not (
+                       store.has_result_in(latest, check=a.metric.removeprefix("external."))
+                       if a.check_type == CheckType.external else store.has_result_in(latest, job=a.stage))})
 
 
 def check_auto_resolution(

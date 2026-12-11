@@ -175,7 +175,8 @@ def _process_run(
     probe = bool(manifest.get("probe"))
     signals: Dict[str, OperationalSignals] = manifest.get("operational_signals", {})
     data_stages = list(manifest["batches"])
-    jobs = [j for j in _job_order(signals.values()) if j not in data_stages]  # jobs with no data stage
+    stage_order = _stage_order(data_stages, signals.values())  # upstream jobs before what they feed
+    jobs = [j for j in stage_order if j not in data_stages]  # jobs with no data stage
     keep_rows = manifest.get("keep_rows", True)
 
     # ── 0. Run identity: the store alone decides attempts (one transaction with the rest) ──
@@ -276,7 +277,6 @@ def _process_run(
         store.save_ops_signals(op_sig, dataset, baseline_ok=op_sig.job_name not in flagged)
 
     # ── 3. Reason + create incidents (one per run) ──────────────────────────
-    stage_order = data_stages + jobs
     open_by_key = _open_incident_index(store, dataset, run_id) if all_anomalies else {}
     incidents: List[Incident] = []
     for group in group_related(all_anomalies, stage_order):
@@ -311,20 +311,31 @@ def _process_run(
     return incidents
 
 
-def _job_order(signals) -> List[str]:
-    """Job names with each job after the jobs it depends on (``upstream_jobs``)."""
-    by_name = {s.job_name: s for s in signals}
+def _stage_order(data_stages: List[str], signals) -> List[str]:
+    """Data stages and jobs, each after what it depends on (``upstream_jobs``), else as given.
+
+    Unknown dependencies are ignored and a cycle is cut where it closes. Iterative, so a long
+    chain of jobs can't hit Python's recursion limit.
+    """
+    ups = {s.job_name: s.upstream_jobs for s in signals}
+    known = set(data_stages) | set(ups)
     order: List[str] = []
-
-    def visit(job: str, path: tuple = ()) -> None:
-        if job in order or job not in by_name or job in path:
-            return
-        for up in by_name[job].upstream_jobs:
-            visit(up, path + (job,))
-        order.append(job)
-
-    for job in by_name:
-        visit(job)
+    done: set = set()
+    for root in dict.fromkeys([*data_stages, *ups]):
+        if root in done:
+            continue
+        stack, path = [(root, iter(ups.get(root, ())))], {root}
+        while stack:
+            node, deps = stack[-1]
+            dep = next((d for d in deps if d in known and d not in done and d not in path), None)
+            if dep is None:
+                stack.pop()
+                path.discard(node)
+                done.add(node)
+                order.append(node)
+            else:
+                path.add(dep)
+                stack.append((dep, iter(ups.get(dep, ()))))
     return order
 
 

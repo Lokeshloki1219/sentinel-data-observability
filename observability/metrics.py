@@ -191,7 +191,7 @@ def _compute_event_time_max(batch: pd.DataFrame, column: Optional[str] = None,
             return None
         if hours_since is not None:
             hours = pd.to_numeric(batch[column], errors="coerce").dropna()
-            return None if hours.empty else hours_since + timedelta(hours=int(hours.max()))
+            return None if hours.empty else hours_since + timedelta(hours=float(hours.max()))
         parsed = pd.to_datetime(batch[column], errors="coerce", utc=True).max()
         return parsed.to_pydatetime() if pd.notna(parsed) else None
 

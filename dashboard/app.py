@@ -174,6 +174,11 @@ def _e(x) -> str:
     return html.escape(str(x), quote=True)
 
 
+def _or_dash(x) -> str:
+    """A limit for display: "—" only when unset, so a limit of 0 still shows."""
+    return "—" if x is None else str(x)
+
+
 def _pill(text: str, color: str) -> str:
     return (f'<span class="sn-pill" style="background:{color}1f;color:{color};'
             f'border-color:{color}55">{_e(text)}</span>')
@@ -269,8 +274,8 @@ def _render_sidebar(store: SentinelStore):
             ("Ranges", ", ".join(f"{c} {r.min}–{r.max:,.0f}" for c, r in intent.expected_ranges.items()) or "—"),
             ("Unique key", " + ".join(intent.unique_key) or "—"),
             ("Drift watched", ", ".join(intent.key_columns) or "—"),
-            ("Job limits", f"{intent.max_duration_seconds or '—'} s · {intent.max_retries or '—'} retries"
-             + "".join(f"; {j}: {lim.max_duration_seconds or '—'} s · {lim.max_retries or '—'} retries"
+            ("Job limits", f"{_or_dash(intent.max_duration_seconds)} s · {_or_dash(intent.max_retries)} retries"
+             + "".join(f"; {j}: {_or_dash(lim.max_duration_seconds)} s · {_or_dash(lim.max_retries)} retries"
                        for j, lim in intent.job_limits.items())),
         ]
         st.markdown('<div class="sn-side">' + "".join(

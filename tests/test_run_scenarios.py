@@ -975,3 +975,65 @@ def test_registry_a_run_that_stored_no_rows_claims_no_table(tmp_path):
     obs(s, contract(tmp_path, "a"), 0, stages={"orders": pd.DataFrame()}, keep_rows=True)
     assert s.run_stages(s.get_runs_after_run("a", "none", T0 - timedelta(days=1))[0])["kept"] is False
     obs(s, contract(tmp_path, "b"), 0, stages={"orders": pd.DataFrame({"x": [1]})}, keep_rows=True)
+
+
+# ── CodeRabbit's review of PR 2 (each fails when its fix is removed) ──
+
+def test_cr_fractional_hours_since_keep_their_minutes(tmp_path):
+    from observability.metrics import compute_metrics
+    c = load_intent(contract(tmp_path, "x", event_time_column="step",
+                             event_time_hours_since="2024-01-01T00:00:00Z"))
+    m = compute_metrics("r", "x", "s", pd.DataFrame({"step": [1.75]}), [], T0, intent=c)
+    assert m.event_time_max == datetime(2024, 1, 1, 1, 45, tzinfo=timezone.utc)
+
+
+def test_cr_a_duration_timeout_does_not_close_on_runs_without_a_duration(tmp_path):
+    s = SentinelStore(":memory:")
+    c = contract(tmp_path, "jobs", job_limits={"load": {"max_duration_seconds": 50}})
+    (inc,) = obs(s, c, 0, signals=[sig("load", duration=100.0)])
+    assert inc.anomalies[0].metric == "operational.timeout"
+    for d in (1, 2, 3):
+        obs(s, c, d, signals=[sig("load", duration=None)])
+    assert status(s, inc) != IncidentStatus.resolved
+
+
+def test_cr_a_check_that_reported_once_then_stopped_is_unreported(tmp_path):
+    from governance.resolution import unreported
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (inc,) = obs(s, c, 0, checks=[check("fail")])
+    obs(s, c, 1, checks=[check("pass")])
+    for d in (2, 3, 4):
+        obs(s, c, d, signals=[sig("load")])
+    assert unreported(s.get_incident(inc.incident_id), s) == ["external.not_null_id"]
+
+
+def test_cr_an_old_run_keeps_its_stage_order_and_is_kept_where_its_rows_are(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    obs(s, c, 0, stages={"zeta": pd.DataFrame({"id": [1]}), "alpha": pd.DataFrame({"id": [2]})},
+        keep_rows=True)
+    s._execute("UPDATE runs SET stages = NULL")  # as written before stages were recorded
+    s._fill_old_stages()
+    run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
+    assert s.run_stages(run_id) == {"data": ["zeta", "alpha"], "signals": [], "kept": True}
+
+
+def test_cr_a_replayed_delivery_is_a_no_op_after_its_table_changed_hands(tmp_path):
+    s, a = SentinelStore(":memory:"), contract(tmp_path, "a")
+    obs(s, a, 0, delivery_id="d1", stages={"orders": pd.DataFrame()}, keep_rows=True)  # stores no rows
+    obs(s, contract(tmp_path, "b"), 0, stages={"orders": pd.DataFrame({"x": [1]})}, keep_rows=True)
+    assert obs(s, a, 0, delivery_id="d1", stages={"orders": pd.DataFrame()}, keep_rows=True) == []
+
+
+def test_cr_an_upstream_job_names_the_incident_over_the_stage_it_feeds(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (inc,) = obs(s, c, 0, stages={"build": pd.DataFrame({"id": [1]})},
+                 signals=[sig("build", "upstream_failed", upstream=["fetch"]), sig("fetch", "failed")])
+    assert inc.stage == "fetch"
+
+
+def test_cr_a_long_job_chain_and_a_cycle_are_ordered_without_recursion():
+    from orchestrator import _stage_order
+    chain = [sig(f"j{i}", upstream=[f"j{i + 1}"]) for i in range(1100)]
+    order = _stage_order([], chain)
+    assert len(order) == 1100 and order[0] == "j1099" and order[-1] == "j0"
+    assert sorted(_stage_order([], [sig("a", upstream=["b"]), sig("b", upstream=["a"])])) == ["a", "b"]
