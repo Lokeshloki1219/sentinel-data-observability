@@ -908,7 +908,8 @@ def test_26a_a_flagged_job_signal_stays_out_of_the_baseline(tmp_path):
 def test_registry_a_probe_does_not_replace_the_stored_contract(tmp_path):
     s = SentinelStore(":memory:")
     obs(s, contract(tmp_path, "a", criticality="high"), 0)
-    p = tmp_path / "t"; p.mkdir()
+    p = tmp_path / "t"
+    p.mkdir()
     obs(s, contract(p, "a", criticality="low"), 1, probe=True)
     assert s.get_contract("a").criticality.value == "high"
 
