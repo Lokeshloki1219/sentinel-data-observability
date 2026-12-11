@@ -88,8 +88,8 @@ def _still_anomalous(
     before: List[RunMetrics],
     intent: IntentConfig,
     store,
-) -> bool:
-    """Re-run the rule that produced *a* on one post-incident run."""
+) -> Optional[bool]:
+    """Re-run the rule that produced *a* on one post-incident run; None when it can't be judged."""
     ct = a.check_type
     if ct in (CheckType.volume, CheckType.null_rate, CheckType.distribution):
         stat_before = same_day_kind(before, post.ts_run, intent)  # the baseline detection used
@@ -109,7 +109,7 @@ def _still_anomalous(
         else:
             short = len(stat_before) < config.MIN_BASELINE
         if statistical and short:
-            return True
+            return None  # this run's own day kind can't be judged yet: neither clean nor anomalous
     before = before[: config.BASELINE_WINDOW]
     if ct == CheckType.freshness:
         found = [check_freshness(post, intent)]
@@ -147,12 +147,21 @@ def _still_anomalous(
 
 def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
-    post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k)
+    post = store.get_metrics_after(a.dataset, a.stage, created_at)  # newest first
     if len(post) < k:
         return None
     before = store.get_metrics_before(a.dataset, a.stage, created_at, baseline_fetch_n(intent),
                                       baseline_only=True)
-    return not any(_still_anomalous(a, m, before, intent, store) for m in post[:k])
+    # Judge the newest k runs that can be judged: a weekend incident with too few earlier weekdays
+    # is closed by weekend runs, not held open by every weekday in a three-day window.
+    judged: List[bool] = []
+    for m in post:
+        verdict = _still_anomalous(a, m, before, intent, store)
+        if verdict is not None:
+            judged.append(verdict)
+            if len(judged) == k:
+                return not any(judged)
+    return None
 
 
 def check_auto_resolution(

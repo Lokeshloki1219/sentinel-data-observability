@@ -577,10 +577,11 @@ def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history()
     before = [run(d, 6000) for d in (12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2)]  # 9 weekdays, only 2 weekend days
     saturday = run(14, 12000)  # inside the contract's bounds, but double the usual weekend
     intent = load_intent("nyc311")
-    assert _still_anomalous(symptom("row_count"), saturday, before, intent, None)  # unjudged, not clean
+    assert _still_anomalous(symptom("row_count"), saturday, before, intent, None) is None  # unjudged, not clean
     assert not _still_anomalous(symptom("row_count_bounds"), saturday, before, intent, None)  # bounds need no history
     # 9 earlier weekdays, but only 2 profiled column x: its drift check would be skipped, so not cleared
-    assert _still_anomalous(symptom("distribution.x", CheckType.distribution), run(13, 6000), before, intent, None)
+    assert _still_anomalous(symptom("distribution.x", CheckType.distribution), run(13, 6000), before, intent,
+                            None) is None
     # categorical drift needs only one earlier profile, as check_distribution does: an unchanged mix clears
     assert not _still_anomalous(symptom("distribution.borough", CheckType.distribution), run(13, 6000),
                                 before, intent, None)
@@ -593,10 +594,38 @@ def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history()
     weekdays, drift_m = (12, 11, 10, 9, 6, 5, 4, 3, 2), symptom("distribution.m", CheckType.distribution)
     # a categorical run with only numeric history: no categorical comparison is possible
     assert _still_anomalous(drift_m, profiled(13, False, True), [profiled(d, True, False) for d in weekdays],
-                            intent, None)
+                            intent, None) is None
     # a numeric run with 4 numeric profiles and 1 categorical: still too few numeric profiles
     mixed = [profiled(d, i < 4, i == 4) for i, d in enumerate(weekdays)]
-    assert _still_anomalous(drift_m, profiled(13, True, False), mixed, intent, None)
+    assert _still_anomalous(drift_m, profiled(13, True, False), mixed, intent, None) is None
+
+
+def test_a_weekend_incident_closes_on_weekend_runs_when_weekdays_lack_history():
+    from types import SimpleNamespace
+
+    from governance.resolution import _anomaly_cleared
+    from schemas import Anomaly, CheckType, SeverityLevel
+
+    def run(d, rows):
+        return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw", null_rate={},
+                               ts_run=rs.day_end_utc(date(2026, 11, 1) + timedelta(days=d - 1)), row_count=rows,
+                               numeric_stats={}, categorical_dist={})
+
+    # before the incident: 6 weekend days (Nov 7/8, 14/15, 21/22) but only 2 weekdays (Nov 19/20)
+    before = [run(d, 9000 + 10 * d) for d in (22, 21, 20, 19, 15, 14, 8, 7)]
+    a = Anomaly(anomaly_id="v", run_id="r22", dataset="nyc311", stage="nyc311_raw", metric="row_count",
+                check_type=CheckType.volume, observed=20000, expected=9000, deviation=6.0,
+                severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc))
+    intent = load_intent("nyc311")
+
+    def cleared(post_days):
+        post = [run(d, 9150) for d in sorted(post_days, reverse=True)]  # normal again, newest first
+        store = SimpleNamespace(get_metrics_after=lambda *_a, **_k: post,
+                                get_metrics_before=lambda *_a, **_k: before)
+        return _anomaly_cleared(a, before[0].ts_run, intent, store, 3)
+
+    assert cleared(range(23, 28)) is None  # Mon-Fri only: none can be judged, so not yet
+    assert cleared(range(23, 37)) is True  # two weeks of daily runs: the weekend runs close it
 
 
 def test_an_unknown_baseline_zone_fails_at_load():
