@@ -648,6 +648,19 @@ def test_27_failed_check_closes_only_after_three_passes(tmp_path):
     assert status(s, inc) == IncidentStatus.resolved
 
 
+def test_observe_run_gives_the_llm_report_its_code_version(tmp_path):
+    seen = []
+
+    class Reporter:
+        def generate_report(self, ctx):
+            seen.append(ctx.code_version)
+            return None, False
+
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    obs(s, c, 0, checks=[check("fail")], reporter=Reporter(), code_version="abc123")
+    assert seen == ["abc123"]
+
+
 def test_27b_a_check_that_stops_reporting_is_flagged_not_closed(tmp_path):
     from sentinel.governance.resolution import unreported
     s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")

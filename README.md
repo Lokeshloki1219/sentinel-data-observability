@@ -158,6 +158,49 @@ whole loop with rules. The extras add `memory` (similar past incidents), `llm` (
 pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
 ```
 
+### Use Sentinel in your own pipeline
+
+Write one data contract per dataset. Sentinel checks only what it declares, plus statistical
+drift once a dataset has history:
+
+```yaml
+# contracts/orders.yaml  (Sentinel looks in contracts/ in the folder it runs from)
+dataset: orders
+owner: data-team
+criticality: high
+accepted_null_pct: {customer_id: 0.01}
+expected_ranges: {amount: {min: 0, max: 100000}}
+```
+
+At the end of each pipeline run, tell Sentinel what the run produced:
+
+```python
+from datetime import datetime, timezone
+
+import pandas as pd
+
+from sentinel import ExternalCheck, JobStatus, OperationalSignals, SentinelStore, observe_run
+
+store = SentinelStore("data/sentinel.duckdb")  # Sentinel's own results
+orders = pd.DataFrame({"order_id": [1, 2, 3], "customer_id": [10, None, 12], "amount": [9.5, 20.0, -1.0]})
+
+incidents = observe_run(
+    store, "orders",  # contracts/orders.yaml
+    period_end=datetime(2026, 12, 10, tzinfo=timezone.utc),  # end of the data this run covers
+    stages={"orders": orders},  # each stage's output, in pipeline order
+    signals=[OperationalSignals(job_name="load_orders", status=JobStatus.success,
+                                started_at=datetime(2026, 12, 10, 6, tzinfo=timezone.utc), duration_seconds=42.0)],
+    checks=[ExternalCheck(name="orders_unique", status="pass")],  # your own tests, e.g. dbt
+    delivery_id="2026-12-10#1",  # a repeat of the same delivery is ignored
+    code_version="3f9c2ab",  # shown to the LLM report
+)
+for incident in incidents:
+    print(incident.stage, [a.metric for a in incident.anomalies])
+```
+
+Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+`observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
+
 **Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
 `GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
 reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached

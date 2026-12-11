@@ -307,7 +307,7 @@ class RunMetrics(BaseModel):
 # ── 7.3  OperationalSignals ───────────────────────────────────────────────
 
 class OperationalSignals(BaseModel):
-    run_id: str
+    run_id: str = ""  # observe_run sets it
     job_name: str
     status: JobStatus
     started_at: datetime

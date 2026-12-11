@@ -47,3 +47,22 @@ def test_usage_for_help_no_command_or_an_unknown_one(argv, code, capsys):
     assert cli.main(argv) == code
     out = capsys.readouterr()
     assert "usage: sentinel <command>" in (out.out if code == 0 else out.err)
+
+
+def test_the_readme_example_runs_as_written(tmp_path):
+    """The README's contract and observe_run example, run from a fresh folder like a team would."""
+    import re
+    import subprocess
+    repo = Path(__file__).resolve().parent.parent
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Use Sentinel in your own pipeline", 1)[1]
+    contract = re.search(r"```yaml\n(.*?)```", section, re.S)[1]
+    example = re.search(r"```python\n(.*?)```", section, re.S)[1]
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts" / "orders.yaml").write_text(contract)
+    env = {k: v for k, v in __import__("os").environ.items() if not k.startswith("SENTINEL_")}
+    env["PYTHONPATH"] = str(repo)
+    out = subprocess.run([sys.executable, "-c", example], cwd=tmp_path, env=env,
+                         capture_output=True, text=True, check=True).stdout
+    assert "orders" in out and "null" in out  # the missing customer_id is reported
+    assert (tmp_path / "data" / "sentinel.duckdb").exists()

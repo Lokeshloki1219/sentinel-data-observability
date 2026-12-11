@@ -80,6 +80,7 @@ def observe_run(
     probe: bool = False,
     source: Optional[Dict[str, Any]] = None,
     keep_rows: bool = False,
+    code_version: str = "",
     **kwargs,
 ) -> List[Incident]:
     """Tell Sentinel what one pipeline run produced; returns the incidents it opened.
@@ -95,6 +96,8 @@ def observe_run(
         probe: a test or placeholder run, never counted as the period's delivery.
         source: where the run came from, e.g. ``{"kind": "demo", "day": 3}``.
         keep_rows: also store the rows (needed for quarantine); off by default.
+        code_version: the version of the code that produced the run (e.g. a git SHA); the LLM
+            report uses it to tell a deliberate change from an accidental one.
         **kwargs: passed to :func:`process_run` (``memory_store``, ``reporter``, ...).
     """
     if period_end.tzinfo is None:
@@ -120,6 +123,7 @@ def observe_run(
         "probe": probe,
         "source": source,
         "keep_rows": keep_rows,
+        "pipeline_version": code_version,
     }
     return process_run(manifest, store, intent, **kwargs)
 
