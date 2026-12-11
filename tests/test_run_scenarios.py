@@ -1017,6 +1017,16 @@ def test_cr_an_old_run_keeps_its_stage_order_and_is_kept_where_its_rows_are(tmp_
     assert s.run_stages(run_id) == {"data": ["zeta", "alpha"], "signals": [], "kept": True}
 
 
+def test_cr_an_old_run_whose_rows_are_all_quarantined_still_keeps_its_table(tmp_path):
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    obs(s, c, 0, stages={"orders": pd.DataFrame({"id": [1]})}, keep_rows=True)
+    run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
+    s.quarantine_rows("orders", run_id)
+    s._execute("UPDATE runs SET stages = NULL")  # as written before stages were recorded
+    s._fill_old_stages()
+    assert s.run_stages(run_id)["kept"] is True
+
+
 def test_cr_a_replayed_delivery_is_a_no_op_after_its_table_changed_hands(tmp_path):
     s, a = SentinelStore(":memory:"), contract(tmp_path, "a")
     obs(s, a, 0, delivery_id="d1", stages={"orders": pd.DataFrame()}, keep_rows=True)  # stores no rows

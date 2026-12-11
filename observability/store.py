@@ -334,8 +334,8 @@ class SentinelStore:
                 {"data": data, "signals": jobs, "kept": any(self._kept_rows(s, run_id) for s in data)}), run_id])
 
     def _kept_rows(self, stage: str, run_id: str) -> bool:
-        try:
-            return self.count_batch_rows(stage, run_id) > 0
+        try:  # quarantined rows still belong to the run: restoring them needs the table
+            return (self.count_batch_rows(stage, run_id) + self.count_batch_rows(stage, run_id, quarantined=True)) > 0
         except ValueError:  # not a usable table name: no rows were ever kept under it
             return False
 
