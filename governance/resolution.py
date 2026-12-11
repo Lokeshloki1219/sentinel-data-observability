@@ -54,7 +54,7 @@ def _as_aware(dt: datetime) -> datetime:
 
 
 # Statuses eligible for auto-resolution checking (everything non-terminal).
-_WATCHABLE = {
+WATCHABLE = {
     IncidentStatus.open,
     IncidentStatus.acted,
     IncidentStatus.awaiting_approval,
@@ -136,14 +136,23 @@ def _still_anomalous(
     return any(x is not None and x.metric == a.metric for x in found)
 
 
+def _later_results(a: Anomaly, incident: Incident, store, limit: int) -> Optional[list]:
+    """A check's results or a job's signals in the runs after the incident; None for data symptoms."""
+    if a.check_type == CheckType.external:
+        return store.get_checks_after_run(a.dataset, a.metric.removeprefix("external."), incident.run_id,
+                                          incident.created_at, limit=limit)
+    if a.check_type == CheckType.operational:
+        return store.get_ops_after_run(a.dataset, a.stage, incident.run_id, incident.created_at, limit=limit)
+    return None
+
+
 def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
     if a.check_type == CheckType.external:  # only a later "pass" confirms; not_run is never stored
-        checks = store.get_checks_after_run(a.dataset, a.metric.removeprefix("external."), incident.run_id,
-                                            incident.created_at, limit=k)
+        checks = _later_results(a, incident, store, k)
         return None if len(checks) < k else all(c.status == CheckStatus.pass_ for c in checks)
     if a.check_type == CheckType.operational:  # judged on the job's later signals, table or not
-        ops = store.get_ops_after_run(a.dataset, a.stage, incident.run_id, incident.created_at, limit=k)
+        ops = _later_results(a, incident, store, k)
         if len(ops) < k:
             return None
         history = store.get_ops_history(a.dataset, a.stage, incident.created_at, config.BASELINE_WINDOW)
@@ -186,18 +195,11 @@ def unreported(incident: Incident, store, k: Optional[int] = None) -> List[str]:
     k = k or config.AUTO_RESOLVE_K
     if len(store.get_runs_after_run(incident.dataset, incident.run_id, incident.created_at, limit=k)) < k:
         return []
-    missing = set()
-    for a in incident.anomalies:
-        if a.check_type == CheckType.external:
-            seen = store.get_checks_after_run(a.dataset, a.metric.removeprefix("external."), incident.run_id,
-                                              incident.created_at, limit=1)
-        elif a.check_type == CheckType.operational:
-            seen = store.get_ops_after_run(a.dataset, a.stage, incident.run_id, incident.created_at, limit=1)
-        else:
-            continue
-        if not seen:
-            missing.add(a.metric if a.check_type == CheckType.external else f"job {a.stage}")
-    return sorted(missing)
+    # A sustained symptom is attached once per run: ask once per distinct symptom.
+    distinct = {(a.check_type, a.stage, a.metric): a for a in incident.anomalies
+                if a.check_type in (CheckType.external, CheckType.operational)}
+    return sorted({a.metric if a.check_type == CheckType.external else f"job {a.stage}"
+                   for a in distinct.values() if not _later_results(a, incident, store, 1)})
 
 
 def check_auto_resolution(
@@ -221,7 +223,7 @@ def check_auto_resolution(
     resolved_ids: List[str] = []
 
     for incident in store.get_open_incidents():
-        if incident.status not in _WATCHABLE or not incident.anomalies:
+        if incident.status not in WATCHABLE or not incident.anomalies:
             continue
         try:  # one bad incident (e.g. no intent yaml) must not block the sweep
             # The contract passed in wins for its own dataset; others use the copy their runs stored.

@@ -61,6 +61,11 @@ def _parse_yaml(path: Path) -> IntentConfig:
     return intent
 
 
+def load_contract(store, dataset: str) -> IntentConfig:
+    """The contract *dataset*'s runs stored (a team's file may live anywhere), else a built-in one."""
+    return store.get_contract(dataset) or load_intent(dataset)
+
+
 def load_intent(dataset: str) -> IntentConfig:
     """Load a data contract by file path, or by name.
 

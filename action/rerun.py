@@ -10,13 +10,13 @@ from typing import Any, Callable, Dict, Optional
 
 
 def _rerun_demo(store, run: dict, memory_store) -> Dict[str, Any]:
-    from intent.parser import load_intent
+    from intent.parser import load_contract
     from orchestrator import process_run
     from pipeline.flows import run_pipeline
 
     # Same period, so the store records it as the next attempt of the run's day.
     manifest = run_pipeline(day=int(run["source"]["day"]))
-    intent = store.get_contract(run["dataset"]) or load_intent(run["dataset"])
+    intent = load_contract(store, run["dataset"])
     # No sweep here: approval must first record the executed rerun (fix credit), then sweeps.
     incs = process_run(manifest, store, intent, memory_store=memory_store, reporter=None, auto_resolve=False)
     return {"new_run_id": manifest["run_id"], "new_incidents": len(incs)}

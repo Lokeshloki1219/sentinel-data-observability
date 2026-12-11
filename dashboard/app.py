@@ -40,8 +40,8 @@ from governance.approval import (
 )
 from governance.audit import verify_audit_chain
 from governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from governance.resolution import check_auto_resolution, unreported
-from intent.parser import load_intent
+from governance.resolution import WATCHABLE, check_auto_resolution, unreported
+from intent.parser import load_contract, load_intent
 from memory.store import MemoryStore
 from observability.detection.engine import max_severity
 from observability.store import SentinelStore
@@ -251,17 +251,12 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
     )
 
 
-def _contract(store: SentinelStore, dataset: str):
-    """The contract *dataset*'s runs stored (a team's file may live anywhere), else a built-in one."""
-    return store.get_contract(dataset) or load_intent(dataset)
-
-
 def _render_sidebar(store: SentinelStore):
     with st.sidebar:
         datasets = store.contract_datasets() or ["transactions"]
         dataset = st.selectbox("Dataset", datasets, key="sidebar_dataset",
                                index=datasets.index("transactions") if "transactions" in datasets else 0)
-        intent = _contract(store, dataset)
+        intent = load_contract(store, dataset)
         st.markdown(f'<div class="sn-h">Data contract · {_e(dataset)}</div>', unsafe_allow_html=True)
         ev = intent.expected_volume
         rules = [
@@ -673,7 +668,7 @@ def _render_incident_card(
                 hide_index=True, use_container_width=True,
                 height=min(38 + 35 * len(incident.anomalies), 320),
             )
-            if incident.status not in _TERMINAL and (missing := unreported(incident, store)):
+            if incident.status in WATCHABLE and (missing := unreported(incident, store)):
                 st.warning(f"No later run reported {', '.join(missing)} (checked the last "
                            f"{config.AUTO_RESOLVE_K}+ runs), so this incident can't close on its own. "
                            "If it was renamed or removed, close the incident by hand.")
@@ -698,8 +693,6 @@ def _render_incident_card(
                 + f"<span>Time to resolve <b>{_e(ttr)}</b></span></div>",
                 unsafe_allow_html=True)
 
-
-_TERMINAL = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected}
 
 _DECIDABLE = {
     IncidentStatus.open,
@@ -745,7 +738,7 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
         f"Effect: {preview.estimated_effect}"
     )
     try:
-        gate = evaluate_gate(action_def, _contract(store, incident.dataset).criticality)
+        gate = evaluate_gate(action_def, load_contract(store, incident.dataset).criticality)
     except Exception:  # no readable contract: ask for the strongest confirmation, never a weaker one
         logger.exception("No contract for %s; asking for typed confirmation", incident.dataset)
         st.warning(f"No readable contract for `{incident.dataset}`, so this action needs typed confirmation.")
