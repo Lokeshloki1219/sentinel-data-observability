@@ -147,7 +147,8 @@ def _still_anomalous(
 
 def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
-    post = store.get_metrics_after(a.dataset, a.stage, created_at)  # newest first
+    # Newest first, bounded: a week's worth of k-windows reaches past unjudgeable weekdays.
+    post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k * 7)
     if len(post) < k:
         return None
     before = store.get_metrics_before(a.dataset, a.stage, created_at, baseline_fetch_n(intent),

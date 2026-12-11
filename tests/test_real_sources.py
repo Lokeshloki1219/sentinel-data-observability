@@ -620,7 +620,7 @@ def test_a_weekend_incident_closes_on_weekend_runs_when_weekdays_lack_history():
 
     def cleared(post_days):
         post = [run(d, 9150) for d in sorted(post_days, reverse=True)]  # normal again, newest first
-        store = SimpleNamespace(get_metrics_after=lambda *_a, **_k: post,
+        store = SimpleNamespace(get_metrics_after=lambda *_a, limit, **_k: post[:limit],
                                 get_metrics_before=lambda *_a, **_k: before)
         return _anomaly_cleared(a, before[0].ts_run, intent, store, 3)
 
