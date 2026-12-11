@@ -210,11 +210,12 @@ class IntentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _sane(self):
-        if self.weekend_baseline_tz:
+        if self.weekend_baseline_tz is not None:  # "" is a typo, not "off": leave the key out for off
             try:
                 ZoneInfo(self.weekend_baseline_tz)  # an unknown zone fails at load, not mid-run
             except (KeyError, ValueError) as exc:
-                raise ValueError(f"unknown weekend_baseline_tz {self.weekend_baseline_tz!r}") from exc
+                raise ValueError(f"unknown weekend_baseline_tz {self.weekend_baseline_tz!r} "
+                                 "(or this machine has no time-zone data: pip install tzdata)") from exc
         if self.freshness_sla_minutes < 0:
             raise ValueError("freshness_sla_minutes must be >= 0 (0 disables the check)")
         for col, pct in self.accepted_null_pct.items():
