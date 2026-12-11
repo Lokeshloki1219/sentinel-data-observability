@@ -472,29 +472,29 @@ class SentinelStore:
         for col in df.columns:
             q = '"' + str(col).replace('"', '""') + '"'
             if self.con.execute(f"SELECT count(*) FROM _incoming_batch WHERE {q} IS NOT NULL "
-                                f"AND TRY_CAST({q} AS {types[col]}) IS NULL").fetchone()[0]:
+                                f"AND TRY_CAST({q} AS {types[col]}) IS NULL").fetchall()[0][0]:
                 raise ValueError(f"values in {col} don't fit {table}.{col} ({types[col]})")
 
     def get_batch(self, stage: str, run_id: str) -> "pd.DataFrame":
         """Return the rows of *stage* produced by *run_id* (empty if none)."""
         table = self._safe_table(stage)
-        try:
-            with self._lock:
-                return self._execute(f"SELECT * FROM {table} WHERE run_id = ?", [run_id]).fetchdf()
-        except duckdb.CatalogException:
-            return pd.DataFrame()
+        with self._lock:
+            if not self._has_table(table):
+                return pd.DataFrame()
+            return self._execute(f"SELECT * FROM {table} WHERE run_id = ?", [run_id]).fetchdf()
 
     def count_batch_rows(self, stage: str, run_id: str, quarantined: bool = False) -> int:
         """Rows of *run_id* in the stage table (or its quarantine table); 0 if absent."""
         table = self._safe_table(stage) + ("_quarantine" if quarantined else "")
-        try:
+        with self._lock:
+            if not self._has_table(table):
+                return 0
             return int(self._fetchall(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", [run_id])[0][0])
-        except duckdb.CatalogException:
-            return 0
 
     def _has_table(self, table: str) -> bool:
-        return bool(self.con.execute(
-            "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = ?", [table]).fetchone()[0])
+        # Checked first, not caught after: DuckDB 2 aborts the open transaction on a missing table.
+        return bool(self.con.execute("SELECT COUNT(*) FROM information_schema.tables "
+                                     "WHERE lower(table_name) = lower(?)", [table]).fetchall()[0][0])
 
     def quarantine_rows(self, stages, run_id: str) -> int:
         """Atomically move one run's rows from each stage table to ``<stage>_quarantine``.
@@ -511,7 +511,7 @@ class SentinelStore:
                 qtable = f"{table}_quarantine"
                 self.con.execute(f"CREATE TABLE IF NOT EXISTS {qtable} AS SELECT * FROM {table} WHERE 1=0")
                 total += int(self.con.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?",
-                                              [run_id]).fetchone()[0])
+                                              [run_id]).fetchall()[0][0])
                 self.con.execute(f"INSERT INTO {qtable} SELECT * FROM {table} WHERE run_id = ?", [run_id])
                 self.con.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
         return total
@@ -526,7 +526,7 @@ class SentinelStore:
                 if not self._has_table(qtable):
                     continue
                 total += int(self.con.execute(f"SELECT COUNT(*) FROM {qtable} WHERE run_id = ?",
-                                              [run_id]).fetchone()[0])
+                                              [run_id]).fetchall()[0][0])
                 self.con.execute(f"INSERT INTO {table} SELECT * FROM {qtable} WHERE run_id = ?", [run_id])
                 self.con.execute(f"DELETE FROM {qtable} WHERE run_id = ?", [run_id])
         return total
@@ -805,7 +805,8 @@ class SentinelStore:
         with self._lock:
             last = self.con.execute(
                 "SELECT seq, hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
+            ).fetchall()
+            last = last[0] if last else None
             seq = (last[0] + 1) if last else 1
             prev_hash = last[1] if last else AUDIT_GENESIS_HASH
             h = audit_entry_hash(prev_hash, entry_json)
@@ -914,7 +915,7 @@ class SentinelStore:
                     if self._fetchall(
                             "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') "
                             "AS BOOLEAN) AND list_contains(list_transform(CAST(json_extract(stages, '$.data') "
-                            "AS VARCHAR[]), x -> lower(x)), lower(?)) LIMIT 1",  # table names ignore case
+                            "AS VARCHAR[]), lambda x: lower(x)), lower(?)) LIMIT 1",  # table names ignore case
                             [dataset, stage]):
                         raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
                                          "rename the stage or don't keep rows")
