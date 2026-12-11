@@ -20,6 +20,7 @@ import re
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 import duckdb
@@ -88,14 +89,16 @@ class SentinelStore:
         self._lock = threading.RLock()
         self._tx_depth = 0  # transaction() nesting: only the outermost one commits
         self._tx_failed = False  # a nested step raised: the outermost must not commit
+        if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         try:
             self.con = duckdb.connect(db_path)
         except duckdb.IOException as exc:
             # DuckDB allows one writing process per file (e.g. the dashboard
             # holds it while seed/eval scripts try to open it).
             raise RuntimeError(
-                f"Cannot open Sentinel DB '{db_path}': it is locked by another "
-                f"process (stop the dashboard or the running script first). {exc}"
+                f"Cannot open Sentinel DB '{db_path}'. If another process holds it, stop the "
+                f"dashboard or the running script first. {exc}"
             ) from exc
         self._init_tables()
 
