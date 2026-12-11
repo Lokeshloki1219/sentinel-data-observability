@@ -213,7 +213,7 @@ class IntentConfig(BaseModel):
         if self.weekend_baseline_tz is not None:  # "" is a typo, not "off": leave the key out for off
             try:
                 ZoneInfo(self.weekend_baseline_tz)  # an unknown zone fails at load, not mid-run
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, OSError) as exc:  # "America" is a folder: OSError
                 raise ValueError(f"unknown weekend_baseline_tz {self.weekend_baseline_tz!r} "
                                  "(or this machine has no time-zone data: pip install tzdata)") from exc
         if self.freshness_sla_minutes < 0:

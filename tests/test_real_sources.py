@@ -628,7 +628,7 @@ def test_a_weekend_incident_closes_on_weekend_runs_when_weekdays_lack_history():
     assert cleared(range(23, 37)) is True  # two weeks of daily runs: the weekend runs close it
 
 
-@pytest.mark.parametrize("zone", ["Mars/Base", ""])
+@pytest.mark.parametrize("zone", ["Mars/Base", "", "America", "a" * 300])
 def test_an_unknown_baseline_zone_fails_at_load(zone):
     with pytest.raises(ValueError, match="unknown weekend_baseline_tz"):
         load_intent("nyc311").model_validate({"dataset": "x", "owner": "o", "weekend_baseline_tz": zone})
