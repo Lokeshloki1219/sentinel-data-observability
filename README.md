@@ -150,6 +150,14 @@ python scripts/seed_demo.py --fresh
 streamlit run sentinel/dashboard/app.py
 ```
 
+To use Sentinel from your own project, install it from this repository. The core alone runs the
+whole loop with rules. The extras add `memory` (similar past incidents), `llm` (Claude reports) and
+`dashboard`, or all three:
+
+```bash
+pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
+```
+
 **Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
 `GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
 reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached

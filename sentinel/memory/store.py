@@ -10,7 +10,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-import chromadb
+try:
+    import chromadb
+except ImportError:  # the [memory] extra: needed only when a MemoryStore is made
+    chromadb = None
 
 from sentinel.schemas import MemoryRecord
 
@@ -35,6 +38,8 @@ class MemoryStore:
         persist_dir:
             Filesystem path where ChromaDB will persist its data.
         """
+        if chromadb is None:
+            raise ImportError("Incident memory needs ChromaDB: pip install 'sentinel-observability[memory]'")
         self._client = chromadb.PersistentClient(path=persist_dir)
         self._collection = self._client.get_or_create_collection(
             name=self.COLLECTION_NAME,

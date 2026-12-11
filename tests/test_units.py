@@ -279,3 +279,35 @@ def test_build_user_message_includes_signal_digest():
     )
     msg = build_user_message(ctx)
     assert "signal_digest" in msg and "anomaly" in msg
+
+
+# ── install without extras ─────────────────────────────────────────────────
+
+def test_the_core_runs_without_any_extra_and_names_the_extra_it_needs():
+    import subprocess
+    from pathlib import Path
+    code = """
+import sys
+for name in ("chromadb", "anthropic", "streamlit", "plotly"):
+    sys.modules[name] = None  # as if the extra were not installed: importing it fails
+from datetime import datetime, timezone
+import sentinel
+from sentinel.memory.store import MemoryStore
+from sentinel.pipeline.ingest import generate_batch
+from sentinel.reasoning.reporter import Reporter
+store = sentinel.SentinelStore(":memory:")
+for day in range(8):
+    sentinel.observe_run(store, "transactions", period_end=datetime(2026, 1, 1 + day, tzinfo=timezone.utc),
+                         stages={"raw": generate_batch(day, 300)})
+print(len(store._fetchall("SELECT run_id FROM runs")))
+for make in (lambda: MemoryStore("unused"), Reporter):
+    try:
+        make()
+    except ImportError as exc:
+        print(exc)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).resolve().parent.parent).stdout.splitlines()
+    assert out[0] == "8"
+    assert "pip install 'sentinel-observability[memory]'" in out[1]
+    assert "pip install 'sentinel-observability[llm]'" in out[2]

@@ -16,12 +16,17 @@ import logging
 import re
 from typing import Optional, Tuple
 
-import anthropic
 from pydantic import ValidationError
 
 from sentinel.config import config
 from sentinel.reasoning.prompts import RETRY_INSTRUCTION, SYSTEM_PROMPT, build_user_message
 from sentinel.schemas import ActionType, ReasoningContext, ReasoningOutput
+
+try:
+    import anthropic
+    _APIError = anthropic.APIError
+except ImportError:  # the [llm] extra: needed only when a Claude Reporter is made
+    anthropic, _APIError = None, ()
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,8 @@ class Reporter:
 
     def __init__(self, client: Optional[anthropic.Anthropic] = None) -> None:
         """Initialize the client (injectable for tests)."""
+        if client is None and anthropic is None:
+            raise ImportError("LLM reports need the Anthropic SDK: pip install 'sentinel-observability[llm]'")
         self._client = client or anthropic.Anthropic(
             api_key=config.ANTHROPIC_API_KEY or None,
             timeout=config.LLM_TIMEOUT_SECONDS,
@@ -136,7 +143,7 @@ class Reporter:
         except (json.JSONDecodeError, ValidationError) as exc:
             logger.warning("Failed to parse LLM response: %s", exc)
             return None
-        except anthropic.APIError as exc:
+        except _APIError as exc:
             self.last_error = str(exc)
             logger.error("Anthropic API error: %s", exc)
             return None
