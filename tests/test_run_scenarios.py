@@ -570,6 +570,22 @@ def test_24_failed_job_without_a_table_alerts_and_closes_after_three_clean_signa
     assert status(s, inc) == IncidentStatus.resolved
 
 
+def test_24b_a_dismissed_skipped_job_does_not_hide_its_failures(tmp_path):
+    from governance.suppression import create_suppression_from_incident, rule_suppresses
+    from observability.detection.operational import check_operational
+    from schemas import Incident
+    intent = load_intent(contract(tmp_path, "jobs"))
+
+    def job(status):
+        (a,) = check_operational(sig("load", status), [], "jobs", intent)
+        return a
+    skip_rule, = create_suppression_from_incident(
+        Incident.model_construct(incident_id="i", dataset="jobs", anomalies=[job("skipped")]),
+        SentinelStore(":memory:"))
+    assert rule_suppresses(skip_rule, job("skipped"))
+    assert not rule_suppresses(skip_rule, job("failed"))
+
+
 def test_24a_upstream_failed_task_alerts(tmp_path):
     s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
     (inc,) = obs(s, c, 0, signals=[sig("fetch", "failed"), sig("build", "upstream_failed", upstream=["fetch"])])

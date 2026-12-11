@@ -106,7 +106,8 @@ def check_operational(
         anomalies.append(_anom(
             op, dataset, reason,
             observed={"status": op.status.value, "exit_code": op.exit_code},
-            expected="success", deviation=1.0,
+            # skipped gets the other sign: a dismissed skip must never hide the job's real failures
+            expected="success", deviation=-1.0 if op.status.value == "skipped" else 1.0,
             severity=SeverityLevel.critical if crit in (Criticality.high, Criticality.critical)
             else SeverityLevel.high,
         ))
