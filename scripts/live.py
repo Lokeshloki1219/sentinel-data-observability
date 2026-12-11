@@ -38,13 +38,13 @@ if str(_ROOT) not in sys.path:
 
 import pandas as pd
 
-from config import config
-from intent.parser import load_intent
-from observability.store import SentinelStore
-from orchestrator import process_run
-from pipeline.faults import FaultSpec
-from pipeline.flows import run_stages, stage_names
-from pipeline.real_sources import (
+from sentinel.config import config
+from sentinel.intent.parser import load_intent
+from sentinel.observability.store import SentinelStore
+from sentinel.orchestrator import process_run
+from sentinel.pipeline.faults import FaultSpec
+from sentinel.pipeline.flows import run_stages, stage_names
+from sentinel.pipeline.real_sources import (
     NYC_TZ,
     StreamBlocked,
     daily_counts,
@@ -54,7 +54,7 @@ from pipeline.real_sources import (
     nyc311_frame,
     windows,
 )
-from schemas import JobStatus
+from sentinel.schemas import JobStatus
 
 logger = logging.getLogger("sentinel.live")
 
@@ -289,11 +289,11 @@ def main(argv=None) -> int:
         return 0
     # Same layers as the demo (seed_demo.py): memory of past incidents, Slack, optional LLM report.
     # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
-    from memory.store import MemoryStore
+    from sentinel.memory.store import MemoryStore
     run_kw = {"memory_store": MemoryStore(str(config.CHROMA_DIR)),
               "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
     if args.llm:
-        from reasoning.reporter import make_reporter
+        from sentinel.reasoning.reporter import make_reporter
         run_kw["reporter"] = make_reporter()
 
     try:

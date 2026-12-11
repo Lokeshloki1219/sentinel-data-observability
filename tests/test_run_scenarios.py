@@ -17,15 +17,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import live  # noqa: E402  (scripts/live.py)
 
-import pipeline.real_sources as rs  # noqa: E402
-from governance.audit import verify_audit_chain  # noqa: E402
-from intent.parser import load_intent  # noqa: E402
-from observability.detection.engine import debounce  # noqa: E402
-from observability.store import SentinelStore  # noqa: E402
-from orchestrator import observe_run, process_run  # noqa: E402
-from pipeline.faults import FaultSpec  # noqa: E402
-from pipeline.flows import reference_now_for_day, run_pipeline, run_stages  # noqa: E402
-from schemas import (  # noqa: E402
+import sentinel.pipeline.real_sources as rs  # noqa: E402
+from sentinel.governance.audit import verify_audit_chain  # noqa: E402
+from sentinel.intent.parser import load_intent  # noqa: E402
+from sentinel.observability.detection.engine import debounce  # noqa: E402
+from sentinel.observability.store import SentinelStore  # noqa: E402
+from sentinel.orchestrator import observe_run, process_run  # noqa: E402
+from sentinel.pipeline.faults import FaultSpec  # noqa: E402
+from sentinel.pipeline.flows import reference_now_for_day, run_pipeline, run_stages  # noqa: E402
+from sentinel.schemas import (  # noqa: E402
     ActionType,
     Anomaly,
     CheckStatus,
@@ -238,7 +238,7 @@ def test_18c_keeping_rows_under_a_reserved_name_is_refused_before_anything_is_st
 
 
 def test_18d_without_stored_rows_a_quarantine_stays_a_diagnosis():
-    from schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+    from sentinel.schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
 
     class Quarantine:
         def generate_report(self, ctx):
@@ -257,7 +257,7 @@ def test_18d_without_stored_rows_a_quarantine_stays_a_diagnosis():
 
 
 def test_18e_an_empty_kept_stage_has_nothing_to_quarantine():
-    from schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+    from sentinel.schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
 
     class Quarantine:
         def generate_report(self, ctx):
@@ -311,9 +311,9 @@ class _Memory:
 def test_20a_dismissed_probe_creates_no_rules_and_no_memory():
     from types import SimpleNamespace
 
-    from governance.approval import _route_rejection
-    from governance.resolution import check_auto_resolution
-    from schemas import ReasonCode
+    from sentinel.governance.approval import _route_rejection
+    from sentinel.governance.resolution import check_auto_resolution
+    from sentinel.schemas import ReasonCode
     s, memory = SentinelStore(":memory:"), _Memory()
     clean_days(s, range(6))
     _, (dismissed,) = day(s, 5, fault=DROP, probe=True)
@@ -491,7 +491,7 @@ def test_11b_upgrade_stopped_after_the_type_change_is_repaired_at_the_next_open(
 
 
 def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkeypatch):
-    from action.rerun import make_rerun_fn
+    from sentinel.action.rerun import make_rerun_fn
     old_db.in_chicago(monkeypatch)
     path = str(tmp_path / "sentinel.duckdb")
     s = SentinelStore(path)
@@ -587,9 +587,9 @@ def test_24_failed_job_without_a_table_alerts_and_closes_after_three_clean_signa
 
 
 def test_24b_a_dismissed_skipped_job_does_not_hide_its_failures(tmp_path):
-    from governance.suppression import create_suppression_from_incident, rule_suppresses
-    from observability.detection.operational import check_operational
-    from schemas import Incident
+    from sentinel.governance.suppression import create_suppression_from_incident, rule_suppresses
+    from sentinel.observability.detection.operational import check_operational
+    from sentinel.schemas import Incident
     intent = load_intent(contract(tmp_path, "jobs"))
 
     def job(status):
@@ -603,7 +603,7 @@ def test_24b_a_dismissed_skipped_job_does_not_hide_its_failures(tmp_path):
 
 
 def test_24c_a_job_that_stops_reporting_is_flagged(tmp_path):
-    from governance.resolution import unreported
+    from sentinel.governance.resolution import unreported
     s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
     (inc,) = obs(s, c, 0, signals=[sig("load", "failed")])
     for d in (1, 2, 3):
@@ -655,7 +655,7 @@ def test_27_failed_check_closes_only_after_three_passes(tmp_path):
 
 
 def test_27b_a_check_that_stops_reporting_is_flagged_not_closed(tmp_path):
-    from governance.resolution import unreported
+    from sentinel.governance.resolution import unreported
     s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
     (inc,) = obs(s, c, 0, checks=[check("fail")])
     obs(s, c, 1)
@@ -683,8 +683,8 @@ def test_27a_check_statuses(tmp_path):
 
 
 def test_31_default_observe_run_keeps_no_rows_and_offers_no_quarantine(tmp_path):
-    from action.executor import ActionExecutor
-    from action.preview import preview_action
+    from sentinel.action.executor import ActionExecutor
+    from sentinel.action.preview import preview_action
     s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
     obs(s, c, 0, stages={"customers": pd.DataFrame({"id": [1, 2]})})
     run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
@@ -696,7 +696,7 @@ def test_31_default_observe_run_keeps_no_rows_and_offers_no_quarantine(tmp_path)
 
 
 def test_registry_any_stage_name_and_targets_from_the_run(tmp_path):
-    from action.executor import ActionExecutor
+    from sentinel.action.executor import ActionExecutor
     s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
     obs(s, c, 0, stages={"dbt model: customers": pd.DataFrame({"id": [1]})}, signals=[sig("dbt_build")])
     run_id = s._fetchall("SELECT run_id FROM runs")[0][0]
@@ -723,7 +723,7 @@ def test_registry_contract_by_path_by_name_and_built_in(tmp_path, monkeypatch):
 
 
 def test_registry_step_is_read_only_where_the_contract_declares_it(tmp_path):
-    from observability.metrics import compute_metrics
+    from sentinel.observability.metrics import compute_metrics
     batch = pd.DataFrame({"step": [1, 2]})
     plain = compute_metrics("r", "x", "s", batch, [], T0, intent=load_intent(contract(tmp_path, "x")))
     assert plain.event_time_max is None
@@ -732,7 +732,7 @@ def test_registry_step_is_read_only_where_the_contract_declares_it(tmp_path):
 
 
 def test_registry_sweep_uses_the_stored_contract_of_another_dataset(tmp_path):
-    from governance.resolution import check_auto_resolution
+    from sentinel.governance.resolution import check_auto_resolution
     s, c = SentinelStore(":memory:"), contract(tmp_path, "jobs")
     (inc,) = obs(s, c, 0, signals=[sig("load", "failed")])
     for d in (1, 2, 3):
@@ -742,7 +742,7 @@ def test_registry_sweep_uses_the_stored_contract_of_another_dataset(tmp_path):
 
 
 def test_registry_rerun_is_unavailable_outside_the_demo():
-    from action.rerun import rerun_unavailable
+    from sentinel.action.rerun import rerun_unavailable
     assert rerun_unavailable({"source": {"kind": "demo", "day": 3}}) is None
     assert "sample" in rerun_unavailable({"source": {"kind": "sample"}})
 
@@ -758,7 +758,7 @@ def test_registry_old_run_of_a_team_dataset_gets_its_own_stages_and_no_kept_rows
 
 def test_a_stage_may_not_take_the_name_of_a_sentinel_table():
 
-    from observability.store import _OWN_TABLES
+    from sentinel.observability.store import _OWN_TABLES
     s = SentinelStore(":memory:")
     assert {r[0] for r in s._fetchall("SELECT table_name FROM information_schema.tables")} == _OWN_TABLES
     for name in ("runs", "Incidents", "orders_quarantine"):
@@ -768,8 +768,8 @@ def test_a_stage_may_not_take_the_name_of_a_sentinel_table():
 
 
 def test_a_typed_phrase_with_an_accent_is_wrong_not_a_crash():
-    from governance.policy import confirmation_ok
-    from schemas import GateType
+    from sentinel.governance.policy import confirmation_ok
+    from sentinel.schemas import GateType
     assert confirmation_ok(GateType.typed_confirmation, "abc", "café") is False
 
 
@@ -801,7 +801,7 @@ def test_01b_a_repeated_delivery_writes_no_metrics():
 
 
 def test_01c_a_crashed_delivery_can_be_retried(monkeypatch):
-    import orchestrator
+    from sentinel import orchestrator
     s = SentinelStore(":memory:")
     real = orchestrator.run_detection
 
@@ -862,9 +862,9 @@ def test_21d_a_clean_probe_keeps_the_real_streak():
 
 
 def test_27a_a_dismissed_warning_or_error_does_not_hide_a_later_failure():
-    from governance.suppression import create_suppression_from_incident, rule_suppresses
-    from orchestrator import _check_anomaly
-    from schemas import Incident
+    from sentinel.governance.suppression import create_suppression_from_incident, rule_suppresses
+    from sentinel.orchestrator import _check_anomaly
+    from sentinel.schemas import Incident
 
     def check(status):
         return _check_anomaly(ExternalCheck(name="not_null_id", status=status, message=""), "r", "orders")
@@ -887,7 +887,7 @@ def test_24d_a_clean_job_in_another_dataset_does_not_close_the_incident(tmp_path
     for d in (1, 2, 3):
         obs(s, b, d, signals=[sig("load")])
     assert status(s, inc) != IncidentStatus.resolved
-    from governance.resolution import unreported
+    from sentinel.governance.resolution import unreported
     assert unreported(inc, s) == []  # b's runs are not a's later runs
 
 def test_27c_a_pass_in_another_dataset_does_not_close_the_check(tmp_path):
@@ -955,7 +955,7 @@ def test_registry_a_date_only_hours_since_is_midnight_utc(tmp_path):
 
 
 def test_27e_a_check_outside_the_runs_stages_suggests_no_action(tmp_path):
-    from schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+    from sentinel.schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
 
     class Rerun:
         def generate_report(self, ctx):
@@ -980,7 +980,7 @@ def test_registry_a_run_that_stored_no_rows_claims_no_table(tmp_path):
 # ── CodeRabbit's review of PR 2 (each fails when its fix is removed) ──
 
 def test_cr_fractional_hours_since_keep_their_minutes(tmp_path):
-    from observability.metrics import compute_metrics
+    from sentinel.observability.metrics import compute_metrics
     c = load_intent(contract(tmp_path, "x", event_time_column="step",
                              event_time_hours_since="2024-01-01T00:00:00Z"))
     m = compute_metrics("r", "x", "s", pd.DataFrame({"step": [1.75]}), [], T0, intent=c)
@@ -998,7 +998,7 @@ def test_cr_a_duration_timeout_does_not_close_on_runs_without_a_duration(tmp_pat
 
 
 def test_cr_a_check_that_reported_once_then_stopped_is_unreported(tmp_path):
-    from governance.resolution import unreported
+    from sentinel.governance.resolution import unreported
     s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
     (inc,) = obs(s, c, 0, checks=[check("fail")])
     obs(s, c, 1, checks=[check("pass")])
@@ -1042,7 +1042,7 @@ def test_cr_an_upstream_job_names_the_incident_over_the_stage_it_feeds(tmp_path)
 
 
 def test_cr_a_long_job_chain_and_a_cycle_are_ordered_without_recursion():
-    from orchestrator import _stage_order
+    from sentinel.orchestrator import _stage_order
     chain = [sig(f"j{i}", upstream=[f"j{i + 1}"]) for i in range(1100)]
     order = _stage_order([], chain)
     assert len(order) == 1100 and order[0] == "j1099" and order[-1] == "j0"

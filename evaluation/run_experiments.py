@@ -2,7 +2,7 @@
 Sentinel — Evaluation: Experiment Runner (§15).
 
 End-to-end evaluation harness driven by the real control-loop
-:func:`orchestrator.process_run`.  Generates clean and faulted runs, then
+:func:`sentinel.orchestrator.process_run`.  Generates clean and faulted runs, then
 measures detection precision/recall/F1, root-cause attribution, report
 quality, the memory-ablation effect, the false-positive trend, and clean-run
 robustness.
@@ -43,7 +43,6 @@ _root = str(Path(__file__).resolve().parent.parent)
 if _root not in sys.path:
     sys.path.insert(0, _root)
 
-from config import config
 from evaluation.attribution import evaluate_attribution
 from evaluation.detection_metrics import (
     DetectionResult,
@@ -53,15 +52,16 @@ from evaluation.detection_metrics import (
 )
 from evaluation.llm_cache import CachedReporter
 from evaluation.report_rubric import evaluate_report_quality
-from intent.parser import load_intent
-from memory.embed import build_summary_text
-from memory.store import MemoryStore
-from observability.store import SentinelStore
-from orchestrator import process_run
-from pipeline.faults import FaultSpec
-from pipeline.flows import run_pipeline
-from reasoning.reporter import Reporter, make_reporter
-from schemas import Incident, MemoryRecord, Outcome, ResolutionMethod
+from sentinel.config import config
+from sentinel.intent.parser import load_intent
+from sentinel.memory.embed import build_summary_text
+from sentinel.memory.store import MemoryStore
+from sentinel.observability.store import SentinelStore
+from sentinel.orchestrator import process_run
+from sentinel.pipeline.faults import FaultSpec
+from sentinel.pipeline.flows import run_pipeline
+from sentinel.reasoning.reporter import Reporter, make_reporter
+from sentinel.schemas import Incident, MemoryRecord, Outcome, ResolutionMethod
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("evaluation")
@@ -166,7 +166,7 @@ def _triage(store: SentinelStore, incidents: List[Incident]) -> None:
     Without this, incident dedup would (correctly) attach the next scenario's
     matching symptoms to a still-open incident and it would never be measured.
     """
-    from schemas import IncidentStatus
+    from sentinel.schemas import IncidentStatus
     for inc in incidents:
         inc.status = IncidentStatus.resolved
         store.update_incident(inc)

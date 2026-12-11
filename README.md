@@ -34,7 +34,7 @@ and the [design write-up](docs/writeup.md).
 > The last scene is real NYC 311 data, where Sentinel flagged Hurricane Ida.
 > [Sharper MP4](docs/demo.mp4)._
 >
-> _Try it with `python scripts/seed_demo.py --fresh` → `streamlit run dashboard/app.py`; the
+> _Try it with `python scripts/seed_demo.py --fresh` → `streamlit run sentinel/dashboard/app.py`; the
 > **🔀 Pipeline Flow** tab animates each run live._
 
 ## Architecture — six layers
@@ -54,7 +54,7 @@ Each run goes round this loop once. The highlight shows where the run is; it sto
 | 5 | Memory | `memory/` | **Full (differentiator)** — RAG over incident history |
 | 6 | Governance | `governance/` | Light–medium — risk gate, suppression, audit, auto-resolve |
 
-`orchestrator.py` wires these into the full control loop (Spec §10).
+`sentinel/orchestrator.py` wires these into the full control loop (Spec §10).
 
 ## What it detects
 
@@ -147,7 +147,7 @@ copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLAC
 python scripts/seed_demo.py --fresh
 
 # 4. Launch the dashboard
-streamlit run dashboard/app.py
+streamlit run sentinel/dashboard/app.py
 ```
 
 **Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
@@ -283,7 +283,7 @@ The faults above all break something visible: schema, volume, freshness or a dec
 The harder case is data that passes all of that and is still wrong.
 `python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
 
-Results with the client rules in `intent/datasets/transactions.yaml` (see below):
+Results with the client rules in `sentinel/intent/datasets/transactions.yaml` (see below):
 
 | Fault | Steady volume | ±20% daily volume | Caught by |
 |---|---|---|---|
@@ -368,13 +368,13 @@ incident per run, baseline exclusion, reporter failure modes, Slack escaping). C
 ## Dataset
 
 The pipeline generates **synthetic PaySim** mobile-money transactions in
-[`pipeline/ingest.py`](pipeline/ingest.py) (deterministic per `day`) — no download required.
+[`sentinel/pipeline/ingest.py`](sentinel/pipeline/ingest.py) (deterministic per `day`) — no download required.
 Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_scoring_features`.
 
 ## Real-world data
 
 Two public sources, no API keys, run through the same `process_run` as the demo
-(contracts: [`nyc311.yaml`](intent/datasets/nyc311.yaml), [`wiki_rc.yaml`](intent/datasets/wiki_rc.yaml)):
+(contracts: [`nyc311.yaml`](sentinel/intent/datasets/nyc311.yaml), [`wiki_rc.yaml`](sentinel/intent/datasets/wiki_rc.yaml)):
 
 - **NYC 311 Service Requests** (NYC Open Data `erm2-nwe9`): daily batch, one run per complete
   NYC-local day. The feed lags about 2 days and loads in chunks, so a day is processed only once

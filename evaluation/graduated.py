@@ -30,13 +30,13 @@ if _root not in sys.path:
     sys.path.insert(0, _root)
 
 from evaluation.detection_metrics import expected_checks_for
-from intent.parser import load_intent
-from observability.detection.engine import run_detection
-from observability.detection.statistical import compute_zscore
-from observability.metrics import compute_metrics
-from observability.store import SentinelStore
-from pipeline.faults import FaultSpec, inject_fault
-from pipeline.ingest import generate_batch
+from sentinel.intent.parser import load_intent
+from sentinel.observability.detection.engine import run_detection
+from sentinel.observability.detection.statistical import compute_zscore
+from sentinel.observability.metrics import compute_metrics
+from sentinel.observability.store import SentinelStore
+from sentinel.pipeline.faults import FaultSpec, inject_fault
+from sentinel.pipeline.ingest import generate_batch
 
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("graduated")
@@ -214,8 +214,8 @@ def run_suppression_demo(output_path: str = "data/suppression_demo.json", verbos
     """
     from datetime import datetime, timezone
 
-    from governance.suppression import create_suppression_from_incident
-    from schemas import Incident, IncidentStatus
+    from sentinel.governance.suppression import create_suppression_from_incident
+    from sentinel.schemas import Incident, IncidentStatus
 
     store = SentinelStore(":memory:")
     intent = load_intent("transactions")

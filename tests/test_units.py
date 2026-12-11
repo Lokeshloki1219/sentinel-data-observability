@@ -8,11 +8,11 @@ import sys
 
 sys.path.insert(0, ".")
 
-from action.registry import BACKFILL_DEFINITION, get_action, is_blocked
-from governance.policy import evaluate_gate
-from observability.detection.rules import _severity_from_deviation
-from observability.detection.statistical import compute_psi, compute_zscore
-from schemas import ActionType, ColumnSchema, Criticality, GateType, RiskTier, RunMetrics, SeverityLevel
+from sentinel.action.registry import BACKFILL_DEFINITION, get_action, is_blocked
+from sentinel.governance.policy import evaluate_gate
+from sentinel.observability.detection.rules import _severity_from_deviation
+from sentinel.observability.detection.statistical import compute_psi, compute_zscore
+from sentinel.schemas import ActionType, ColumnSchema, Criticality, GateType, RiskTier, RunMetrics, SeverityLevel
 
 # ── schema hash (schemas.py) ───────────────────────────────────────────────
 
@@ -109,9 +109,9 @@ def test_destructive_actions_are_not_registered():
 
 from datetime import datetime, timezone
 
-from observability.detection.operational import check_operational
-from observability.detection.rules import check_uniqueness, check_validity
-from schemas import (
+from sentinel.observability.detection.operational import check_operational
+from sentinel.observability.detection.rules import check_uniqueness, check_validity
+from sentinel.schemas import (
     ColumnRange,
     IntentConfig,
     JobStatus,
@@ -214,10 +214,10 @@ def test_evaluate_detection_units_are_per_run():
 
 from types import SimpleNamespace
 
-from reasoning.reporter import Reporter
-from schemas import Anomaly, ReasoningContext
-from schemas import CheckType as _CT
-from schemas import SeverityLevel as _SV
+from sentinel.reasoning.reporter import Reporter
+from sentinel.schemas import Anomaly, ReasoningContext
+from sentinel.schemas import CheckType as _CT
+from sentinel.schemas import SeverityLevel as _SV
 
 
 class _FakeMessages:
@@ -248,7 +248,7 @@ def test_reporter_returns_report_invalid_on_malformed_json():
 
 
 def test_reasoning_output_parses_differential():
-    from schemas import ReasoningOutput
+    from sentinel.schemas import ReasoningOutput
     data = {
         "severity": "high", "likely_root_cause": "runaway logging exhausted memory",
         "caused_by": "infrastructure",
@@ -269,7 +269,7 @@ def test_reasoning_output_parses_differential():
 
 
 def test_build_user_message_includes_signal_digest():
-    from reasoning.prompts import build_user_message
+    from sentinel.reasoning.prompts import build_user_message
     ctx = ReasoningContext(
         anomaly=Anomaly(anomaly_id="a1", run_id="r1", dataset="transactions",
                         stage="enriched", metric="operational.oom", check_type=_CT.operational,

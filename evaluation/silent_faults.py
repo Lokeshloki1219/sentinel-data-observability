@@ -18,10 +18,10 @@ from typing import Callable, Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
-from intent.parser import load_intent
-from observability.store import SentinelStore
-from orchestrator import process_run
-from pipeline.flows import run_pipeline
+from sentinel.intent.parser import load_intent
+from sentinel.observability.store import SentinelStore
+from sentinel.orchestrator import process_run
+from sentinel.pipeline.flows import run_pipeline
 
 STAGE = "raw_transactions"
 BASELINE_DAYS = 15

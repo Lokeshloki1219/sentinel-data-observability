@@ -4,10 +4,10 @@ Sentinel — Demo Seeder.
 Populates the **live** warehouse (``config.DB_URL``) and vector memory
 (``config.CHROMA_DIR``) by running a stretch of clean pipeline runs followed by
 the labelled fault scenarios through the real control loop
-(:func:`orchestrator.process_run`).  After running this, launch the dashboard:
+(:func:`sentinel.orchestrator.process_run`).  After running this, launch the dashboard:
 
     python scripts/seed_demo.py
-    streamlit run dashboard/app.py
+    streamlit run sentinel/dashboard/app.py
 
 The Health Timeline, Incident feed (with Approve/Reject/Modify + preview), and
 Audit Log will all be populated.
@@ -30,13 +30,13 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from config import config
 from evaluation.run_experiments import FAULT_SCENARIOS
-from intent.parser import load_intent
-from memory.store import MemoryStore
-from observability.store import SentinelStore
-from orchestrator import process_run
-from pipeline.flows import run_pipeline
+from sentinel.config import config
+from sentinel.intent.parser import load_intent
+from sentinel.memory.store import MemoryStore
+from sentinel.observability.store import SentinelStore
+from sentinel.orchestrator import process_run
+from sentinel.pipeline.flows import run_pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s")
 logger = logging.getLogger("seed_demo")
@@ -61,7 +61,7 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
 
     reporter = None
     if use_llm:
-        from reasoning.reporter import make_reporter
+        from sentinel.reasoning.reporter import make_reporter
         reporter = make_reporter()
         logger.info("LLM reporting enabled (provider=%s, model=%s)", config.LLM_PROVIDER, reporter._model)
 
@@ -85,7 +85,7 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
         logger.info("  %-18s -> %d incident(s)", fault_spec.fault_type, len(incidents))
 
     logger.info(
-        "Done. Seeded %d incidents into %s. Launch:  streamlit run dashboard/app.py",
+        "Done. Seeded %d incidents into %s. Launch:  streamlit run sentinel/dashboard/app.py",
         incident_total, config.DB_URL,
     )
 

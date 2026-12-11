@@ -29,7 +29,7 @@ flowchart TD
     MEMORY["(5) MEMORY — memory/<br/>ChromaDB: incidents, outcomes, negatives"]
     GOV["(6) GOVERNANCE — governance/<br/>risk-tier gate · suppression · audit · auto-resolve"]
     ACTION["(4) ACTION — action/<br/>rerun_job · quarantine_batch (reversible, sandboxed)"]
-    OUT["routing/slack.py + dashboard/app.py<br/>(approve / reject / modify + preview)"]
+    OUT["sentinel/routing/slack.py + sentinel/dashboard/app.py<br/>(approve / reject / modify + preview)"]
 
     INTENT --> OBS
     TX --> METRICS
@@ -50,7 +50,7 @@ flowchart TD
     class ACTION constrained;
 ```
 
-`orchestrator.py::process_run` is the glue that runs this whole cycle for one completed
+`sentinel/orchestrator.py::process_run` is the glue that runs this whole cycle for one completed
 pipeline run (Spec §10): detect-before-persist (anomalous runs are stored with
 `baseline_ok = false` so they never become baseline; contract-only breaches — freshness,
 validity, uniqueness — don't skew volume/null/distribution stats and stay in) → group into **one incident per run**
@@ -118,7 +118,7 @@ flowchart LR
 (red: the job failed/slowed/retried — OOM, timeout, compute, 429). The example shows the
 flagship case: `enriched` fails (🔴) → `fraud_scoring_features` data collapses (🟠), linked by
 the **caused‑by** arc. Drive it live with `python scripts/seed_demo.py` then
-`streamlit run dashboard/app.py`.
+`streamlit run sentinel/dashboard/app.py`.
 
 ## Fidelity at a glance
 

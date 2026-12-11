@@ -7,12 +7,12 @@ from datetime import datetime, timezone
 import pandas as pd
 import pytest
 
-from action.executor import ActionExecutor
-from action.preview import preview_action
-from governance.audit import log_event, verify_audit_chain
-from governance.policy import confirmation_ok, confirmation_phrase
-from observability.store import SentinelStore
-from schemas import (
+from sentinel.action.executor import ActionExecutor
+from sentinel.action.preview import preview_action
+from sentinel.governance.audit import log_event, verify_audit_chain
+from sentinel.governance.policy import confirmation_ok, confirmation_phrase
+from sentinel.observability.store import SentinelStore
+from sentinel.schemas import (
     ActionType,
     AuditEvent,
     GateType,
@@ -138,11 +138,11 @@ def test_quarantine_preview_says_downstream_rows_move_too():
 
 
 def test_llm_target_is_sanitized_at_trust_boundary():
-    from intent.parser import load_intent
-    from orchestrator import process_run
-    from pipeline.faults import FaultSpec
-    from pipeline.flows import run_pipeline
-    from schemas import ReasoningOutput
+    from sentinel.intent.parser import load_intent
+    from sentinel.orchestrator import process_run
+    from sentinel.pipeline.faults import FaultSpec
+    from sentinel.pipeline.flows import run_pipeline
+    from sentinel.schemas import ReasoningOutput
 
     class EvilReporter:
         def generate_report(self, ctx):
@@ -168,10 +168,10 @@ def test_llm_target_is_sanitized_at_trust_boundary():
 
 import logging  # noqa: E402
 
-from governance.approval import execute_approved_action, process_resolution, undo_action  # noqa: E402
-from governance.resolution import check_auto_resolution  # noqa: E402
-from governance.suppression import create_suppression_from_incident, rule_suppresses  # noqa: E402
-from schemas import (  # noqa: E402
+from sentinel.governance.approval import execute_approved_action, process_resolution, undo_action  # noqa: E402
+from sentinel.governance.resolution import check_auto_resolution  # noqa: E402
+from sentinel.governance.suppression import create_suppression_from_incident, rule_suppresses  # noqa: E402
+from sentinel.schemas import (  # noqa: E402
     Anomaly,
     CheckType,
     DecisionType,
@@ -186,9 +186,9 @@ logging.disable(logging.WARNING)
 
 def _loop(days, fault_days=None, fault=None, rows=2000, store=None, auto_resolve=False):
     """Run the real control loop over *days*; inject *fault* on *fault_days*."""
-    from intent.parser import load_intent
-    from orchestrator import process_run
-    from pipeline.flows import run_pipeline
+    from sentinel.intent.parser import load_intent
+    from sentinel.orchestrator import process_run
+    from sentinel.pipeline.flows import run_pipeline
 
     store = store or SentinelStore(":memory:")
     intent = load_intent("transactions")
@@ -242,7 +242,7 @@ def test_successful_action_is_acted_not_resolved_and_undo_works():
 
 
 def test_sustained_drop_is_not_auto_resolved():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
     s, out = _loop(range(10), fault_days=set(range(6, 10)), fault=drop)
     first = out[6][0]
@@ -251,7 +251,7 @@ def test_sustained_drop_is_not_auto_resolved():
 
 
 def test_recovery_is_auto_resolved_without_claiming_a_fix():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
     s, out = _loop(range(10), fault_days={6}, fault=drop)
     first = out[6][0]
@@ -270,7 +270,7 @@ def test_recovery_is_auto_resolved_without_claiming_a_fix():
     ("duplicate_rows", "", {"dup_pct": 0.3}),
 ])
 def test_every_check_type_can_auto_resolve(fault):
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     spec = FaultSpec(*fault, seed=5)
     s, out = _loop(range(10), fault_days={6}, fault=spec)
     assert out[6], f"{fault[0]} produced no incident"
@@ -309,11 +309,11 @@ def test_schema_dismissal_creates_no_blanket_rule():
 def test_debounce_requires_consecutive_runs():
     from datetime import timedelta
 
-    from intent.parser import load_intent
-    from observability.detection.engine import run_detection
-    from observability.metrics import compute_metrics
-    from pipeline.flows import reference_now_for_day, run_pipeline
-    from schemas import Criticality
+    from sentinel.intent.parser import load_intent
+    from sentinel.observability.detection.engine import run_detection
+    from sentinel.observability.metrics import compute_metrics
+    from sentinel.pipeline.flows import reference_now_for_day, run_pipeline
+    from sentinel.schemas import Criticality
 
     intent = load_intent("transactions").model_copy(
         update={"criticality": Criticality.low, "freshness_sla_minutes": 60})
@@ -331,9 +331,9 @@ def test_debounce_requires_consecutive_runs():
 
 
 def test_rerun_job_executes_a_real_new_run():
-    from intent.parser import load_intent
-    from orchestrator import process_run
-    from pipeline.flows import run_pipeline
+    from sentinel.intent.parser import load_intent
+    from sentinel.orchestrator import process_run
+    from sentinel.pipeline.flows import run_pipeline
 
     s, out = _loop(range(3))
     run_id = s.get_recent_run_ids("transactions", 1)[0]
@@ -350,7 +350,7 @@ def test_rerun_job_executes_a_real_new_run():
 # ── Phase 3: detection ───────────────────────────────────────────────────
 
 def test_clean_runs_raise_nothing_with_real_stage_timing():
-    from pipeline.flows import run_pipeline
+    from sentinel.pipeline.flows import run_pipeline
 
     ops = run_pipeline(1, num_rows=500)["operational_signals"]
     assert all(0 <= o.duration_seconds < 30 for o in ops.values())  # measured, not hash()
@@ -359,8 +359,8 @@ def test_clean_runs_raise_nothing_with_real_stage_timing():
 
 
 def test_operational_cause_leaves_upstream_stages_clean():
-    from pipeline.faults import FaultSpec
-    from pipeline.flows import run_pipeline
+    from sentinel.pipeline.faults import FaultSpec
+    from sentinel.pipeline.flows import run_pipeline
 
     spec = FaultSpec("operational_cause", "enriched",
                      {"job_status": "failed", "downstream_fault_type": "row_drop",
@@ -374,9 +374,9 @@ def test_operational_cause_leaves_upstream_stages_clean():
 
 
 def test_empty_batch_is_flagged_and_missing_timestamp_is_not_zero():
-    from intent.parser import load_intent
-    from observability.detection.rules import check_freshness
-    from observability.metrics import compute_metrics
+    from sentinel.intent.parser import load_intent
+    from sentinel.observability.detection.rules import check_freshness
+    from sentinel.observability.metrics import compute_metrics
 
     intent = load_intent("transactions")
     empty = compute_metrics("r", "transactions", "raw_transactions",
@@ -395,7 +395,7 @@ def test_save_batch_matches_columns_by_name():
 
 
 def test_one_fault_is_one_incident_and_sustained_fault_stays_one():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
     s, out = _loop(range(10), fault_days={6, 7, 8}, fault=drop)
     assert len(out[6]) == 1                          # one root cause → one incident
@@ -407,14 +407,14 @@ def test_one_fault_is_one_incident_and_sustained_fault_stays_one():
 
 
 def test_schema_change_is_not_re_alerted_after_recovery():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     spec = FaultSpec("schema_change", "oldbalanceOrg", {"action": "drop"}, seed=3)
     _, out = _loop(range(9), fault_days={6}, fault=spec)
     assert out[6] and out[7] == [] and out[8] == []
 
 
 def test_not_a_problem_readmits_runs_to_baseline():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
     s, out = _loop(range(8), fault_days={6}, fault=drop)
     inc = out[6][0]
@@ -428,9 +428,9 @@ def test_not_a_problem_readmits_runs_to_baseline():
 # ── Phase 4: reasoning + memory ──────────────────────────────────────────
 
 def _ctx_with_symptoms():
-    from intent.parser import load_intent
-    from reasoning.context import assemble_context
-    from schemas import JobStatus, OperationalSignals
+    from sentinel.intent.parser import load_intent
+    from sentinel.reasoning.context import assemble_context
+    from sentinel.schemas import JobStatus, OperationalSignals
 
     now = datetime.now(timezone.utc)
     ops = lambda rid, d: OperationalSignals(run_id=rid, job_name="raw_transactions",  # noqa: E731
@@ -445,7 +445,7 @@ def _ctx_with_symptoms():
 def test_digest_carries_all_symptoms_and_duration_baseline():
     import json as _json
 
-    from reasoning.prompts import build_user_message
+    from sentinel.reasoning.prompts import build_user_message
     msg = _json.loads(build_user_message(_ctx_with_symptoms()))
     d = msg["signal_digest"]
     assert len(d["all_symptoms"]) == 2 and d["all_symptoms"][1].startswith("enriched")
@@ -476,8 +476,8 @@ def _resp(parsed=None, text="", stop="end_turn"):
 
 
 def _good_report():
-    from schemas import ActionType as AT
-    from schemas import CausedBy, ReasoningOutput, SuggestedAction
+    from sentinel.schemas import ActionType as AT
+    from sentinel.schemas import CausedBy, ReasoningOutput, SuggestedAction
     return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
                            caused_by=CausedBy.data_source, confidence=0.7,
                            suggested_action=SuggestedAction(type=AT.quarantine_batch,
@@ -491,7 +491,7 @@ def _good_report():
     (lambda n: _resp(text="{bad") if n == 1 else _resp(parsed=_good_report()), True, 2),
 ])
 def test_reporter_never_raises_and_retries_once(behaviour, valid, calls):
-    from reasoning.reporter import Reporter
+    from sentinel.reasoning.reporter import Reporter
     client = _FakeClient(behaviour)
     report, ok = Reporter(client=client).generate_report(_ctx_with_symptoms())
     assert ok is valid and (report is not None) is valid
@@ -501,7 +501,7 @@ def test_reporter_never_raises_and_retries_once(behaviour, valid, calls):
 def test_memory_retrieval_filters_dataset_and_distance():
     from types import SimpleNamespace
 
-    from memory.retrieve import retrieve_similar
+    from sentinel.memory.retrieve import retrieve_similar
     seen = {}
 
     def query(**kw):
@@ -537,7 +537,7 @@ def test_resolution_routing(decision, reason, status):
 
 
 def test_slack_routes_rules_only_critical_and_escapes_llm_text(monkeypatch):
-    import routing.slack as slack
+    import sentinel.routing.slack as slack
     sent = []
 
     class R:
@@ -566,7 +566,7 @@ def test_slack_routes_rules_only_critical_and_escapes_llm_text(monkeypatch):
 
 
 def test_recurrence_after_clean_run_is_a_new_incident():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
     _, out = _loop(range(10), fault_days={6, 8}, fault=drop)
     assert len(out[6]) == 1 and len(out[8]) == 1          # day 7 was clean in between
@@ -574,7 +574,7 @@ def test_recurrence_after_clean_run_is_a_new_incident():
 
 
 def test_surge_then_drop_is_not_merged():
-    from orchestrator import _attach_to_open, _symptom_key
+    from sentinel.orchestrator import _attach_to_open, _symptom_key
     inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
                    stage="raw_transactions", run_id="r", anomalies=[_anom(30.0)])
     s = SentinelStore(":memory:")
@@ -587,7 +587,7 @@ def test_surge_then_drop_is_not_merged():
 # ── Independent review findings ──────────────────────────────────────────
 
 def test_bounds_breach_has_its_own_metric_and_escapes_a_zscore_rule():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     _, out = _loop(range(8), fault_days={7}, fault=FaultSpec("row_drop", "", {"drop_pct": 0.6}, seed=3))
     assert "row_count_bounds" in {a.metric for inc in out[7] for a in inc.anomalies}
     s = SentinelStore(":memory:")
@@ -600,7 +600,7 @@ def test_bounds_breach_has_its_own_metric_and_escapes_a_zscore_rule():
 def test_auto_resolution_keeps_a_human_memory_record():
     from types import SimpleNamespace
 
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     written = []
     mem = SimpleNamespace(has_record=lambda _id: True, add_record=lambda *a, **k: written.append(a))
     s, out = _loop(range(10), fault_days={6}, fault=FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3))
@@ -609,7 +609,7 @@ def test_auto_resolution_keeps_a_human_memory_record():
 
 
 def test_persisting_fault_after_action_reopens_and_quarantine_is_not_credited():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     drop = FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3)
     s, out = _loop(range(7), fault_days={6}, fault=drop)
     inc = out[6][0]
@@ -643,13 +643,13 @@ def test_action_that_resolves_the_incident_is_not_reverted():
 
 
 def test_permanent_contract_breach_does_not_starve_baselines():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     s, _ = _loop(range(8), fault_days=set(range(8)), fault=FaultSpec("stale_data", "", {"stale_days": 7}, seed=1))
     assert len(s.get_recent_metrics("transactions", "raw_transactions", 30, baseline_only=True)) >= 5
 
 
 def test_one_unloadable_incident_does_not_block_the_sweep():
-    from pipeline.faults import FaultSpec
+    from sentinel.pipeline.faults import FaultSpec
     s, out = _loop(range(10), fault_days={6}, fault=FaultSpec("row_drop", "", {"drop_pct": 0.5}, seed=3))
     s.save_incident(Incident(incident_id="ghost", created_at=datetime.now(timezone.utc), dataset="ghost",
                              stage="raw_transactions", run_id="r", anomalies=[_anom(-5.0)]))
@@ -661,7 +661,7 @@ def test_one_unloadable_incident_does_not_block_the_sweep():
 def test_unknown_llm_action_is_downgraded_not_discarded():
     import json as _json
 
-    from reasoning.reporter import _parse_response
+    from sentinel.reasoning.reporter import _parse_response
     raw = _json.dumps({
         "likely_root_cause": "unit bug", "caused_by": "pipeline_logic", "confidence": 0.7,
         "severity": "high", "differential": [], "evidence": [],
@@ -673,10 +673,10 @@ def test_unknown_llm_action_is_downgraded_not_discarded():
 
 @pytest.mark.parametrize("action", ["add", "retype"])
 def test_added_and_retyped_columns_are_schema_faults(action):
-    from observability.detection.rules import check_schema
-    from observability.metrics import compute_metrics
-    from pipeline.faults import FaultSpec, inject_fault
-    from pipeline.flows import generate_batch
+    from sentinel.observability.detection.rules import check_schema
+    from sentinel.observability.metrics import compute_metrics
+    from sentinel.pipeline.faults import FaultSpec, inject_fault
+    from sentinel.pipeline.flows import generate_batch
     clean = generate_batch(1, num_rows=500)
     bad, _ = inject_fault(clean, FaultSpec(fault_type="schema_change", target="amount",
                                            params={"action": action}))
@@ -686,16 +686,16 @@ def test_added_and_retyped_columns_are_schema_faults(action):
 
 
 def test_context_carries_the_monitored_pipelines_version():
-    from pipeline.flows import PIPELINE_VERSION, run_pipeline
+    from sentinel.pipeline.flows import PIPELINE_VERSION, run_pipeline
     assert run_pipeline(1, num_rows=200)["pipeline_version"] == PIPELINE_VERSION
 
 
 # ── Suppression / escalation / contract typos ────────────────────────────
 
 def _run_rows(store, day, rows):
-    from intent.parser import load_intent
-    from orchestrator import process_run
-    from pipeline.flows import run_pipeline
+    from sentinel.intent.parser import load_intent
+    from sentinel.orchestrator import process_run
+    from sentinel.pipeline.flows import run_pipeline
     return process_run(run_pipeline(day, None, num_rows=rows), store, load_intent("transactions"))
 
 
@@ -715,7 +715,7 @@ def test_dismissed_surge_does_not_hide_a_much_bigger_one():
 
 
 def test_a_problem_that_gets_much_worse_is_escalated_not_hidden():
-    from orchestrator import _attach_to_open, _symptom_key
+    from sentinel.orchestrator import _attach_to_open, _symptom_key
     s = SentinelStore(":memory:")
     base = _anom(5.0).model_copy(update={"observed": 2500, "expected": 2000})
     inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
@@ -742,8 +742,8 @@ def test_escalation_end_to_end_opens_a_new_diagnosed_incident():
 
 
 def _typo_intent():
-    from intent.parser import load_intent
-    from schemas import RowRule
+    from sentinel.intent.parser import load_intent
+    from sentinel.schemas import RowRule
     good = load_intent("transactions")
     return good, good.model_copy(update={
         "accepted_null_pct": {**good.accepted_null_pct, "amout": 0.1},
@@ -751,8 +751,8 @@ def _typo_intent():
 
 
 def test_contract_typos_are_reported_not_silently_skipped():
-    from orchestrator import process_run
-    from pipeline.flows import run_pipeline
+    from sentinel.orchestrator import process_run
+    from sentinel.pipeline.flows import run_pipeline
     good, bad = _typo_intent()
     s = SentinelStore(":memory:")
     for d in range(3):
@@ -769,8 +769,8 @@ def test_contract_typos_are_reported_not_silently_skipped():
 
 
 def test_a_dropped_real_column_is_a_schema_change_not_a_typo():
-    from intent.parser import load_intent
-    from pipeline.faults import FaultSpec
+    from sentinel.intent.parser import load_intent
+    from sentinel.pipeline.faults import FaultSpec
     _, out = _loop(range(6), fault_days={5}, fault=FaultSpec("schema_change", "amount", {"action": "drop"}))
     metrics = {a.metric for inc in out[5] for a in inc.anomalies}
     assert "contract.unknown_column" not in metrics and any(m.startswith("schema") for m in metrics)
@@ -780,8 +780,8 @@ def test_a_dropped_real_column_is_a_schema_change_not_a_typo():
 # ── Lineage: pipeline bug vs bad source data ─────────────────────────────
 
 def test_in_stage_bug_leaves_upstream_clean_and_is_labelled_pipeline_logic():
-    from pipeline.faults import FaultSpec
-    from pipeline.flows import run_pipeline
+    from sentinel.pipeline.faults import FaultSpec
+    from sentinel.pipeline.flows import run_pipeline
     clean = run_pipeline(5, None, num_rows=500)["batches"]
     bug = run_pipeline(5, FaultSpec("distribution_shift", "amount",
                                     {"factor": 10.0, "at_stage": "cleaned_typed"}), num_rows=500)
@@ -796,8 +796,8 @@ def test_in_stage_bug_leaves_upstream_clean_and_is_labelled_pipeline_logic():
 
 @pytest.mark.parametrize("stage", ["nope", "raw_transactions"])
 def test_at_stage_must_be_a_real_transform(stage):
-    from pipeline.faults import FaultSpec
-    from pipeline.flows import run_pipeline
+    from sentinel.pipeline.faults import FaultSpec
+    from sentinel.pipeline.flows import run_pipeline
     with pytest.raises(ValueError):
         run_pipeline(1, FaultSpec("duplicate_rows", "", {"dup_pct": 0.1, "at_stage": stage}), num_rows=200)
 
@@ -809,11 +809,11 @@ def test_at_stage_must_be_a_real_transform(stage):
 def test_digest_tells_the_model_where_the_symptom_starts(params, expected):
     import json as _json
 
-    from intent.parser import load_intent
-    from orchestrator import process_run
-    from pipeline.faults import FaultSpec
-    from pipeline.flows import run_pipeline
-    from reasoning.prompts import build_user_message
+    from sentinel.intent.parser import load_intent
+    from sentinel.orchestrator import process_run
+    from sentinel.pipeline.faults import FaultSpec
+    from sentinel.pipeline.flows import run_pipeline
+    from sentinel.reasoning.prompts import build_user_message
 
     seen = {}
 

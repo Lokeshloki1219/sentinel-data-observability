@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import duckdb
 
-from observability.store import _TZ_COLUMNS
+from sentinel.observability.store import _TZ_COLUMNS
 
 ZONE = "America/Chicago"
 _REAL_CONNECT = duckdb.connect

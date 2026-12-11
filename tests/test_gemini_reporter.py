@@ -12,8 +12,8 @@ pytest.importorskip("google.genai")
 
 from google.genai import errors  # noqa: E402
 
-import reasoning.gemini_reporter as gr  # noqa: E402
-from reasoning.gemini_reporter import GeminiReporter  # noqa: E402
+import sentinel.reasoning.gemini_reporter as gr  # noqa: E402
+from sentinel.reasoning.gemini_reporter import GeminiReporter  # noqa: E402
 
 logging.disable(logging.WARNING)
 
@@ -63,8 +63,8 @@ def test_errors_and_garbage_return_none_never_raise():
 
 
 def test_provider_switch(monkeypatch):
-    from config import config
-    from reasoning.reporter import Reporter, make_reporter
+    from sentinel.config import config
+    from sentinel.reasoning.reporter import Reporter, make_reporter
     monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
     with pytest.raises(ValueError):
         make_reporter()
