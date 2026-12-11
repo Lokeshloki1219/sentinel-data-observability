@@ -22,15 +22,18 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+import pandas as pd
+
 from action.registry import get_action, is_blocked
 from config import config
 from governance.audit import log_event
 from governance.policy import evaluate_gate
 from governance.resolution import check_auto_resolution
-from intent.parser import unknown_columns
+from intent.parser import load_intent, unknown_columns
 from memory.retrieve import retrieve_similar
 from observability.detection.engine import group_related, max_severity, run_detection
 from observability.metrics import compute_metrics
+from observability.store import to_utc
 from reasoning.context import assemble_context
 from reasoning.reporter import Reporter
 from routing.slack import send_incident_to_slack
@@ -42,6 +45,7 @@ from schemas import (
     Incident,
     IncidentStatus,
     IntentConfig,
+    OperationalSignals,
     ReasoningOutput,
     SeverityLevel,
 )
@@ -54,6 +58,53 @@ _CONTRACT_CHECKS = {CheckType.freshness, CheckType.validity, CheckType.uniquenes
 
 # Action types that never require an approval gate (no real action proposed).
 _NON_ACTIONABLE = {ActionType.none, ActionType.manual}
+
+
+def observe_run(
+    store,
+    contract,
+    *,
+    period_end: datetime,
+    stages: Optional[Dict[str, pd.DataFrame]] = None,
+    signals: Optional[List[OperationalSignals]] = None,
+    delivery_id: Optional[str] = None,
+    probe: bool = False,
+    source: Optional[Dict[str, Any]] = None,
+    keep_rows: bool = False,
+    **kwargs,
+) -> List[Incident]:
+    """Tell Sentinel what one pipeline run produced; returns the incidents it opened.
+
+    Args:
+        store: the :class:`~observability.store.SentinelStore` that keeps the results.
+        contract: an :class:`~schemas.IntentConfig`, or a dataset name to load.
+        period_end: timezone-aware end of the data this run covers (the run clock).
+        stages: ``{stage name: DataFrame}`` in pipeline order.
+        signals: one :class:`~schemas.OperationalSignals` per job (its ``run_id`` is set here).
+        delivery_id: idempotency token; the same delivery for the same period is ignored.
+        probe: a test or placeholder run, never counted as the period's delivery.
+        source: where the run came from, e.g. ``{"kind": "demo", "day": 3}``.
+        keep_rows: also store the rows (needed for quarantine); off by default.
+        **kwargs: passed to :func:`process_run` (``memory_store``, ``reporter``, ...).
+    """
+    if period_end.tzinfo is None:
+        raise ValueError("period_end must be timezone-aware (e.g. ...+00:00)")
+    if keep_rows:  # refuse up front: a stored-but-rowless delivery couldn't be retried
+        for name in stages or {}:
+            store._safe_table(name)
+    intent = contract if isinstance(contract, IntentConfig) else load_intent(contract)
+    run_id = uuid.uuid4().hex[:12]
+    manifest = {
+        "run_id": run_id,
+        "reference_now": period_end,
+        "batches": dict(stages or {}),
+        "operational_signals": {s.job_name: s.model_copy(update={"run_id": run_id}) for s in signals or []},
+        "delivery_id": delivery_id,
+        "probe": probe,
+        "source": source,
+        "keep_rows": keep_rows,
+    }
+    return process_run(manifest, store, intent, **kwargs)
 
 
 def process_run(manifest: Dict[str, Any], store, *args, **kwargs) -> List[Incident]:
@@ -102,10 +153,25 @@ def _process_run(
     """
     run_id: str = manifest["run_id"]
     dataset = intent.dataset
-    reference_now: datetime = manifest.get("reference_now") or datetime.now(timezone.utc)
+    # The run clock is the end of the data's period; a naive time is read as UTC.
+    reference_now: datetime = to_utc(manifest.get("reference_now") or datetime.now(timezone.utc))
+    probe = bool(manifest.get("probe"))
+
+    # ── 0. Run identity: the store alone decides attempts (one transaction with the rest) ──
+    if not store.record_run(run_id, dataset, reference_now, delivery_id=manifest.get("delivery_id"),
+                            probe=probe, fault_injected=bool(manifest.get("fault_injected")),
+                            day=manifest.get("day"), source=manifest.get("source")):
+        logger.info("Delivery %s for %s at %s is already recorded; nothing to do",
+                    manifest.get("delivery_id"), dataset, reference_now.isoformat())
+        return []
+
+    # A delivered run of a later period is stored: this one is a backfill (or a late day).
+    backfill = not probe and store.has_period(dataset, reference_now)
 
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []
+    current: Dict[str, Any] = {}  # this run's metrics per stage, for the incident context
+    kept: set = set()  # stages whose rows this run stored (what a quarantine can act on)
     for stage_name, batch in manifest["batches"].items():
         metrics = compute_metrics(
             run_id=run_id,
@@ -123,13 +189,17 @@ def _process_run(
         # The stage's operational signal feeds OOM/timeout/slow/retry detection.
         op_sig = manifest.get("operational_signals", {}).get(stage_name)
         raw: List[Anomaly] = []
-        anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw)
+        anomalies = run_detection(metrics, store, intent, op=op_sig, raw_out=raw, probe=probe,
+                                  backfill=backfill)
+        current[stage_name] = metrics
 
         # Persist metrics + raw batch rows (the latter enables quarantine).
         # Anomalous runs stay out of future baselines (no baseline poisoning).
         store.save_metrics(metrics, baseline_ok=not any(a.check_type not in _CONTRACT_CHECKS for a in raw))
         try:
-            store.save_batch(stage_name, run_id, batch)
+            if manifest.get("keep_rows", True) and not batch.empty:  # observe_run keeps none by default
+                store.save_batch(stage_name, run_id, batch)
+                kept.add(stage_name)
         except Exception as exc:
             # Best-effort: a schema-change fault legitimately can't append to a
             # fixed-schema warehouse table; quarantine simply won't apply there.
@@ -147,7 +217,7 @@ def _process_run(
     # ── 1b. Contract entries that name no real column (typos) ───────────────
     known = {c for b in manifest["batches"].values() for c in b.columns} | store.known_columns(dataset)
     typos = unknown_columns(intent, known)
-    if typos:
+    if typos and manifest["batches"]:  # a signals-only run has no stage to pin it to
         first = next(iter(manifest["batches"]))
         logger.warning("Data contract for %s names unknown columns: %s", dataset, typos)
         all_anomalies.append(Anomaly(
@@ -162,7 +232,7 @@ def _process_run(
 
     # ── 3. Reason + create incidents (one per run) ──────────────────────────
     stage_order = list(manifest["batches"].keys())
-    open_by_key = _open_incident_index(store, dataset, run_id)
+    open_by_key = _open_incident_index(store, dataset, run_id) if all_anomalies else {}
     incidents: List[Incident] = []
     for group in group_related(all_anomalies, stage_order):
         # A symptom already tracked by an open incident is attached to it —
@@ -172,7 +242,8 @@ def _process_run(
             continue
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
-            allowed_stages=list(manifest["batches"].keys()),
+            current=current, allowed_stages=list(manifest["batches"].keys()),
+            kept_stages=kept,
             pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
@@ -183,10 +254,6 @@ def _process_run(
                 send_incident_to_slack(incident, slack_webhook)
             except Exception:
                 logger.exception("Slack routing failed for incident %s", incident.incident_id)
-
-    # Recorded last: a run that stopped part-way isn't marked done, so live.py retries its day.
-    store.save_run(run_id, dataset, manifest.get("day"), bool(manifest.get("fault_injected")),
-                   rerun_of=manifest.get("rerun_of"))
 
     # ── 4. Auto-resolution sweep ────────────────────────────────────────────
     if auto_resolve:
@@ -206,14 +273,14 @@ def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incide
     Only a sustained symptom (consecutive runs) is attached; the same metric
     recurring after a clean run is a new incident with its own diagnosis.
     """
-    prev = [r for r in store.get_recent_run_ids(dataset, 3) if r != run_id][:1]
+    prev = store.previous_run(run_id)
     index: Dict[tuple, Incident] = {}
     if not prev:
         return index
     for inc in store.get_open_incidents():
         if inc.dataset == dataset:
             for a in inc.anomalies:
-                if a.run_id == prev[0]:
+                if a.run_id == prev:
                     index.setdefault(_symptom_key(a), inc)
     return index
 
@@ -284,8 +351,10 @@ def _build_incident(
     intent: IntentConfig,
     memory_store,
     reporter: Optional[Reporter],
+    current: Optional[Dict[str, Any]] = None,
     allowed_stages: Optional[List[str]] = None,
     pipeline_version: str = "",
+    kept_stages: frozenset = frozenset(),
 ) -> Incident:
     """Assemble context, run reasoning, and persist one incident (spec §10)."""
     primary = group[0]
@@ -299,7 +368,10 @@ def _build_incident(
         except Exception:
             logger.exception("Memory retrieval failed for anomaly %s", primary.anomaly_id)
 
-    recent = store.get_recent_metrics(dataset, stage, n=config.BASELINE_WINDOW)
+    # This run first, then the eligible runs of earlier periods (a re-run shares its period
+    # with the attempt it replaced, so "newest by time" can't tell them apart).
+    now = [current[stage]] if current and stage in current else []
+    recent = now + store.get_metrics_before(dataset, stage, reference_now, config.BASELINE_WINDOW - len(now))
     ops = store.get_ops_signals(run_id)
     schema_current = recent[0].schema_ if recent else []
     ops_history = [o for st in dict.fromkeys(a.stage for a in group)
@@ -353,7 +425,10 @@ def _build_incident(
     # ── Gate evaluation ─────────────────────────────────────────────────────
     if report is not None and status != IncidentStatus.report_invalid:
         action = report.suggested_action
-        if action.type in _NON_ACTIONABLE or is_blocked(action.type):
+        # The target's rows weren't stored (none kept, empty, or not insertable): a quarantine
+        # has nothing to act on, so it stays a diagnosis.
+        no_rows = action.type == ActionType.quarantine_batch and action.target not in kept_stages
+        if action.type in _NON_ACTIONABLE or is_blocked(action.type) or no_rows:
             incident.status = IncidentStatus.open  # report-only, no action proposed
         else:
             action_def = get_action(action.type)

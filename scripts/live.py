@@ -94,8 +94,9 @@ def process_311_day(store, intent, d: date, run_kw: Optional[dict] = None,
     t0 = time.perf_counter()
     batch, retries = fetch_day(d)
     manifest = run_stages("nyc311", batch, uuid.uuid4().hex[:12], day_end_utc(d),
-                          # a test fault must not mark the real day as done
+                          # `day` is still written for older branches; a test fault isn't the real day
                           day=None if fault else d.toordinal(), fault_spec=fault)
+    manifest["probe"] = fault is not None  # a test fault must not count as the day's delivery
     _add_fetch_signal(manifest, "nyc311_raw", retries, time.perf_counter() - t0)
     incidents = process_run(manifest, store, intent, **(run_kw or {}))
     try:  # the day is committed: a broken stdout must not make it look failed
@@ -115,11 +116,10 @@ def process_311_range(store, intent, start: date, end: date, run_kw: Optional[di
     """
     errors: list = [] if failed is None else failed
     counts = daily_counts(start - timedelta(days=14), end + timedelta(days=2))
-    done = store.run_days("nyc311")
     made = 0
     d = start
     while d <= end:
-        if fault is None and d.toordinal() in done:
+        if fault is None and _delivered(store, d):
             pass
         elif not is_complete(d, counts):
             print(f"{d}  not complete yet (next day has {counts.get(d + timedelta(days=1), 0)} rows)")
@@ -136,15 +136,23 @@ def process_311_range(store, intent, start: date, end: date, run_kw: Optional[di
     return made
 
 
+def _delivered(store, d: date) -> bool:
+    """Day *d* has a delivered run: one whose period ends after D-1's real end and by D's
+    (from the real day ends, so 23- and 25-hour DST days work)."""
+    return store.has_period("nyc311", day_end_utc(d - timedelta(days=1)), day_end_utc(d))
+
+
 def late_run(store, intent, d: date, now: datetime, run_kw: Optional[dict] = None) -> bool:
     """Record the one 'publisher late' run for day *d* once it is overdue. Returns True if made."""
     run_id = f"late-{d.isoformat()}"
-    if d.toordinal() in store.run_days("nyc311") or store.get_run(run_id) is not None:
+    if _delivered(store, d) or store.get_run(run_id) is not None:
         return False
     if now < day_end_utc(d) + OVERDUE_AFTER:
         return False
-    # day=None: overdue never counts as done, so D is still processed when it arrives.
+    # A probe: it never counts as the day's delivery, so D is still processed when it arrives;
+    # the "late" delivery id makes the core record it once.
     manifest = run_stages("nyc311", nyc311_frame([]), run_id, day_end_utc(d), day=None)
+    manifest.update(probe=True, delivery_id="late")
     sig = manifest["operational_signals"]["nyc311_raw"]
     manifest["operational_signals"]["nyc311_raw"] = sig.model_copy(
         update={"status": JobStatus.skipped, "exit_code": None})
@@ -180,21 +188,22 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
     if left == 0:
         print(f"--minutes {minutes} is shorter than one {window_s:g}s window: nothing to capture")
         return 0
-    done = store.run_days("wiki_rc")
     made = 0
+    # No "already stored" skip: a restart starts a fresh set of windows (the resume point lives in
+    # memory only), so it never repeats a stored window end.
     for batch, reconnects, window_end in (stream if stream is not None else windows(window_s)):
-        day = int(window_end.timestamp() // 60)  # epoch minute: unique per window, survives restarts
-        if day not in done:
-            t0 = time.perf_counter()
-            manifest = run_stages("wiki_rc", batch, uuid.uuid4().hex[:12], window_end,
-                                  day=None if fault else day, fault_spec=fault)
-            _add_fetch_signal(manifest, "wiki_raw", reconnects, 0.0)
-            incidents = process_run(manifest, store, intent, **(run_kw or {}))
-            done.add(day)
-            made += 1
-            print(f"{window_end:%H:%M:%S}  rows={len(batch):>5}  reconnects={reconnects}  "
-                  f"incidents={len(incidents)}  ({time.perf_counter() - t0:.2f}s)")
-            fault = None  # a test fault applies to one window
+        t0 = time.perf_counter()
+        manifest = run_stages("wiki_rc", batch, uuid.uuid4().hex[:12], window_end,
+                              # epoch minute, still written for older branches
+                              day=None if fault else int(window_end.timestamp() // 60),
+                              fault_spec=fault)
+        manifest["probe"] = fault is not None
+        _add_fetch_signal(manifest, "wiki_raw", reconnects, 0.0)
+        incidents = process_run(manifest, store, intent, **(run_kw or {}))
+        made += 1
+        print(f"{window_end:%H:%M:%S}  rows={len(batch):>5}  reconnects={reconnects}  "
+              f"incidents={len(incidents)}  ({time.perf_counter() - t0:.2f}s)")
+        fault = None  # a test fault applies to one window
         if left is not None:
             left -= 1
             if left == 0:
@@ -207,9 +216,11 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
 def report(store, dataset: str, out: Path) -> dict:
     """Alerts per run and per check; CSV with an empty `verdict` column for labelling."""
     incidents = [i for i in store.list_incidents(100_000) if i.dataset == dataset]
-    runs = len(store.run_days(dataset))
-    late = [i for i in incidents if i.run_id.startswith("late-")]
-    faults = [i for i in incidents if (store.get_run(i.run_id) or {}).get("fault_injected")]
+    runs = store.count_runs(dataset)
+    run_of = {i.incident_id: store.get_run(i.run_id) or {} for i in incidents}
+    late = [i for i in incidents if run_of[i.incident_id].get("probe")
+            and run_of[i.incident_id].get("delivery_id") == "late"]
+    faults = [i for i in incidents if run_of[i.incident_id].get("probe") and i not in late]
     regular = [i for i in incidents if i not in late and i not in faults]
     checks = Counter((a.stage, a.check_type.value, a.metric) for i in regular for a in i.anomalies)
 
@@ -220,9 +231,10 @@ def report(store, dataset: str, out: Path) -> dict:
                     "observed", "expected", "severity", "status", "verdict"])
         for i in sorted(incidents, key=lambda x: x.created_at):
             a = i.anomalies[0]
-            day = (store.get_run(i.run_id) or {}).get("day")
-            # 311: the NYC day the data covers (created_at is the midnight after it); wiki: window end
-            when = date.fromordinal(day).isoformat() if dataset == "nyc311" and day else i.created_at.isoformat()
+            end = run_of[i.incident_id].get("period_end") or i.created_at
+            # 311: the NYC day the data covers (its period ends at the midnight after it); wiki: window end
+            when = ((pd.Timestamp(end).tz_convert(NYC_TZ) - pd.Timedelta(seconds=1)).date().isoformat()
+                    if dataset == "nyc311" else pd.Timestamp(end).isoformat())
             w.writerow([i.incident_id, i.run_id, when, i.stage,
                         ";".join(sorted({x.check_type.value for x in i.anomalies})),
                         ";".join(sorted({x.metric for x in i.anomalies})),
@@ -262,8 +274,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
-    if args.window < 60:  # windows are keyed by their end minute: two in one minute would collide
-        ap.error("--window must be at least 60 seconds")
+    if args.window <= 0:
+        ap.error("--window must be a positive number of seconds")
     if args.minutes is not None and args.minutes < 0:
         ap.error("--minutes must not be negative")
     try:

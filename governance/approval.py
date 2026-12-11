@@ -206,8 +206,16 @@ def _route_rejection(
 ) -> None:
     """Route a rejection by its reason code (§7.9)."""
     reason = resolution.reason
+    # A probe (test fault, "late" placeholder) must not change how real runs are judged.
+    probe = store.is_probe(incident.run_id)
+    if probe:
+        memory_store = None  # nor become a past example for real diagnoses
 
-    if reason == ReasonCode.not_a_problem:
+    if reason == ReasonCode.not_a_problem and probe:
+        incident.status = IncidentStatus.suppressed
+        logger.info("Incident %s: test run dismissed — no rules.", incident.incident_id)
+
+    elif reason == ReasonCode.not_a_problem:
         rules = create_suppression_from_incident(incident, store)
         # The pattern is accepted as normal: let these runs back into the baseline, unless
         # another incident still holds a (non-contract) symptom on the same run and stage.

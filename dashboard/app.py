@@ -199,7 +199,7 @@ def _access_gate() -> bool:
                 pw = st.text_input("Dashboard password", type="password", key="auth_pw")
                 ok = st.form_submit_button("Sign in", type="primary", use_container_width=True)
             if ok and pw:
-                if hmac.compare_digest(pw, expected):
+                if hmac.compare_digest(pw.encode(), expected.encode()):  # bytes: non-ASCII passwords work
                     st.session_state["auth_ok"] = True
                     st.session_state.pop("auth_pw", None)
                     st.rerun()
@@ -221,18 +221,15 @@ def _operator() -> str:
 
 def _make_rerun_fn(store: SentinelStore, memory_store: MemoryStore):
     """rerun_job hook: re-execute the pipeline for the run's logical day (no fault)."""
-    from datetime import timedelta
 
     def rerun(stage: str, run_id: str) -> dict:
         run = store.get_run(run_id)
-        if run is None or run.get("day") is None:
-            raise RuntimeError(f"Run '{run_id}' has no recorded day; cannot re-run it")
-        if run["dataset"] != "transactions":  # run_pipeline generates demo data; real days come from scripts/live.py
+        source = (run or {}).get("source") or {}
+        if source.get("kind") != "demo" or source.get("day") is None:
+            # run_pipeline generates demo data; real days come from scripts/live.py
             raise RuntimeError("Re-run works only for the demo pipeline; use scripts/live.py for real data")
-        manifest = run_pipeline(day=int(run["day"]))
-        manifest["rerun_of"] = run_id
-        # Same logical day, placed just after the original on the run clock.
-        manifest["reference_now"] = manifest["reference_now"] + timedelta(minutes=1)
+        # Same period, so the store records it as the next attempt of the run's day.
+        manifest = run_pipeline(day=int(source["day"]))
         # No sweep here: approval must first record the executed rerun (fix credit), then sweeps.
         incs = process_run(manifest, store, load_intent(run["dataset"]),
                            memory_store=memory_store, reporter=None, auto_resolve=False)
@@ -245,7 +242,6 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
     attention = [i for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i)]
     critical = sum(1 for i in attention if _severity(i) == "critical")
     confirming = sum(1 for i in incidents if i.status == IncidentStatus.acted)
-    runs = store.get_recent_run_ids("transactions", 1000)
     intact, _ = verify_audit_chain(store)
     unchained = store.count_unchained_audit_rows()
 
@@ -260,7 +256,7 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
               "#f59e0b" if attention else "#22c55e")
         + kpi("Critical", critical, "among those needing attention", "#ef4444" if critical else "#f1f5f9")
         + kpi("Confirming a fix", confirming, f"waiting for {config.AUTO_RESOLVE_K} clean runs")
-        + kpi("Runs observed", len(runs), "transactions pipeline")
+        + kpi("Runs observed", store.count_runs("transactions"), "transactions pipeline")
         + kpi("Audit log", "Intact" if intact else "BROKEN",
               f"{unchained} older entries not verifiable" if unchained else "hash chain verified on load",
               "#22c55e" if intact else "#ef4444")
@@ -484,11 +480,12 @@ def _render_health_timeline(store: SentinelStore):
     dataset = c1.selectbox("Dataset", ["transactions"], key="health_dataset")
     stage = c2.selectbox("Stage", _STAGE_ORDER, format_func=lambda x: _STAGE_LABELS[x], key="health_stage")
 
-    metrics_list = store.get_recent_metrics(dataset, stage, n=60)
+    # Every attempt, so a failed run stays visible after its re-run (as in the run picker).
+    metrics_list = store.get_recent_metrics(dataset, stage, n=60, with_replaced=True)
     if not metrics_list:
         st.info("No metrics yet. Run a batch from the Pipeline flow tab.")
         return
-    metrics_list.sort(key=lambda m: m.ts_run)
+    metrics_list.reverse()  # oldest first; a day's attempts in the order they ran
 
     # Runs that raised an incident at this stage, by worst severity.
     flagged = {}

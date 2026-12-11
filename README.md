@@ -397,15 +397,18 @@ Ida. A replay has no slow-ingest alerts, so it shows fewer incidents than the li
 Known limits:
 - **Weekend baselines:** a weekend day needs 5 earlier weekend days (about 3 weeks of runs) before
   its statistical checks run. Public holidays count as weekdays.
-- **Overdue days:** `--watch` records one `late-YYYY-MM-DD` run when a day is still not complete
-  at D+4 12:00 NYC. That incident closes after 3 later clean runs, even if D itself arrives later;
-  D is still processed when it arrives. A late D is checked against a baseline that includes the
-  days after it.
+- **Overdue days:** `--watch` records one `late-YYYY-MM-DD` placeholder when a day is still not
+  complete at D+4 12:00 NYC. The placeholder never counts as D's data: D is still processed when it
+  arrives, and is checked only against days before it. The incident closes after 3 clean runs
+  processed after it (D's own run counts).
 - **Reproducing the numbers:** downloaded days are cached in `data/real/nyc311/`. A replay from
   the cache into a fresh DB gives the replay numbers above, not the live run's: the slow-ingest
   alerts need a slow download, and fixes made since 9 Dec changed some checks.
-- **Test faults on past days:** `--fault` on a day that already has 3 later runs in the DB shows as
-  resolved at once, because auto-resolution finds those later clean runs. Use a scratch DB copy.
+- **Test faults:** a `--fault` run is a test probe. It never replaces the day's real run or enters a
+  baseline, and its incident closes only after 3 clean runs processed after it.
+- **Older DB files** are upgraded in place the first time this version opens them (times become
+  UTC moments; each run gets its period and attempt). Older branches can still read and write
+  an upgraded file. Copy `data/` first if you want to keep the old format.
 - **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are
   re-processed with `scripts/live.py`. The health page shows the demo data only.
 - **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id

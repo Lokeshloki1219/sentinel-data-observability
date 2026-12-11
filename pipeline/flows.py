@@ -204,8 +204,10 @@ def run_pipeline(
     run_id = str(uuid.uuid4())[:12]
     logger.info("Starting pipeline run %s for day %d", run_id, day)
     batch = generate_batch(day=day, num_rows=num_rows)
-    return run_stages("transactions", batch, run_id, reference_now_for_day(day), day=day,
-                      fault_spec=fault_spec)
+    manifest = run_stages("transactions", batch, run_id, reference_now_for_day(day), day=day,
+                          fault_spec=fault_spec)
+    manifest["source"] = {"kind": "demo", "day": day}  # the demo re-run rebuilds this day
+    return manifest
 
 
 def run_stages(

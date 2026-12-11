@@ -95,4 +95,5 @@ def confirmation_ok(gate: GateType, incident_id: str, typed: str) -> bool:
         return False
     if gate == GateType.one_click:
         return True
-    return hmac.compare_digest((typed or "").strip(), confirmation_phrase(incident_id))
+    # Bytes: compare_digest refuses non-ASCII str, and a typed "é" must be a wrong phrase, not a crash.
+    return hmac.compare_digest((typed or "").strip().encode(), confirmation_phrase(incident_id).encode())
