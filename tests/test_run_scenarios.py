@@ -945,3 +945,33 @@ def test_registry_a_case_variant_of_another_datasets_kept_table_is_refused():
     s.record_run("r1", "a", T0, stages={"data": ["orders"], "signals": [], "kept": True})
     with pytest.raises(ValueError, match="another dataset"):
         s.record_run("r2", "b", T0, stages={"data": ["ORDERS"], "signals": [], "kept": True})
+
+
+def test_registry_a_date_only_hours_since_is_midnight_utc(tmp_path):
+    s = SentinelStore(":memory:")
+    c = contract(tmp_path, "steps", event_time_column="step", event_time_hours_since="2024-01-01")
+    obs(s, c, 0, stages={"t": pd.DataFrame({"step": [1, 2]})})  # used to crash: naive minus aware
+    assert load_intent(c).event_time_hours_since == datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+
+def test_27e_a_check_outside_the_runs_stages_suggests_no_action(tmp_path):
+    from schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+
+    class Rerun:
+        def generate_report(self, ctx):
+            return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
+                                   caused_by=CausedBy.data_source, confidence=0.7,
+                                   suggested_action=SuggestedAction(type=ActionType.rerun_job,
+                                                                    target="dbt_model_x")), True
+
+    s, c = SentinelStore(":memory:"), contract(tmp_path, "shop")
+    (inc,) = obs(s, c, 0, checks=[check("fail")], reporter=Rerun())
+    assert inc.stage == "customers" and inc.report.suggested_action.type == ActionType.manual
+    assert inc.status == IncidentStatus.open  # nothing to approve that the executor would refuse
+
+
+def test_registry_a_run_that_stored_no_rows_claims_no_table(tmp_path):
+    s = SentinelStore(":memory:")
+    obs(s, contract(tmp_path, "a"), 0, stages={"orders": pd.DataFrame()}, keep_rows=True)
+    assert s.run_stages(s.get_runs_after_run("a", "none", T0 - timedelta(days=1))[0])["kept"] is False
+    obs(s, contract(tmp_path, "b"), 0, stages={"orders": pd.DataFrame({"x": [1]})}, keep_rows=True)

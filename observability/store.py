@@ -645,10 +645,11 @@ class SentinelStore:
     def save_contract(self, intent: IntentConfig) -> None:
         """Keep the contract *intent.dataset* was last observed with."""
         data = intent.model_dump_json()
-        if self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?", [intent.dataset, data]):
-            return
-        self._execute("DELETE FROM contracts WHERE dataset = ?", [intent.dataset])
-        self._execute("INSERT INTO contracts (dataset, data) VALUES (?, ?)", [intent.dataset, data])
+        with self.transaction():  # look, delete, insert as one step: runs may be processed at once
+            if self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?", [intent.dataset, data]):
+                return
+            self._execute("DELETE FROM contracts WHERE dataset = ?", [intent.dataset])
+            self._execute("INSERT INTO contracts (dataset, data) VALUES (?, ?)", [intent.dataset, data])
 
     def get_contract(self, dataset: str) -> Optional[IntentConfig]:
         rows = self._fetchall("SELECT data FROM contracts WHERE dataset = ?", [dataset])
@@ -884,17 +885,17 @@ class SentinelStore:
         ``{"data": [...], "signals": [...], "kept": bool}``: what actions may target.
         """
         period_end = to_utc(period_end)
-        if stages and stages.get("kept"):
-            for stage in stages["data"]:
-                self._safe_table(stage)  # kept rows live in a table named after the stage
-                if self._fetchall(
-                        "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') AS BOOLEAN) "
-                        "AND list_contains(list_transform(CAST(json_extract(stages, '$.data') AS VARCHAR[]), "
-                        "x -> lower(x)), lower(?)) LIMIT 1",  # table names ignore case
-                        [dataset, stage]):
-                    raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
-                                     "rename the stage or don't keep rows")
         with self.transaction():  # checks and insert as one step (Streamlit threads share a store)
+            if stages and stages.get("kept"):
+                for stage in stages["data"]:
+                    self._safe_table(stage)  # kept rows live in a table named after the stage
+                    if self._fetchall(
+                            "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') "
+                            "AS BOOLEAN) AND list_contains(list_transform(CAST(json_extract(stages, '$.data') "
+                            "AS VARCHAR[]), x -> lower(x)), lower(?)) LIMIT 1",  # table names ignore case
+                            [dataset, stage]):
+                        raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
+                                         "rename the stage or don't keep rows")
             # A probe and a real delivery never share a token: neither may hide the other.
             if delivery_id is not None and self._fetchall(
                     "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ? "
@@ -953,6 +954,11 @@ class SentinelStore:
         """Delivered (eligible) runs of *dataset*, or of every dataset."""
         return self._fetchall(f"SELECT COUNT(*) FROM runs r WHERE COALESCE(r.dataset = ?, TRUE) AND {_ELIGIBLE}",
                               [dataset])[0][0]
+
+    def mark_rows_not_kept(self, run_id: str) -> None:
+        """*run_id* asked to keep rows but stored none: it claims no table and offers no quarantine."""
+        self._execute("UPDATE runs SET stages = json_merge_patch(stages, '{\"kept\": false}') WHERE run_id = ?",
+                      [run_id])
 
     def run_stages(self, run_id: str) -> Optional[Dict[str, Any]]:
         """``{"data": [...], "signals": [...], "kept": bool}`` recorded for *run_id*, None if unknown."""

@@ -253,6 +253,9 @@ def _process_run(
             expected="every contract column exists", deviation=float(len(typos)),
             severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc)))
 
+    if keep_rows and not kept:  # asked to keep rows, stored none (empty or not insertable)
+        store.mark_rows_not_kept(run_id)
+
     # ── 1c. Jobs with no data stage (fetches, sensors, dbt tasks) ──────────
     for job in jobs:
         all_anomalies.extend(detect_operational(signals[job], reference_now, data_stages, store, intent,
@@ -472,13 +475,17 @@ def _build_incident(
         elif report is not None:
             # Trust boundary: the LLM's free-text target later names a warehouse
             # table, so only a known pipeline stage may survive.
-            allowed = set(allowed_stages or [stage])
+            allowed = set(allowed_stages if allowed_stages is not None else [stage])
             action = report.suggested_action
             if action.type not in _NON_ACTIONABLE and action.target not in allowed:
-                target_rewrite = {"from": action.target[:200], "to": stage}
+                # A check's stage need not be one of the run's: then no action can target it.
+                to = stage if stage in allowed else None
+                target_rewrite = {"from": action.target[:200], "to": to or "manual"}
                 action.target = stage
+                if to is None:
+                    action.type = ActionType.manual
                 logger.warning("LLM action target %r not a pipeline stage; using %r",
-                               target_rewrite["from"], stage)
+                               target_rewrite["from"], target_rewrite["to"])
 
     incident = Incident(
         incident_id=uuid.uuid4().hex[:12],

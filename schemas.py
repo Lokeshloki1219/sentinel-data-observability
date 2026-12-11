@@ -231,6 +231,10 @@ class IntentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _sane(self):
+        if self.event_time_hours_since is not None:  # a plain date means midnight UTC
+            t = self.event_time_hours_since
+            self.event_time_hours_since = (t.replace(tzinfo=timezone.utc) if t.tzinfo is None
+                                           else t.astimezone(timezone.utc))
         if self.weekend_baseline_tz is not None:  # "" is a typo, not "off": leave the key out for off
             try:
                 ZoneInfo(self.weekend_baseline_tz)  # an unknown zone fails at load, not mid-run
