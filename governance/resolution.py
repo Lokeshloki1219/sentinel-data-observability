@@ -148,6 +148,8 @@ def _still_anomalous(
 def _anomaly_cleared(a: Anomaly, created_at: datetime, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
     # Newest first, bounded: a week's worth of k-windows reaches past unjudgeable weekdays.
+    # shortcut: with sub-daily runs the newest k*7 can all be unjudgeable weekdays, so the incident
+    # waits for its own day kind to come round (never closes early); page further back if that delay matters.
     post = store.get_metrics_after(a.dataset, a.stage, created_at, limit=k * 7)
     if len(post) < k:
         return None
