@@ -246,7 +246,7 @@ drift) per stage.
 - Re-run end-to-end:
   ```bash
   python scripts/seed_demo.py            # populate the live dashboard DB
-  streamlit run sentinel/dashboard/app.py         # health, incidents, approve/reject/modify
+  sentinel dashboard         # health, incidents, approve/reject/modify
   python -m evaluation.run_experiments   # detection F1 + FP trend (no key needed)
   pytest -q                              # unit + integration tests
   ```

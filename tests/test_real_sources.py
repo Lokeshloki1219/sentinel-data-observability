@@ -10,12 +10,8 @@ from pathlib import Path
 import pytest
 import requests
 
-sys.path.insert(0, ".")
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-
-import live  # noqa: E402  (scripts/live.py)
-
 import sentinel.pipeline.real_sources as rs
+from sentinel import samples as live
 from sentinel.intent.parser import load_intent
 from sentinel.observability.metrics import compute_metrics
 from sentinel.observability.store import SentinelStore

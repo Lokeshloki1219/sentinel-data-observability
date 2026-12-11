@@ -118,7 +118,7 @@ flowchart LR
 (red: the job failed/slowed/retried — OOM, timeout, compute, 429). The example shows the
 flagship case: `enriched` fails (🔴) → `fraud_scoring_features` data collapses (🟠), linked by
 the **caused‑by** arc. Drive it live with `python scripts/seed_demo.py` then
-`streamlit run sentinel/dashboard/app.py`.
+`sentinel dashboard`.
 
 ## Fidelity at a glance
 

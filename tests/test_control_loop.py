@@ -3,9 +3,7 @@
 Run with:  python tests/smoke_test.py   (or  pytest tests/smoke_test.py)
 """
 
-import sys
 
-sys.path.insert(0, ".")
 
 from sentinel.intent.parser import load_intent
 from sentinel.memory.store import MemoryStore

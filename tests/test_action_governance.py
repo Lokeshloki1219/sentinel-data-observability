@@ -1,12 +1,8 @@
 """Extended smoke test: action execution, quarantine+undo, suppression,
 approval routing, and auto-resolution — all without an LLM.
 
-Run with:  python tests/smoke_test_extended.py  (or pytest)
+Run with:  pytest tests/test_action_governance.py
 """
-
-import sys
-
-sys.path.insert(0, ".")
 
 from sentinel.action.executor import ActionExecutor
 from sentinel.action.registry import get_action

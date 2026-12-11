@@ -7,7 +7,7 @@ the labelled fault scenarios through the real control loop
 (:func:`sentinel.orchestrator.process_run`).  After running this, launch the dashboard:
 
     python scripts/seed_demo.py
-    streamlit run sentinel/dashboard/app.py
+    sentinel dashboard
 
 The Health Timeline, Incident feed (with Approve/Reject/Modify + preview), and
 Audit Log will all be populated.
@@ -85,7 +85,7 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
         logger.info("  %-18s -> %d incident(s)", fault_spec.fault_type, len(incidents))
 
     logger.info(
-        "Done. Seeded %d incidents into %s. Launch:  streamlit run sentinel/dashboard/app.py",
+        "Done. Seeded %d incidents into %s. Launch:  sentinel dashboard",
         incident_total, config.DB_URL,
     )
 

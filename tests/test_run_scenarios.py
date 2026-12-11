@@ -4,20 +4,14 @@ Each test is one sequence from the plan's Scenarios table; its number is in the 
 """
 
 import json
-import sys
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, ".")
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-
-import live  # noqa: E402  (scripts/live.py)
-
 import sentinel.pipeline.real_sources as rs  # noqa: E402
+from sentinel import samples as live
 from sentinel.governance.audit import verify_audit_chain  # noqa: E402
 from sentinel.intent.parser import load_intent  # noqa: E402
 from sentinel.observability.detection.engine import debounce  # noqa: E402

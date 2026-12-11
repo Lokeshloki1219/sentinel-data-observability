@@ -6,8 +6,6 @@ suite stays quick and deterministic.  Run with:  pytest tests/test_units.py
 
 import sys
 
-sys.path.insert(0, ".")
-
 from sentinel.action.registry import BACKFILL_DEFINITION, get_action, is_blocked
 from sentinel.governance.policy import evaluate_gate
 from sentinel.observability.detection.rules import _severity_from_deviation

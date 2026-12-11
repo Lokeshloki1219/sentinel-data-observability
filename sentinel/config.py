@@ -64,7 +64,7 @@ class Config:
     DATA_DIR: Path = _HOME / "data"
     INTENT_DIR: Path = Path(__file__).resolve().parent / "intent" / "datasets"  # shipped with the package
     # Memory belongs to a DB file (as its incidents do): the default DB keeps chroma_data/, any
-    # other keeps <db>.chroma next to it, so the dashboard and scripts/live.py share it and a
+    # other keeps <db>.chroma next to it, so the dashboard and `sentinel try` share it and a
     # copy of a DB elsewhere (e.g. a scratch copy for --fault tests) never writes into the original's.
     CHROMA_DIR: Path = (_HOME / "chroma_data"
                         if DB_URL == ":memory:" or Path(DB_URL) == _HOME / "data" / "sentinel.duckdb"

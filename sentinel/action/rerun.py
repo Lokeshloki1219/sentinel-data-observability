@@ -33,7 +33,7 @@ def rerun_unavailable(run: Optional[dict]) -> Optional[str]:
     kind = source.get("kind") or "unknown"
     if kind not in HANDLERS:
         return (f"Re-run works only for the demo pipeline here; runs from '{kind}' are re-run where "
-                "they came from (scripts/live.py for the real-data samples)")
+                "they came from (`sentinel try` for the real-data samples)")
     if kind == "demo" and source.get("day") is None:
         return "This demo run has no recorded day, so it can't be rebuilt"
     return None

@@ -34,7 +34,7 @@ and the [design write-up](docs/writeup.md).
 > The last scene is real NYC 311 data, where Sentinel flagged Hurricane Ida.
 > [Sharper MP4](docs/demo.mp4)._
 >
-> _Try it with `python scripts/seed_demo.py --fresh` → `streamlit run sentinel/dashboard/app.py`; the
+> _Try it with `python scripts/seed_demo.py --fresh` → `sentinel dashboard`; the
 > **🔀 Pipeline Flow** tab animates each run live._
 
 ## Architecture — six layers
@@ -147,7 +147,7 @@ copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLAC
 python scripts/seed_demo.py --fresh
 
 # 4. Launch the dashboard
-streamlit run sentinel/dashboard/app.py
+sentinel dashboard
 ```
 
 To use Sentinel from your own project, install it from this repository. The core alone runs the
@@ -393,11 +393,11 @@ Two public sources, no API keys, run through the same `process_run` as the demo
 
 ```bash
 # Each dataset/period gets its own DB: baselines are the newest 30 runs, so mixing periods would compare unrelated days.
-SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --from 2026-10-08 --to 2026-12-06
-SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --watch     # hourly: new days + overdue alerts
-SENTINEL_DB_URL=data/wiki.duckdb python scripts/live.py wiki_rc --window 60 --minutes 30
-SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --report    # alerts per run/check + data/real_alerts_nyc311.csv
-python scripts/live.py nyc311 --from 2026-11-01 --to 2026-11-01 --fault column_null:complaint_type  # labelled test fault
+SENTINEL_DB_URL=data/real.duckdb sentinel try nyc311 --from 2026-10-08 --to 2026-12-06
+SENTINEL_DB_URL=data/real.duckdb sentinel try nyc311 --watch     # hourly: new days + overdue alerts
+SENTINEL_DB_URL=data/wiki.duckdb sentinel try wiki_rc --window 60 --minutes 30
+SENTINEL_DB_URL=data/real.duckdb sentinel try nyc311 --report    # alerts per run/check + data/real_alerts_nyc311.csv
+sentinel try nyc311 --from 2026-11-01 --to 2026-11-01 --fault column_null:complaint_type  # labelled test fault
 ```
 
 `--llm` adds an LLM report per new incident (off by default). Re-running a range adds no runs.
@@ -442,7 +442,7 @@ Known limits:
   UTC moments; each run gets its period and attempt). Older branches can still read and write
   an upgraded file. Copy `data/` first if you want to keep the old format.
 - **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are
-  re-processed with `scripts/live.py`. The health page shows the demo data only.
+  re-processed with `sentinel try`. The health page shows the demo data only.
 - **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id
   and replays what was missed. Replays are de-duplicated, but they all land in one window, so
   that window is larger than normal.

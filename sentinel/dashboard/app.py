@@ -7,14 +7,6 @@ with action preview. Implements the full 4-way resolution routing UI.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-# Ensure the repository root (which holds the sentinel package) is on path
-_root = str(Path(__file__).resolve().parents[2])
-if _root not in sys.path:
-    sys.path.insert(0, _root)
-
 import hmac
 import html
 import logging

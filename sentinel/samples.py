@@ -1,18 +1,18 @@
 """
-Sentinel — run the control loop on real data.
+Sentinel — run the control loop on real data (`sentinel try`).
 
 NYC 311 (daily batch, one run per complete NYC-local day)::
 
-    python scripts/live.py nyc311 --from 2026-10-08 --to 2026-12-06
-    python scripts/live.py nyc311 --watch            # hourly; new complete days + late-day alerts
+    sentinel try nyc311 --from 2026-10-08 --to 2026-12-06
+    sentinel try nyc311 --watch            # hourly; new complete days + late-day alerts
 
 Wikimedia recentchange (live stream, one run per wall-clock window)::
 
-    python scripts/live.py wiki_rc --window 60 --minutes 30
+    sentinel try wiki_rc --window 60 --minutes 30
 
 Report (any dataset)::
 
-    python scripts/live.py nyc311 --report           # writes data/<db name>_alerts_nyc311.csv
+    sentinel try nyc311 --report           # writes data/<db name>_alerts_nyc311.csv
 
 Each dataset/period should get its own DB (``SENTINEL_DB_URL``): baselines are the
 newest 30 runs by timestamp, so mixing e.g. 2021 replays with 2026 runs in one
@@ -31,10 +31,6 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
-
-_ROOT = Path(__file__).resolve().parent.parent
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
 
 import pandas as pd
 
@@ -259,7 +255,8 @@ def report(store, dataset: str, out: Path) -> dict:
 # ── CLI ────────────────────────────────────────────────────────────────────
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="sentinel try", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dataset", choices=["nyc311", "wiki_rc"])
     ap.add_argument("--from", dest="start", type=date.fromisoformat, help="nyc311: first day (YYYY-MM-DD)")
     ap.add_argument("--to", dest="end", type=date.fromisoformat, help="nyc311: last day, inclusive")
@@ -287,7 +284,7 @@ def main(argv=None) -> int:
     if args.report:
         report(store, args.dataset, config.DATA_DIR / f"{Path(config.DB_URL).stem}_alerts_{args.dataset}.csv")
         return 0
-    # Same layers as the demo (seed_demo.py): memory of past incidents, Slack, optional LLM report.
+    # Same layers as the demo (scripts/seed_demo.py): memory of past incidents, Slack, optional LLM report.
     # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
     from sentinel.memory.store import MemoryStore
     run_kw = {"memory_store": MemoryStore(str(config.CHROMA_DIR)),

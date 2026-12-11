@@ -24,7 +24,7 @@ seed:               ## populate the live dashboard DB (rules-only, no API key)
 	$(PY) scripts/seed_demo.py --fresh
 
 demo: seed          ## seed + launch the Streamlit dashboard
-	streamlit run sentinel/dashboard/app.py
+	sentinel dashboard
 
 lint:               ## ruff
 	ruff check .
