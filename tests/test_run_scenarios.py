@@ -9,6 +9,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 sys.path.insert(0, ".")
@@ -205,6 +206,44 @@ def test_18a_signals_only_run_on_a_new_dataset():
     assert s.count_runs("nyc311") == 1
 
 
+def test_18b_a_probe_does_not_take_the_real_deliverys_token():
+    s = SentinelStore(":memory:")
+    stages = run_pipeline(0, num_rows=2000)["batches"]
+    when = reference_now_for_day(0)
+    observe_run(s, PAYSIM, period_end=when, stages=stages, delivery_id="d1", probe=True)
+    observe_run(s, PAYSIM, period_end=when, stages=stages, delivery_id="d1")
+    observe_run(s, PAYSIM, period_end=when, stages=stages, delivery_id="d1")  # repeated: ignored
+    assert s.count_runs("transactions") == 1
+
+
+def test_18c_keeping_rows_under_a_reserved_name_is_refused_before_anything_is_stored():
+    s = SentinelStore(":memory:")
+    frame = run_pipeline(0, num_rows=200)["batches"]["raw_transactions"]
+    with pytest.raises(ValueError, match="reserved"):
+        observe_run(s, PAYSIM, period_end=reference_now_for_day(0), stages={"orders_quarantine": frame},
+                    delivery_id="d1", keep_rows=True)
+    assert s.count_runs("transactions") == 0
+
+
+def test_18d_without_stored_rows_a_quarantine_stays_a_diagnosis():
+    from schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+
+    class Quarantine:
+        def generate_report(self, ctx):
+            return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
+                                   caused_by=CausedBy.data_source, confidence=0.7,
+                                   suggested_action=SuggestedAction(type=ActionType.quarantine_batch,
+                                                                    target="raw_transactions")), True
+
+    s = SentinelStore(":memory:")
+    for d in range(6):
+        observe_run(s, PAYSIM, period_end=reference_now_for_day(d),
+                    stages=run_pipeline(d, num_rows=2000)["batches"], auto_resolve=False)
+    incs = observe_run(s, PAYSIM, period_end=reference_now_for_day(6), reporter=Quarantine(),
+                       stages=run_pipeline(6, fault_spec=DROP, num_rows=2000)["batches"])
+    assert incs and all(i.status == IncidentStatus.open for i in incs)
+
+
 def test_19_superseded_failed_attempt_is_never_counted():
     s = SentinelStore(":memory:")
     clean_days(s, range(7))
@@ -358,7 +397,10 @@ def old_311(tmp_path, monkeypatch, fake_311):
 
 def test_11_13_old_file_upgrades_in_place(old_311, fake_311):
     stored = old_db.sql(old_311, "SELECT ts_run, data FROM run_metrics ORDER BY ts_run LIMIT 1")[0]
-    assert stored[0].isoformat() != json.loads(stored[1])["ts_run"][:19]  # local time, not UTC
+    assert old_db.sql(old_311, "SELECT data_type FROM information_schema.columns "
+                      "WHERE table_name = 'run_metrics' AND column_name = 'ts_run'") == [("TIMESTAMP",)]
+    utc = pd.Timestamp(json.loads(stored[1])["ts_run"])
+    assert stored[0] == utc.tz_convert(old_db.ZONE).tz_localize(None).to_pydatetime()  # Chicago wall time
 
     s, intent = SentinelStore(old_311), load_intent("nyc311")
     assert s._fetchall("SELECT COUNT(*) FROM run_metrics WHERE ts_run <> "

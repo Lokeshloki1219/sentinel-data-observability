@@ -89,6 +89,9 @@ def observe_run(
     """
     if period_end.tzinfo is None:
         raise ValueError("period_end must be timezone-aware (e.g. ...+00:00)")
+    if keep_rows:  # refuse up front: a stored-but-rowless delivery couldn't be retried
+        for name in stages or {}:
+            store._safe_table(name)
     intent = contract if isinstance(contract, IntentConfig) else load_intent(contract)
     run_id = uuid.uuid4().hex[:12]
     manifest = {
@@ -238,6 +241,7 @@ def _process_run(
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
             current=current, allowed_stages=list(manifest["batches"].keys()),
+            rows_kept=manifest.get("keep_rows", True),
             pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
@@ -348,6 +352,7 @@ def _build_incident(
     current: Optional[Dict[str, Any]] = None,
     allowed_stages: Optional[List[str]] = None,
     pipeline_version: str = "",
+    rows_kept: bool = True,
 ) -> Incident:
     """Assemble context, run reasoning, and persist one incident (spec §10)."""
     primary = group[0]
@@ -418,7 +423,9 @@ def _build_incident(
     # ── Gate evaluation ─────────────────────────────────────────────────────
     if report is not None and status != IncidentStatus.report_invalid:
         action = report.suggested_action
-        if action.type in _NON_ACTIONABLE or is_blocked(action.type):
+        # No stored rows: a quarantine has nothing to act on, so it stays a diagnosis.
+        no_rows = action.type == ActionType.quarantine_batch and not rows_kept
+        if action.type in _NON_ACTIONABLE or is_blocked(action.type) or no_rows:
             incident.status = IncidentStatus.open  # report-only, no action proposed
         else:
             action_def = get_action(action.type)

@@ -539,7 +539,8 @@ class SentinelStore:
         """Every column seen in the last *n* runs of any stage of *dataset*."""
         stages = [r[0] for r in self._fetchall(
             "SELECT DISTINCT stage FROM run_metrics WHERE dataset = ?", [dataset])]
-        return {c.name for st in stages for m in self.get_recent_metrics(dataset, st, n)
+        # Replaced attempts were real data too; probes are left out.
+        return {c.name for st in stages for m in self.get_recent_metrics(dataset, st, n, with_replaced=True)
                 for c in m.schema_}
 
     def get_metrics_before(self, dataset: str, stage: str, ts, n: int = 30,
@@ -819,9 +820,10 @@ class SentinelStore:
         the attempt it replaces. ``seq`` records the processing order.
         """
         period_end = to_utc(period_end)
+        # A probe and a real delivery never share a token: neither may hide the other.
         if delivery_id is not None and self._fetchall(
-                "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ?",
-                [dataset, period_end, delivery_id]):
+                "SELECT 1 FROM runs WHERE dataset = ? AND period_end = ? AND delivery_id = ? "
+                "AND COALESCE(probe, FALSE) = ?", [dataset, period_end, delivery_id, probe]):
             return False
         attempt, rerun_of = None, None
         if not probe:
