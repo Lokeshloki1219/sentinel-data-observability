@@ -376,6 +376,31 @@ def test_memory_folder_follows_the_db_file(db, folder):
     assert Path(out) == Path(__file__).resolve().parent.parent / folder
 
 
+@pytest.mark.parametrize("set_home", [True, False])
+def test_home_folder_holds_env_data_memory_contracts_and_cache(tmp_path, set_home):
+    import os
+    import subprocess
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (home / "contracts").mkdir(parents=True)
+    elsewhere.mkdir()
+    (home / ".env").write_text("SENTINEL_DB_URL=data/team.duckdb\n")
+    repo = Path(__file__).resolve().parent.parent
+    (home / "contracts" / "orders.yaml").write_text((repo / "sentinel/intent/datasets/transactions.yaml").read_text())
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTINEL_DB", "SENTINEL_HOME", "SENTINEL_CON"))}
+    env["PYTHONPATH"] = str(repo)
+    if set_home:
+        env["SENTINEL_HOME"] = str(home)
+    code = ("from sentinel.config import config; from sentinel.intent.parser import load_intent; "
+            "import sentinel.pipeline.real_sources as rs; "
+            "print(config.DB_URL, config.CHROMA_DIR, rs.NYC311_CACHE, load_intent('orders').dataset, sep='\\n')")
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True,
+                         cwd=elsewhere if set_home else home).stdout.split("\n")
+    home = home.resolve()  # without SENTINEL_HOME, home is the folder Sentinel runs from
+    assert [Path(p) for p in out[:3]] == [home / "data/team.duckdb", home / "data/team.chroma",
+                                          home / "data/real/nyc311"]
+    assert out[3] == "transactions"  # contracts/ in the home folder is searched by name
+
+
 def test_events_keep_their_arrival_window_while_the_consumer_is_busy():
     clock = {"t": 0.0}
     release, drained = threading.Event(), threading.Event()

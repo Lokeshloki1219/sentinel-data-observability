@@ -31,6 +31,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 import pandas as pd
 import requests
 
+from sentinel.config import config
+
 logger = logging.getLogger(__name__)
 
 NYC_TZ = "America/New_York"
@@ -69,7 +71,7 @@ def _require(batch: pd.DataFrame, cols: Dict[str, str], stage: str) -> pd.DataFr
 # ── NYC 311 ────────────────────────────────────────────────────────────────
 
 SOCRATA_URL = "https://data.cityofnewyork.us/resource/erm2-nwe9.json"
-NYC311_CACHE = Path(__file__).resolve().parents[2] / "data" / "real" / "nyc311"
+NYC311_CACHE = config.DATA_DIR / "real" / "nyc311"
 NYC311_COLS: Dict[str, str] = {
     "unique_key": "str", "created_date": "time", "closed_date": "time", "agency": "str",
     "complaint_type": "str", "descriptor": "str", "borough": "str", "incident_zip": "str",

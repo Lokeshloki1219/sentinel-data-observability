@@ -7,16 +7,14 @@ Reads .env file and provides typed access to all configuration values.
 from __future__ import annotations
 
 import os
-import subprocess
 from datetime import datetime, timezone
-from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-# The project root is the repository that holds this package; .env lives there.
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(_PROJECT_ROOT / ".env")
+# Sentinel's home holds .env, data/ and memory: $SENTINEL_HOME, else the folder Sentinel runs from.
+_HOME = Path(os.getenv("SENTINEL_HOME") or Path.cwd()).resolve()
+load_dotenv(_HOME / ".env")
 
 
 class Config:
@@ -34,8 +32,8 @@ class Config:
     SLACK_WEBHOOK_URL: str = os.getenv("SLACK_WEBHOOK_URL", "")
 
     # Database
-    DB_URL: str = (lambda p: p if p == ":memory:" or Path(p).is_absolute() else str(_PROJECT_ROOT / p))(
-        os.getenv("SENTINEL_DB_URL", "data/sentinel.duckdb"))  # relative → project root, not the cwd
+    DB_URL: str = (lambda p: p if p == ":memory:" or Path(p).is_absolute() else str(_HOME / p))(
+        os.getenv("SENTINEL_DB_URL", "data/sentinel.duckdb"))  # relative → Sentinel's home
 
     # Environment
     ENV: str = os.getenv("SENTINEL_ENV", "dev")
@@ -62,29 +60,15 @@ class Config:
     STEP_EPOCH: datetime = datetime(2024, 1, 1, tzinfo=timezone.utc)
 
     # Paths
-    PROJECT_ROOT: Path = _PROJECT_ROOT
-    DATA_DIR: Path = _PROJECT_ROOT / "data"
+    HOME: Path = _HOME
+    DATA_DIR: Path = _HOME / "data"
     INTENT_DIR: Path = Path(__file__).resolve().parent / "intent" / "datasets"  # shipped with the package
     # Memory belongs to a DB file (as its incidents do): the default DB keeps chroma_data/, any
     # other keeps <db>.chroma next to it, so the dashboard and scripts/live.py share it and a
     # copy of a DB elsewhere (e.g. a scratch copy for --fault tests) never writes into the original's.
-    CHROMA_DIR: Path = (_PROJECT_ROOT / "chroma_data"
-                        if DB_URL == ":memory:" or Path(DB_URL) == _PROJECT_ROOT / "data" / "sentinel.duckdb"
+    CHROMA_DIR: Path = (_HOME / "chroma_data"
+                        if DB_URL == ":memory:" or Path(DB_URL) == _HOME / "data" / "sentinel.duckdb"
                         else Path(DB_URL).with_suffix(".chroma"))
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def code_version() -> str:
-        """Return current git SHA; stub if not in a git repo."""
-        try:
-            sha = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"],
-                cwd=str(_PROJECT_ROOT),
-                stderr=subprocess.DEVNULL,
-            )
-            return sha.decode().strip()[:12]
-        except Exception:
-            return "unknown"
 
 
 config = Config()

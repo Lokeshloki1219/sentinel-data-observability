@@ -448,8 +448,9 @@ Known limits:
 | `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
 | `SENTINEL_LLM_PROVIDER` | `claude` or `gemini` (development only) | `claude` |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash-lite` |
-| `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `./contracts` |
-| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the project root) | `data/sentinel.duckdb` |
+| `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
+| `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
+| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the home folder) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `SENTINEL_ENV` | `dev` / `eval` | `dev` |

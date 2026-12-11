@@ -73,7 +73,7 @@ def load_intent(dataset: str) -> IntentConfig:
     ----------
     dataset : str
         A path to a ``.yaml``/``.yml`` file, or a dataset name: ``<name>.yaml`` is looked up in
-        ``$SENTINEL_CONTRACTS_DIR`` (default ``./contracts``), then in the built-in contracts.
+        ``$SENTINEL_CONTRACTS_DIR`` (default ``contracts/`` in Sentinel's home), then in the built-in contracts.
 
     Returns
     -------
@@ -90,7 +90,7 @@ def load_intent(dataset: str) -> IntentConfig:
         if not path.exists():
             raise FileNotFoundError(f"Contract file not found: {path}")
         return _parse_yaml(path)
-    dirs = [Path(os.environ.get("SENTINEL_CONTRACTS_DIR", "contracts")), _intent_dir()]
+    dirs = [Path(os.environ.get("SENTINEL_CONTRACTS_DIR") or config.HOME / "contracts"), _intent_dir()]
     for d in dirs:
         if (d / f"{dataset}.yaml").exists():
             return _parse_yaml(d / f"{dataset}.yaml")
