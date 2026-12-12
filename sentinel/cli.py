@@ -15,8 +15,10 @@ commands:
 
 Sentinel keeps .env, data/ and memory in $SENTINEL_HOME, else in the current folder."""
 
-# The dashboard's look, passed as flags so it applies from any folder.
+# Passed as flags so they apply from any folder: the dashboard's look, and this computer only
+# (it can approve actions; share it with --server.address=0.0.0.0 plus SENTINEL_DASHBOARD_PASSWORD).
 THEME = {
+    "server.address": "localhost",
     "theme.base": "dark",
     "theme.primaryColor": "#818cf8",
     "theme.backgroundColor": "#0e1117",

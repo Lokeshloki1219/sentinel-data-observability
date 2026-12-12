@@ -28,6 +28,7 @@ def test_dashboard_runs_the_packaged_app_with_its_theme_and_extra_options(monkey
     assert cmd[:4] == [sys.executable, "-m", "streamlit", "run"]
     assert Path(cmd[4]) == Path(cli.__file__).resolve().parent / "dashboard" / "app.py" and Path(cmd[4]).is_file()
     assert "--theme.base=dark" in cmd and cmd[-1] == "--server.port=9999"
+    assert "--server.address=localhost" in cmd  # it can approve actions: not open to the network by default
 
 
 def test_every_theme_setting_is_a_streamlit_option():

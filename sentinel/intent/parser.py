@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List, Set
+from typing import List, Set
 
 import pandas as pd
 import yaml
@@ -97,40 +97,6 @@ def load_intent(dataset: str) -> IntentConfig:
     raise FileNotFoundError(
         f"No contract named '{dataset}' in {', '.join(map(str, dirs))}"
     )
-
-
-def load_all_intents() -> Dict[str, IntentConfig]:
-    """Load every ``*.yaml`` file in the intent datasets directory.
-
-    Returns
-    -------
-    Dict[str, IntentConfig]
-        Mapping from dataset name → validated ``IntentConfig``.
-        The dataset name is taken from the ``dataset`` field inside the YAML
-        (not from the filename) for consistency.
-
-    Raises
-    ------
-    FileNotFoundError
-        If the intent datasets directory does not exist.
-    """
-    intent_dir = _intent_dir()
-    if not intent_dir.exists():
-        raise FileNotFoundError(
-            f"Intent datasets directory not found: {intent_dir}"
-        )
-
-    intents: Dict[str, IntentConfig] = {}
-    for yaml_path in sorted(intent_dir.glob("*.yaml")):
-        try:
-            intent = _parse_yaml(yaml_path)
-            intents[intent.dataset] = intent
-        except Exception:
-            logger.exception("Failed to parse intent file %s", yaml_path)
-            raise
-
-    logger.info("Loaded %d intent configuration(s)", len(intents))
-    return intents
 
 
 def unknown_columns(intent: IntentConfig, known: Set[str]) -> List[str]:

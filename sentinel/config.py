@@ -35,9 +35,6 @@ class Config:
     DB_URL: str = (lambda p: p if p == ":memory:" or Path(p).is_absolute() else str(_HOME / p))(
         os.getenv("SENTINEL_DB_URL", "data/sentinel.duckdb"))  # relative → Sentinel's home
 
-    # Environment
-    ENV: str = os.getenv("SENTINEL_ENV", "dev")
-
     # Detection defaults
     BASELINE_WINDOW: int = 30           # N past runs for rolling baseline
     MIN_BASELINE: int = 5               # min history before statistical checks fire

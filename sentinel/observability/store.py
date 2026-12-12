@@ -743,11 +743,6 @@ class SentinelStore:
             return None
         return Incident.model_validate_json(rows[0][0])
 
-    def get_incidents_for_run(self, run_id: str) -> List[Incident]:
-        """Return all incidents created from a given pipeline run."""
-        rows = self._fetchall("SELECT data FROM incidents WHERE run_id = ?", [run_id])
-        return [Incident.model_validate_json(r[0]) for r in rows]
-
     def get_incidents_with_run(self, run_id: str) -> List[Incident]:
         """Every incident holding a symptom from *run_id*, including runs attached later."""
         rows = self._fetchall(

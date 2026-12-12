@@ -129,7 +129,9 @@ def fetch_day(d: date, cache_dir: Path = NYC311_CACHE) -> Tuple[pd.DataFrame, in
     if not rows:
         raise RuntimeError(f"311 day {d} returned no rows; not caching it")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(rows), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")  # written whole, then renamed: a crash never leaves half a day cached
+    tmp.write_text(json.dumps(rows), encoding="utf-8")
+    os.replace(tmp, path)
     return nyc311_frame(rows), retries
 
 

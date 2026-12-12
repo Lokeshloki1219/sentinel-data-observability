@@ -240,7 +240,8 @@ and never a drop.
   is treated as untrusted data and an off-list target is replaced by the incident's stage
   (and recorded in the audit log). Quarantine/restore are single transactions.
 - **Operator identity.** Every decision needs an operator name, recorded in the resolution
-  and audit log. Set `SENTINEL_DASHBOARD_PASSWORD` to put the dashboard behind a shared
+  and audit log. `sentinel dashboard` listens on this computer only; to share it, pass
+  `--server.address=0.0.0.0` and set `SENTINEL_DASHBOARD_PASSWORD` to put it behind a shared
   password. This is a gate for a local or small-team deployment, not per-user auth: put
   a real SSO proxy in front for anything shared.
 - **Tamper-evident audit log.** Each entry stores the SHA-256 of the previous entry; the
@@ -504,7 +505,6 @@ Known limits:
 | `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the home folder) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
-| `SENTINEL_ENV` | `dev` / `eval` | `dev` |
 | `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
 | `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
 
