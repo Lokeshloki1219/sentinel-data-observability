@@ -950,6 +950,57 @@ def test_registry_an_incident_keeps_the_contract_its_run_was_observed_with(tmp_p
     assert load_contract(s, "a", probe_inc.run_id).criticality.value == "low"  # a probe's own
     assert load_contract(s, "a").criticality.value == "low"  # the dataset's latest
 
+def test_registry_an_incident_from_before_the_upgrade_keeps_the_contract_it_was_opened_under(tmp_path):
+    import duckdb
+
+    from sentinel.intent.parser import load_contract
+    path = str(tmp_path / "old.duckdb")
+    s = SentinelStore(path)
+    (inc,) = obs(s, contract(tmp_path, "a", criticality="high"), 0, signals=[sig("load", "failed")])
+    s.con.close()
+    con = duckdb.connect(path)  # as older code left it: no contract per run
+    con.execute("DROP INDEX runs_attempt")
+    con.execute("ALTER TABLE runs DROP COLUMN contract_id")
+    con.execute("DROP TABLE contract_versions")
+    con.close()
+    s = SentinelStore(path)
+    p = tmp_path / "later"
+    p.mkdir()
+    obs(s, contract(p, "a", criticality="low"), 1)
+    assert load_contract(s, "a", inc.run_id).criticality.value == "high"
+
+def test_registry_the_dashboard_gate_follows_the_incidents_contract_not_the_latest(tmp_path, monkeypatch):
+    pytest.importorskip("chromadb")
+    testing = pytest.importorskip("streamlit.testing.v1")
+    from pathlib import Path
+
+    from sentinel.config import config
+    from sentinel.schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
+
+    class Rerun:
+        def generate_report(self, ctx):
+            return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
+                                   caused_by=CausedBy.data_source, confidence=0.7,
+                                   suggested_action=SuggestedAction(type=ActionType.rerun_job, target="load")), True
+
+    path = str(tmp_path / "s.duckdb")
+    s = SentinelStore(path)
+    demo = {"kind": "demo", "day": 0}  # a run the dashboard can re-run, so the gate is shown
+    (inc,) = obs(s, contract(tmp_path, "a", criticality="critical"), 0, signals=[sig("load", "failed")],
+                 source=demo, reporter=Rerun())
+    assert inc.status == IncidentStatus.awaiting_approval
+    p = tmp_path / "later"
+    p.mkdir()
+    obs(s, contract(p, "a", criticality="low"), 1)  # a later, weaker contract
+    s.con.close()
+    monkeypatch.setattr(config, "DB_URL", path)
+    monkeypatch.setattr(config, "CHROMA_DIR", tmp_path / "chroma")
+    at = testing.AppTest.from_file(str(Path(rs.__file__).parents[1] / "dashboard" / "app.py"),
+                                   default_timeout=60).run()
+    assert not at.exception
+    # critical asks the operator to type the incident's phrase; low would be one click
+    assert any(t.key and t.key.endswith("_sug_confirm") for t in at.text_input)
+
 def test_25b_a_jobs_own_limit_overrides_the_dataset_limit(tmp_path):
     s = SentinelStore(":memory:")
     c = contract(tmp_path, "feed", max_duration_seconds=30, job_limits={"fetch": {"max_duration_seconds": 600}})

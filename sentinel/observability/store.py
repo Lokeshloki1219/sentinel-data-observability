@@ -326,6 +326,11 @@ class SentinelStore:
                              ("contract_id", "VARCHAR")):
             self._execute(f"ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {kind}")
         self._fill_old_runs()
+        # Runs from before contracts were kept per run get the dataset's latest one: a later,
+        # weaker contract then can't lower the gate of an incident that was already open.
+        for dataset, data in self._fetchall("SELECT dataset, CAST(data AS VARCHAR) FROM contracts"):
+            self._execute("UPDATE runs SET contract_id = ? WHERE dataset = ? AND contract_id IS NULL",
+                          [self._contract_version(dataset, data), dataset])
         self._execute("UPDATE ops_signals SET dataset = (SELECT r.dataset FROM runs r "
                       "WHERE r.run_id = ops_signals.run_id) WHERE dataset IS NULL")
         self._fill_old_stages()
@@ -666,15 +671,19 @@ class SentinelStore:
         self._execute("INSERT INTO check_results (run_id, dataset, name, status, data) VALUES (?, ?, ?, ?, ?)",
                       [run_id, dataset, check.name, check.status.value, check.model_dump_json()])
 
-    def save_contract(self, intent: IntentConfig, run_id: Optional[str] = None, latest: bool = True) -> None:
+    def _contract_version(self, dataset: str, data: str) -> str:
+        """Store contract JSON *data* once, by hash; returns its contract_id."""
+        contract_id = hashlib.sha256(data.encode()).hexdigest()
+        self._execute("INSERT OR IGNORE INTO contract_versions (contract_id, dataset, data) VALUES (?, ?, ?)",
+                      [contract_id, dataset, data])
+        return contract_id
+
+    def save_contract(self, intent: IntentConfig, run_id: str, latest: bool = True) -> None:
         """Keep the contract *run_id* was observed with and, when *latest*, as the dataset's latest."""
         data = intent.model_dump_json()
-        contract_id = hashlib.sha256(data.encode()).hexdigest()
         with self.transaction():  # look, delete, insert as one step: runs may be processed at once
-            self._execute("INSERT OR IGNORE INTO contract_versions (contract_id, dataset, data) VALUES (?, ?, ?)",
-                          [contract_id, intent.dataset, data])
-            if run_id is not None:
-                self._execute("UPDATE runs SET contract_id = ? WHERE run_id = ?", [contract_id, run_id])
+            self._execute("UPDATE runs SET contract_id = ? WHERE run_id = ?",
+                          [self._contract_version(intent.dataset, data), run_id])
             if not latest or self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?",
                                             [intent.dataset, data]):
                 return
