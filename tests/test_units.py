@@ -309,3 +309,13 @@ for make in (lambda: MemoryStore("unused"), Reporter):
     assert out[0] == "8"
     assert "pip install 'sentinel-observability[memory]'" in out[1]
     assert "pip install 'sentinel-observability[llm]'" in out[2]
+
+
+def test_a_same_named_table_in_another_schema_is_not_a_stage_table():
+    from sentinel.observability.store import SentinelStore
+    s = SentinelStore(":memory:")
+    s.conn.execute("CREATE SCHEMA other")
+    s.conn.execute("CREATE TABLE other.orders (run_id VARCHAR)")
+    with s.transaction():  # the read must not fail (DuckDB 2 would abort the transaction)
+        assert s.get_batch("orders", "r1").empty
+        assert s.count_batch_rows("orders", "r1") == 0

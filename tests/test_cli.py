@@ -66,3 +66,25 @@ def test_the_readme_example_runs_as_written(tmp_path):
                          capture_output=True, text=True, check=True).stdout
     assert "orders" in out and "null" in out  # the missing customer_id is reported
     assert (tmp_path / "data" / "sentinel.duckdb").exists()
+
+
+def test_try_runs_without_the_memory_extra_and_names_the_llm_extra(monkeypatch, capsys):
+    import sentinel.memory.store as memory
+    import sentinel.reasoning.reporter as reporter
+    from sentinel import samples
+    from sentinel.config import config
+
+    monkeypatch.setattr(config, "DB_URL", ":memory:")
+    monkeypatch.setattr(memory, "chromadb", None)  # as on `pip install sentinel-observability`
+    seen = {}
+    monkeypatch.setattr(samples, "run_wiki", lambda store, intent, w, m, run_kw, fault: seen.update(run_kw))
+    assert cli.main(["try", "wiki_rc", "--minutes", "1"]) == 0
+    assert seen["memory_store"] is None
+    assert "sentinel-observability[memory]" in capsys.readouterr().err
+
+    monkeypatch.setattr(reporter, "anthropic", None)
+    monkeypatch.setattr(config, "LLM_PROVIDER", "claude")
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["try", "wiki_rc", "--minutes", "1", "--llm"])
+    assert stop.value.code == 2
+    assert "sentinel-observability[llm]" in capsys.readouterr().err

@@ -32,8 +32,12 @@ _RETRYABLE = (429, 503)  # per-minute limit; model temporarily overloaded
 
 class GeminiReporter(Reporter):
     def __init__(self, client=None) -> None:
-        from google import genai  # optional dependency: imported only when selected
-        from google.genai import errors, types
+        try:  # optional dependency: imported only when selected
+            from google import genai
+            from google.genai import errors, types
+        except ImportError as exc:
+            raise ImportError("Gemini reports need google-genai: "
+                              "pip install 'sentinel-observability[gemini]'") from exc
 
         self._errors, self._types = errors, types
         if client is None:

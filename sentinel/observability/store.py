@@ -493,8 +493,11 @@ class SentinelStore:
 
     def _has_table(self, table: str) -> bool:
         # Checked first, not caught after: DuckDB 2 aborts the open transaction on a missing table.
-        return bool(self.con.execute("SELECT COUNT(*) FROM information_schema.tables "
-                                     "WHERE lower(table_name) = lower(?)", [table]).fetchall()[0][0])
+        # Only where an unqualified name resolves: a same-named table in another schema doesn't count.
+        return bool(self.con.execute(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = lower(?) "
+            "AND table_schema = current_schema() AND table_catalog = current_database()",
+            [table]).fetchall()[0][0])
 
     def quarantine_rows(self, stages, run_id: str) -> int:
         """Atomically move one run's rows from each stage table to ``<stage>_quarantine``.

@@ -287,11 +287,18 @@ def main(argv=None) -> int:
     # Same layers as the demo (scripts/seed_demo.py): memory of past incidents, Slack, optional LLM report.
     # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
     from sentinel.memory.store import MemoryStore
-    run_kw = {"memory_store": MemoryStore(str(config.CHROMA_DIR)),
-              "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
+    try:
+        memory = MemoryStore(str(config.CHROMA_DIR))
+    except ImportError as exc:  # the core install: runs work, past incidents just aren't recalled
+        print(f"{exc} (running without incident memory)", file=sys.stderr)
+        memory = None
+    run_kw = {"memory_store": memory, "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
     if args.llm:
         from sentinel.reasoning.reporter import make_reporter
-        run_kw["reporter"] = make_reporter()
+        try:
+            run_kw["reporter"] = make_reporter()
+        except (ImportError, RuntimeError, ValueError) as exc:  # extra missing, no key, unknown provider
+            ap.error(f"--llm: {exc}")
 
     try:
         if args.dataset == "nyc311":

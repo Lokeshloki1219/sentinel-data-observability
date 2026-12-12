@@ -37,7 +37,7 @@ def dashboard(args: list[str]) -> int:
     flags = [f"--{key}={value}" for key, value in THEME.items()]
     try:
         return subprocess.call([sys.executable, "-m", "streamlit", "run", str(app), *flags, *args])
-    except KeyboardInterrupt:  # Ctrl+C reaches Streamlit too, which stops on its own
+    except KeyboardInterrupt:  # subprocess.call stops Streamlit when Ctrl+C interrupts the wait
         return 130
 
 
