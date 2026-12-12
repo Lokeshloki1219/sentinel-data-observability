@@ -735,7 +735,7 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
         f"Effect: {preview.estimated_effect}"
     )
     try:
-        gate = evaluate_gate(action_def, load_contract(store, incident.dataset).criticality)
+        gate = evaluate_gate(action_def, load_contract(store, incident.dataset, incident.run_id).criticality)
     except Exception:  # no readable contract: ask for the strongest confirmation, never a weaker one
         logger.exception("No contract for %s; asking for typed confirmation", incident.dataset)
         st.warning(f"No readable contract for `{incident.dataset}`, so this action needs typed confirmation.")

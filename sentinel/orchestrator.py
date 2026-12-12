@@ -195,8 +195,8 @@ def _process_run(
     # A delivered run of a later period is stored: this one is a backfill (or a late day).
     backfill = not probe and store.has_period(dataset, reference_now)
 
-    if not probe:  # a test run's contract must not replace the dataset's
-        store.save_contract(intent)
+    # Kept per run for its incidents' gate; a test run's contract must not replace the dataset's.
+    store.save_contract(intent, run_id, latest=not probe)
 
     # ── 1. Observe + detect (per stage), then persist ───────────────────────
     all_anomalies: List[Anomaly] = []

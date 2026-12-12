@@ -936,6 +936,20 @@ def test_registry_a_probe_does_not_replace_the_stored_contract(tmp_path):
     obs(s, contract(p, "a", criticality="low"), 1, probe=True)
     assert s.get_contract("a").criticality.value == "high"
 
+def test_registry_an_incident_keeps_the_contract_its_run_was_observed_with(tmp_path):
+    from sentinel.intent.parser import load_contract
+    s = SentinelStore(":memory:")
+    (inc,) = obs(s, contract(tmp_path, "a", criticality="high"), 0, signals=[sig("load", "failed")])
+    p = tmp_path / "later"
+    p.mkdir()
+    low = contract(p, "a", criticality="low")
+    (probe_inc,) = obs(s, low, 1, signals=[sig("load", "failed")], probe=True)
+    obs(s, low, 2)
+    # The approval gate reads this: a later, weaker contract must not lower an older incident's.
+    assert load_contract(s, "a", inc.run_id).criticality.value == "high"
+    assert load_contract(s, "a", probe_inc.run_id).criticality.value == "low"  # a probe's own
+    assert load_contract(s, "a").criticality.value == "low"  # the dataset's latest
+
 def test_25b_a_jobs_own_limit_overrides_the_dataset_limit(tmp_path):
     s = SentinelStore(":memory:")
     c = contract(tmp_path, "feed", max_duration_seconds=30, job_limits={"fetch": {"max_duration_seconds": 600}})
