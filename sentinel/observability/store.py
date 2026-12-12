@@ -909,12 +909,11 @@ class SentinelStore:
                 return False
             if stages and stages.get("kept"):
                 for stage in stages["data"]:
-                    self._safe_table(stage)  # kept rows live in a table named after the stage
-                    if self._fetchall(
-                            "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') "
-                            "AS BOOLEAN) AND list_contains(list_transform(CAST(json_extract(stages, '$.data') "
-                            "AS VARCHAR[]), lambda x: lower(x)), lower(?)) LIMIT 1",  # table names ignore case
-                            [dataset, stage]):
+                    table = self._safe_table(stage)  # kept rows live in a table named after the stage
+                    # The rows themselves say whose table it is: a run that saved none claims nothing.
+                    if any(self._has_table(t) and self._fetchall(
+                            f"SELECT 1 FROM {t} x JOIN runs r ON r.run_id = x.run_id WHERE r.dataset <> ? LIMIT 1",
+                            [dataset]) for t in (table, f"{table}_quarantine")):  # table names ignore case
                         raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
                                          "rename the stage or don't keep rows")
             attempt, rerun_of = None, None
@@ -935,6 +934,12 @@ class SentinelStore:
             if rerun_of:
                 self._mark_superseded(dataset, period_end)
             return True
+
+    def delivered_elsewhere(self, dataset: str, delivery_id: str, period_end: datetime) -> bool:
+        """True when *delivery_id* is recorded for *dataset* at a period other than *period_end*."""
+        return bool(self._fetchall(
+            "SELECT 1 FROM runs WHERE dataset = ? AND delivery_id = ? AND period_end <> ? LIMIT 1",
+            [dataset, delivery_id, to_utc(period_end)]))
 
     def is_probe(self, run_id: str) -> bool:
         """True for a recorded test fault or "late" placeholder (an unrecorded run is not one)."""

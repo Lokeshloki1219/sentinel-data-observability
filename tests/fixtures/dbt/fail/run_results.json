@@ -1,0 +1,132 @@
+{
+ "metadata": {
+  "dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json",
+  "dbt_version": "1.12.8",
+  "generated_at": "2026-12-12T16:00:17.793411Z",
+  "invocation_id": "48ed9fca-ab8d-41ee-814f-e1a297646eab"
+ },
+ "results": [
+  {
+   "unique_id": "model.nyc311.broken",
+   "status": "error",
+   "timing": [
+    {
+     "name": "compile",
+     "started_at": "2026-12-12T16:00:17.478926Z",
+     "completed_at": "2026-12-12T16:00:17.484548Z"
+    },
+    {
+     "name": "execute",
+     "started_at": "2026-12-12T16:00:17.484548Z",
+     "completed_at": "2026-12-12T16:00:17.593598Z"
+    }
+   ],
+   "execution_time": 0.1355431079864502,
+   "message": "Runtime Error in model broken (models\\broken.sql)\n  Catalog Error: Table with name no_such_table does not exist!\n  Did you mean \"pg_tables\"?\n  \n  LINE 10:       select * from no_such_table\n                               ^^^^^^^^^^^^^",
+   "relation_name": "\"warehouse\".\"main\".\"broken\""
+  },
+  {
+   "unique_id": "model.nyc311.stg_requests",
+   "status": "success",
+   "timing": [
+    {
+     "name": "compile",
+     "started_at": "2026-12-12T16:00:17.618958Z",
+     "completed_at": "2026-12-12T16:00:17.622958Z"
+    },
+    {
+     "name": "execute",
+     "started_at": "2026-12-12T16:00:17.623512Z",
+     "completed_at": "2026-12-12T16:00:17.673639Z"
+    }
+   ],
+   "execution_time": 0.0567164421081543,
+   "message": "OK",
+   "relation_name": "\"warehouse\".\"main\".\"stg_requests\""
+  },
+  {
+   "unique_id": "test.nyc311.accepted_values_stg_requests_borough__MANHATTAN__BROOKLYN__QUEENS__BRONX__STATEN_ISLAND__Unspecified.346f913a8e",
+   "status": "pass",
+   "timing": [
+    {
+     "name": "compile",
+     "started_at": "2026-12-12T16:00:17.681143Z",
+     "completed_at": "2026-12-12T16:00:17.688368Z"
+    },
+    {
+     "name": "execute",
+     "started_at": "2026-12-12T16:00:17.689378Z",
+     "completed_at": "2026-12-12T16:00:17.724803Z"
+    }
+   ],
+   "execution_time": 0.04654502868652344,
+   "message": null,
+   "relation_name": null
+  },
+  {
+   "unique_id": "test.nyc311.not_null_stg_requests_unique_key.29d587fb91",
+   "status": "pass",
+   "timing": [
+    {
+     "name": "compile",
+     "started_at": "2026-12-12T16:00:17.727728Z",
+     "completed_at": "2026-12-12T16:00:17.727728Z"
+    },
+    {
+     "name": "execute",
+     "started_at": "2026-12-12T16:00:17.741588Z",
+     "completed_at": "2026-12-12T16:00:17.750038Z"
+    }
+   ],
+   "execution_time": 0.02333354949951172,
+   "message": null,
+   "relation_name": null
+  },
+  {
+   "unique_id": "test.nyc311.unique_stg_requests_unique_key.130bcb4918",
+   "status": "fail",
+   "timing": [
+    {
+     "name": "compile",
+     "started_at": "2026-12-12T16:00:17.755316Z",
+     "completed_at": "2026-12-12T16:00:17.763425Z"
+    },
+    {
+     "name": "execute",
+     "started_at": "2026-12-12T16:00:17.765432Z",
+     "completed_at": "2026-12-12T16:00:17.772707Z"
+    }
+   ],
+   "execution_time": 0.02327704429626465,
+   "message": "Got 1 result, configured to fail if != 0",
+   "relation_name": null
+  },
+  {
+   "unique_id": "model.nyc311.requests_by_borough",
+   "status": "skipped",
+   "timing": [],
+   "execution_time": 0,
+   "message": null,
+   "relation_name": "\"warehouse\".\"main\".\"requests_by_borough\""
+  },
+  {
+   "unique_id": "operation.nyc311.nyc311-on-run-end-0",
+   "status": "error",
+   "timing": [
+    {
+     "name": "compile",
+     "started_at": "2026-12-12T16:00:17.788773Z",
+     "completed_at": "2026-12-12T16:00:17.793411Z"
+    },
+    {
+     "name": "execute",
+     "started_at": "2026-12-12T16:00:17.793411Z",
+     "completed_at": "2026-12-12T16:00:17.793411Z"
+    }
+   ],
+   "execution_time": 0.004638,
+   "message": "nyc311.on-run-end.0 failed, error:\n Catalog Error: Table with name no_such_hook_table does not exist!\nDid you mean \"duckdb_tables\"?\n\nLINE 2: select * from no_such_hook_table\n                      ^^^^^^^^^^^^^^^^^^",
+   "relation_name": null
+  }
+ ]
+}

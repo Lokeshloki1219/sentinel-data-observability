@@ -1,0 +1,6 @@
+nyc311:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('NYC311_WAREHOUSE', 'warehouse.duckdb') }}"

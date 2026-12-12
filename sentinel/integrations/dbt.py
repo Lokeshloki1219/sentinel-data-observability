@@ -1,0 +1,177 @@
+"""Sentinel for dbt: observe one ``dbt build`` as one run.
+
+Run it right after the build::
+
+    dbt build; sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-12-01 --dbt-exit $?
+
+It reads ``target/run_results.json`` and ``target/manifest.json`` (dbt-core 1.8+), and the tables
+of the models that built from the DuckDB warehouse. Models and hooks become job signals, tests
+become checks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+import duckdb
+
+from sentinel.intent.parser import load_intent
+from sentinel.observability.store import to_utc
+from sentinel.schemas import CheckStatus, ExternalCheck, Incident, IntentConfig, JobStatus, OperationalSignals
+
+logger = logging.getLogger(__name__)
+
+# In `dbt build`, a node is skipped only because something it depends on failed.
+_JOB = {"success": JobStatus.success, "no-op": JobStatus.success, "skipped": JobStatus.upstream_failed}
+_CHECK = {"pass": CheckStatus.pass_, "fail": CheckStatus.fail, "warn": CheckStatus.warn,
+          "error": CheckStatus.error, "skipped": CheckStatus.not_run}
+_TESTS = ("test.", "unit_test.")
+DBT_JOB = "dbt"  # the build itself: failed when its results can't be read
+
+
+@dataclass
+class DbtRun:
+    invocation_id: str
+    generated_at: datetime
+    tables: Dict[str, str]  # model name -> '"schema"."alias"', for the models built, in run order
+    signals: List[OperationalSignals]
+    checks: List[ExternalCheck]
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def load_dbt_run(target_dir) -> DbtRun:
+    """What the build that wrote *target_dir* did: one signal per model, seed, snapshot or hook,
+    one check per test, and the table of every model that succeeded."""
+    target = Path(target_dir)
+    results = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
+    nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+    generated_at = to_utc(datetime.fromisoformat(results["metadata"]["generated_at"]))
+    names = {r["unique_id"]: nodes.get(r["unique_id"], {}).get("name") or r["unique_id"].split(".")[2]
+             for r in results["results"]}
+    tables: Dict[str, str] = {}
+    signals: List[OperationalSignals] = []
+    checks: List[ExternalCheck] = []
+    for r in results["results"]:
+        uid, status, node = r["unique_id"], r["status"], nodes.get(r["unique_id"], {})
+        if uid.startswith(_TESTS):
+            checks.append(ExternalCheck(name=names[uid], status=_CHECK.get(status, CheckStatus.error),
+                                        stage=names.get(node.get("attached_node")), message=r.get("message") or ""))
+            continue
+        timing = [t for t in r.get("timing") or [] if t.get("started_at")]  # empty for a skipped node
+        signals.append(OperationalSignals(
+            job_name=names[uid], status=_JOB.get(status, JobStatus.failed),
+            started_at=to_utc(datetime.fromisoformat(timing[0]["started_at"])) if timing else generated_at,
+            ended_at=to_utc(datetime.fromisoformat(timing[-1]["completed_at"])) if timing else None,
+            duration_seconds=r.get("execution_time"),
+            upstream_jobs=[names[u] for u in node.get("depends_on", {}).get("nodes", [])
+                           if u in names and not u.startswith(_TESTS)]))
+        if uid.startswith("model.") and status == "success" and r.get("relation_name"):  # ephemeral: no table
+            if "schema" not in node:
+                raise ValueError(f"manifest.json doesn't list {uid}: it is from another build")
+            tables[names[uid]] = f"{_quote(node['schema'])}.{_quote(node['alias'])}"
+    return DbtRun(results["metadata"]["invocation_id"], generated_at, tables, signals, checks)
+
+
+def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
+                delivery_id: Optional[str] = None, not_before: Optional[datetime] = None,
+                dbt_exit: Optional[int] = None, source: Optional[dict] = None, **kwargs) -> List[Incident]:
+    """Observe one ``dbt build`` with :func:`~sentinel.observe_run`; returns the incidents it opened.
+
+    Args:
+        target_dir: dbt's ``target/`` folder.
+        warehouse: the DuckDB file the build wrote to (opened read-only).
+        delivery_id: defaults to dbt's ``invocation_id``, so observing the same build twice does nothing.
+        not_before: when the build started; older results are a previous build's.
+        dbt_exit: dbt's exit code. Above 1, dbt wrote no results (e.g. a parse error) and the
+            files in *target_dir* are a previous build's.
+        **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...).
+
+    Results that are a previous build's (exit code above 1, older than *not_before*, or an
+    ``invocation_id`` already recorded for another period) are not read: the run records the
+    ``dbt`` job as failed instead.
+    """
+    from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
+
+    intent = contract if isinstance(contract, IntentConfig) else load_intent(contract)
+    source = {"kind": "dbt", **(source or {})}
+    run = load_dbt_run(target_dir) if dbt_exit in (None, 0, 1) else None
+    if run is not None:
+        delivery_id = delivery_id or run.invocation_id
+    if run is None:
+        stale = f"dbt exited with {dbt_exit}, so it wrote no results"
+    elif not_before is not None and run.generated_at < to_utc(not_before):
+        stale = f"run_results.json was written at {run.generated_at.isoformat()}, before this build started"
+    elif store.delivered_elsewhere(intent.dataset, delivery_id, period_end):
+        stale = f"dbt invocation {delivery_id} is already recorded for another period"
+    else:
+        stale = ""
+    if stale:
+        logger.warning("Not reading the dbt results in %s: %s", target_dir, stale)
+        failed = OperationalSignals(job_name=DBT_JOB, status=JobStatus.failed,
+                                    started_at=datetime.now(timezone.utc), exit_code=dbt_exit)
+        return observe_run(store, intent, period_end=period_end, signals=[failed], delivery_id=delivery_id,
+                           source=source, **kwargs)
+
+    stages = {}
+    if run.tables:
+        con = duckdb.connect(str(warehouse), read_only=True)
+        try:
+            for name, table in run.tables.items():
+                # shortcut: whole model table loaded into pandas; fine to a few million rows,
+                # compute metrics in SQL in the warehouse beyond that.
+                stages[name] = con.execute(f"SELECT * FROM {table}").fetchdf()
+        finally:
+            con.close()
+    starts = [s.started_at for s in run.signals]
+    build = OperationalSignals(job_name=DBT_JOB, status=JobStatus.success, exit_code=dbt_exit,
+                               started_at=min(starts, default=run.generated_at), ended_at=run.generated_at)
+    return observe_run(store, intent, period_end=period_end, stages=stages, signals=[build, *run.signals],
+                       checks=run.checks, delivery_id=delivery_id, source=source, **kwargs)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """``sentinel observe-dbt``."""
+    ap = argparse.ArgumentParser(prog="sentinel observe-dbt", description="Observe one dbt build; run it after "
+                                 "`dbt build` and pass --dbt-exit $?.")
+    ap.add_argument("--contract", required=True, help="contract name or .yaml path")
+    ap.add_argument("--warehouse", required=True, help="the DuckDB file dbt builds into")
+    ap.add_argument("--target", default="target", help="dbt's target folder (default: ./target)")
+    when = ap.add_mutually_exclusive_group(required=True)
+    when.add_argument("--day", type=date.fromisoformat,
+                      help="the day the build covers (YYYY-MM-DD); its end in the contract's time zone, else UTC")
+    when.add_argument("--period-end", type=datetime.fromisoformat,
+                      help="end of the data the build covers, with a UTC offset")
+    ap.add_argument("--dbt-exit", type=int, help="dbt's exit code; above 1 means dbt wrote no results")
+    ap.add_argument("--llm", action="store_true", help="LLM root-cause report per new incident (costs a call each)")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+
+    from sentinel.config import config
+    from sentinel.observability.store import SentinelStore
+    from sentinel.samples import run_kwargs
+
+    intent = load_intent(args.contract)
+    if args.day:
+        tz = ZoneInfo(intent.weekend_baseline_tz or "UTC")
+        period_end = datetime.combine(args.day + timedelta(days=1), time(), tz)
+    elif args.period_end.tzinfo is None:
+        ap.error("--period-end needs a UTC offset, e.g. 2026-12-02T00:00:00-05:00")
+    else:
+        period_end = args.period_end
+    incidents = observe_dbt(SentinelStore(config.DB_URL), intent, args.target, args.warehouse,
+                            period_end=period_end, dbt_exit=args.dbt_exit, **run_kwargs(args.llm, ap.error))
+    print(f"{intent.dataset} at {period_end.isoformat()}: {len(incidents)} new incident(s)", file=sys.stderr)
+    for i in incidents:
+        print(f"  {i.incident_id}  {i.stage}: {', '.join(a.metric for a in i.anomalies)}", file=sys.stderr)
+    return 0

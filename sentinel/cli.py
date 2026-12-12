@@ -11,6 +11,7 @@ USAGE = """usage: sentinel <command> [options]
 
 commands:
   try nyc311|wiki_rc ...   run Sentinel on a public sample (sentinel try --help)
+  observe-dbt ...          observe one dbt build (sentinel observe-dbt --help)
   dashboard [options]      open the dashboard (extra options go to streamlit run)
 
 Sentinel keeps .env, data/ and memory in $SENTINEL_HOME, else in the current folder."""
@@ -49,6 +50,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "try":
         from sentinel import samples
         return samples.main(rest)
+    if command == "observe-dbt":
+        from sentinel.integrations import dbt
+        return dbt.main(rest)
     if command == "dashboard":
         return dashboard(rest)
     print(USAGE, file=sys.stdout if command in ("-h", "--help") else sys.stderr)
