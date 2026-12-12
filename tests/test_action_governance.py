@@ -1,24 +1,20 @@
 """Extended smoke test: action execution, quarantine+undo, suppression,
 approval routing, and auto-resolution — all without an LLM.
 
-Run with:  python tests/smoke_test_extended.py  (or pytest)
+Run with:  pytest tests/test_action_governance.py
 """
 
-import sys
-
-sys.path.insert(0, ".")
-
-from action.executor import ActionExecutor
-from action.registry import get_action
-from governance.approval import process_resolution
-from governance.policy import evaluate_gate
-from intent.parser import load_intent
-from memory.store import MemoryStore
-from observability.store import SentinelStore
-from orchestrator import process_run
-from pipeline.faults import FaultSpec
-from pipeline.flows import run_pipeline
-from schemas import (
+from sentinel.action.executor import ActionExecutor
+from sentinel.action.registry import get_action
+from sentinel.governance.approval import process_resolution
+from sentinel.governance.policy import evaluate_gate
+from sentinel.intent.parser import load_intent
+from sentinel.memory.store import MemoryStore
+from sentinel.observability.store import SentinelStore
+from sentinel.orchestrator import process_run
+from sentinel.pipeline.faults import FaultSpec
+from sentinel.pipeline.flows import run_pipeline
+from sentinel.schemas import (
     ActionType,
     DecisionType,
     GateType,
@@ -51,7 +47,7 @@ def test_quarantine_roundtrip():
     executor = ActionExecutor(store)
 
     # Quarantining raw also pulls the rows derived from it in every later stage.
-    from pipeline.flows import PIPELINE_STAGES
+    from sentinel.pipeline.flows import PIPELINE_STAGES
     before = {s: len(store.get_batch(s, run_id)) for s in PIPELINE_STAGES}
     assert before["raw_transactions"] > 0, "Batch rows were not persisted (P0-5 regression)"
 

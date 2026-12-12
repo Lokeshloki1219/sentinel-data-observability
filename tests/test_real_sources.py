@@ -10,17 +10,13 @@ from pathlib import Path
 import pytest
 import requests
 
-sys.path.insert(0, ".")
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-
-import live  # noqa: E402  (scripts/live.py)
-
-import pipeline.real_sources as rs
-from intent.parser import load_intent
-from observability.metrics import compute_metrics
-from observability.store import SentinelStore
-from pipeline.flows import PIPELINE_STAGES, downstream_stages, run_stages
-from schemas import IncidentStatus
+import sentinel.pipeline.real_sources as rs
+from sentinel import samples as live
+from sentinel.intent.parser import load_intent
+from sentinel.observability.metrics import compute_metrics
+from sentinel.observability.store import SentinelStore
+from sentinel.pipeline.flows import PIPELINE_STAGES, downstream_stages, run_stages
+from sentinel.schemas import IncidentStatus
 
 _AGENCIES = ["NYPD", "HPD", "DSNY", "DOT", "DEP"]
 _TYPES = ["Noise - Residential", "HEAT/HOT WATER", "Illegal Parking", "Blocked Driveway", "Graffiti"]
@@ -318,7 +314,7 @@ def test_empty_first_batch_does_not_break_later_saves():
 
 
 def test_quarantine_cascade_stays_inside_its_own_pipeline():
-    from action.executor import ActionExecutor
+    from sentinel.action.executor import ActionExecutor
     ex = ActionExecutor(SentinelStore(":memory:"))
     assert ex._cascade("enriched", None) == ["enriched", "fraud_scoring_features"]  # unrecorded run
     assert ex._cascade("nyc311_raw", None) == ["nyc311_raw", "nyc311_typed"]
@@ -341,7 +337,7 @@ def test_report_leaves_out_test_fault_incidents(fake_311, tmp_path):
 
 
 def test_dashboard_rerun_refuses_real_data_runs():
-    from action.rerun import make_rerun_fn
+    from sentinel.action.rerun import make_rerun_fn
     store = SentinelStore(":memory:")
     store.record_run("r311", "nyc311", rs.day_end_utc(date(2026, 12, 1)), source={"kind": "sample"})
     with pytest.raises(RuntimeError, match="demo pipeline"):
@@ -370,10 +366,35 @@ def test_memory_folder_follows_the_db_file(db, folder):
     import os
     import subprocess
     env = {**os.environ, "SENTINEL_DB_URL": db}
-    out = subprocess.run([sys.executable, "-c", "from config import config; print(config.CHROMA_DIR)"],
+    out = subprocess.run([sys.executable, "-c", "from sentinel.config import config; print(config.CHROMA_DIR)"],
                          env=env, capture_output=True, text=True, check=True,
                          cwd=Path(__file__).resolve().parent.parent).stdout.strip()
     assert Path(out) == Path(__file__).resolve().parent.parent / folder
+
+
+@pytest.mark.parametrize("set_home", [True, False])
+def test_home_folder_holds_env_data_memory_contracts_and_cache(tmp_path, set_home):
+    import os
+    import subprocess
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (home / "contracts").mkdir(parents=True)
+    elsewhere.mkdir()
+    (home / ".env").write_text("SENTINEL_DB_URL=data/team.duckdb\n")
+    repo = Path(__file__).resolve().parent.parent
+    (home / "contracts" / "orders.yaml").write_text((repo / "sentinel/intent/datasets/transactions.yaml").read_text())
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SENTINEL_DB", "SENTINEL_HOME", "SENTINEL_CON"))}
+    env["PYTHONPATH"] = str(repo)
+    if set_home:
+        env["SENTINEL_HOME"] = str(home)
+    code = ("from sentinel.config import config; from sentinel.intent.parser import load_intent; "
+            "import sentinel.pipeline.real_sources as rs; "
+            "print(config.DB_URL, config.CHROMA_DIR, rs.NYC311_CACHE, load_intent('orders').dataset, sep='\\n')")
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True,
+                         cwd=elsewhere if set_home else home).stdout.split("\n")
+    home = home.resolve()  # without SENTINEL_HOME, home is the folder Sentinel runs from
+    assert [Path(p) for p in out[:3]] == [home / "data/team.duckdb", home / "data/team.chroma",
+                                          home / "data/real/nyc311"]
+    assert out[3] == "transactions"  # contracts/ in the home folder is searched by name
 
 
 def test_events_keep_their_arrival_window_while_the_consumer_is_busy():
@@ -452,7 +473,7 @@ def test_an_unpublished_empty_day_is_never_complete_or_cached(monkeypatch, tmp_p
 
 
 def test_run_is_recorded_only_after_processing(monkeypatch):
-    import orchestrator
+    from sentinel import orchestrator
     store, intent = SentinelStore(":memory:"), load_intent("nyc311")
     d = date(2026, 11, 1)
     m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 50)), "r1", rs.day_end_utc(d), day=d.toordinal())
@@ -466,7 +487,7 @@ def test_run_is_recorded_only_after_processing(monkeypatch):
 
 
 def test_a_run_that_stops_after_saving_a_stage_leaves_nothing_behind(monkeypatch):
-    import orchestrator
+    from sentinel import orchestrator
     store, intent = SentinelStore(":memory:"), load_intent("nyc311")
     d = date(2026, 11, 1)
     m = run_stages("nyc311", rs.nyc311_frame(rows_311(d, 50)), "r1", rs.day_end_utc(d), day=d.toordinal())
@@ -515,13 +536,13 @@ def test_a_negative_duration_is_refused_before_anything_runs(capsys):
 
 
 def test_ctrl_c_stops_the_watcher_without_a_traceback(monkeypatch, capsys):
-    import memory.store
+    from sentinel.memory import store as memory_store
 
     def interrupted(*a, **k):
         raise KeyboardInterrupt
     monkeypatch.setattr(live, "watch_311", interrupted)
     monkeypatch.setattr(live, "SentinelStore", lambda _url: SentinelStore(":memory:"))
-    monkeypatch.setattr(memory.store, "MemoryStore", lambda _dir: None)
+    monkeypatch.setattr(memory_store, "MemoryStore", lambda _dir: None)
     assert live.main(["nyc311", "--watch"]) == 130
     assert capsys.readouterr().err.strip() == "Stopped."
 
@@ -531,7 +552,7 @@ def test_ctrl_c_stops_the_watcher_without_a_traceback(monkeypatch, capsys):
 def test_a_day_is_weekend_by_its_nyc_date_not_its_utc_run_clock():
     from types import SimpleNamespace
 
-    from observability.detection.rules import same_day_kind
+    from sentinel.observability.detection.rules import same_day_kind
     intent = load_intent("nyc311")
     runs = [SimpleNamespace(ts_run=rs.day_end_utc(date(2026, 11, d))) for d in range(20, 27)]  # Fri..Thu
     sat = same_day_kind(runs, rs.day_end_utc(date(2026, 11, 28)), intent)
@@ -559,8 +580,8 @@ def test_a_normal_weekend_mix_is_not_an_alert_with_weekend_baselines(monkeypatch
 def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history():
     from types import SimpleNamespace
 
-    from governance.resolution import _still_anomalous
-    from schemas import Anomaly, CheckType, SeverityLevel
+    from sentinel.governance.resolution import _still_anomalous
+    from sentinel.schemas import Anomaly, CheckType, SeverityLevel
 
     def run(d, rows):
         return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw",
@@ -602,8 +623,8 @@ def test_a_statistical_symptom_is_not_cleared_without_enough_same_kind_history()
 def test_a_weekend_incident_closes_on_weekend_runs_when_weekdays_lack_history():
     from types import SimpleNamespace
 
-    from governance.resolution import _anomaly_cleared
-    from schemas import Anomaly, CheckType, SeverityLevel
+    from sentinel.governance.resolution import _anomaly_cleared
+    from sentinel.schemas import Anomaly, CheckType, SeverityLevel
 
     def run(d, rows):
         return SimpleNamespace(run_id=f"r{d}", dataset="nyc311", stage="nyc311_raw", null_rate={},

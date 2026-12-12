@@ -15,9 +15,9 @@ import re
 from pathlib import Path
 from typing import Optional, Tuple
 
-from reasoning.prompts import SYSTEM_PROMPT, build_user_message
-from reasoning.reporter import Reporter
-from schemas import ReasoningContext, ReasoningOutput
+from sentinel.reasoning.prompts import SYSTEM_PROMPT, build_user_message
+from sentinel.reasoning.reporter import Reporter
+from sentinel.schemas import ReasoningContext, ReasoningOutput
 
 logger = logging.getLogger(__name__)
 

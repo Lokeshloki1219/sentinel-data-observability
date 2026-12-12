@@ -6,13 +6,11 @@ suite stays quick and deterministic.  Run with:  pytest tests/test_units.py
 
 import sys
 
-sys.path.insert(0, ".")
-
-from action.registry import BACKFILL_DEFINITION, get_action, is_blocked
-from governance.policy import evaluate_gate
-from observability.detection.rules import _severity_from_deviation
-from observability.detection.statistical import compute_psi, compute_zscore
-from schemas import ActionType, ColumnSchema, Criticality, GateType, RiskTier, RunMetrics, SeverityLevel
+from sentinel.action.registry import BACKFILL_DEFINITION, get_action, is_blocked
+from sentinel.governance.policy import evaluate_gate
+from sentinel.observability.detection.rules import _severity_from_deviation
+from sentinel.observability.detection.statistical import compute_psi, compute_zscore
+from sentinel.schemas import ActionType, ColumnSchema, Criticality, GateType, RiskTier, RunMetrics, SeverityLevel
 
 # ── schema hash (schemas.py) ───────────────────────────────────────────────
 
@@ -109,9 +107,9 @@ def test_destructive_actions_are_not_registered():
 
 from datetime import datetime, timezone
 
-from observability.detection.operational import check_operational
-from observability.detection.rules import check_uniqueness, check_validity
-from schemas import (
+from sentinel.observability.detection.operational import check_operational
+from sentinel.observability.detection.rules import check_uniqueness, check_validity
+from sentinel.schemas import (
     ColumnRange,
     IntentConfig,
     JobStatus,
@@ -214,10 +212,10 @@ def test_evaluate_detection_units_are_per_run():
 
 from types import SimpleNamespace
 
-from reasoning.reporter import Reporter
-from schemas import Anomaly, ReasoningContext
-from schemas import CheckType as _CT
-from schemas import SeverityLevel as _SV
+from sentinel.reasoning.reporter import Reporter
+from sentinel.schemas import Anomaly, ReasoningContext
+from sentinel.schemas import CheckType as _CT
+from sentinel.schemas import SeverityLevel as _SV
 
 
 class _FakeMessages:
@@ -248,7 +246,7 @@ def test_reporter_returns_report_invalid_on_malformed_json():
 
 
 def test_reasoning_output_parses_differential():
-    from schemas import ReasoningOutput
+    from sentinel.schemas import ReasoningOutput
     data = {
         "severity": "high", "likely_root_cause": "runaway logging exhausted memory",
         "caused_by": "infrastructure",
@@ -269,7 +267,7 @@ def test_reasoning_output_parses_differential():
 
 
 def test_build_user_message_includes_signal_digest():
-    from reasoning.prompts import build_user_message
+    from sentinel.reasoning.prompts import build_user_message
     ctx = ReasoningContext(
         anomaly=Anomaly(anomaly_id="a1", run_id="r1", dataset="transactions",
                         stage="enriched", metric="operational.oom", check_type=_CT.operational,
@@ -279,3 +277,45 @@ def test_build_user_message_includes_signal_digest():
     )
     msg = build_user_message(ctx)
     assert "signal_digest" in msg and "anomaly" in msg
+
+
+# ── install without extras ─────────────────────────────────────────────────
+
+def test_the_core_runs_without_any_extra_and_names_the_extra_it_needs():
+    import subprocess
+    from pathlib import Path
+    code = """
+import sys
+for name in ("chromadb", "anthropic", "streamlit", "plotly"):
+    sys.modules[name] = None  # as if the extra were not installed: importing it fails
+from datetime import datetime, timezone
+import sentinel
+from sentinel.memory.store import MemoryStore
+from sentinel.pipeline.ingest import generate_batch
+from sentinel.reasoning.reporter import Reporter
+store = sentinel.SentinelStore(":memory:")
+for day in range(8):
+    sentinel.observe_run(store, "transactions", period_end=datetime(2026, 1, 1 + day, tzinfo=timezone.utc),
+                         stages={"raw": generate_batch(day, 300)})
+print(len(store._fetchall("SELECT run_id FROM runs")))
+for make in (lambda: MemoryStore("unused"), Reporter):
+    try:
+        make()
+    except ImportError as exc:
+        print(exc)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).resolve().parent.parent).stdout.splitlines()
+    assert out[0] == "8"
+    assert "pip install 'sentinel-observability[memory]'" in out[1]
+    assert "pip install 'sentinel-observability[llm]'" in out[2]
+
+
+def test_a_same_named_table_in_another_schema_is_not_a_stage_table():
+    from sentinel.observability.store import SentinelStore
+    s = SentinelStore(":memory:")
+    s.conn.execute("CREATE SCHEMA other")
+    s.conn.execute("CREATE TABLE other.orders (run_id VARCHAR)")
+    with s.transaction():  # the read must not fail (DuckDB 2 would abort the transaction)
+        assert s.get_batch("orders", "r1").empty
+        assert s.count_batch_rows("orders", "r1") == 0

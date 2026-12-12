@@ -24,3 +24,40 @@ jobs:
         run: ruff check .
       - name: Run tests
         run: pytest -q
+
+  # What a team gets from `pip install sentinel-observability`: the wheel, no extras, no repository.
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: pip wheel . --no-deps -w dist
+      - name: Install it alone in a clean venv
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install dist/*.whl
+      - name: Use it from an empty folder
+        working-directory: /tmp
+        run: |
+          /tmp/clean/bin/python -c "import sentinel; sentinel.observe_run"
+          /tmp/clean/bin/sentinel --help
+          /tmp/clean/bin/sentinel try --help
+
+  # Sentinel installed next to Airflow 3.4, under Airflow's version pins. The llm and gemini
+  # extras are left out: Airflow pins anthropic 2.x and google-genai 2.x, which they don't allow yet.
+  airflow-pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install under the Airflow 3.4.0 constraints
+        run: >-
+          pip install -e ".[memory,dashboard]" pytest
+          -c https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
+      - name: Run tests
+        run: pytest -q

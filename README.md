@@ -34,7 +34,7 @@ and the [design write-up](docs/writeup.md).
 > The last scene is real NYC 311 data, where Sentinel flagged Hurricane Ida.
 > [Sharper MP4](docs/demo.mp4)._
 >
-> _Try it with `python scripts/seed_demo.py --fresh` → `streamlit run dashboard/app.py`; the
+> _Try it with `python scripts/seed_demo.py --fresh` → `sentinel dashboard`; the
 > **🔀 Pipeline Flow** tab animates each run live._
 
 ## Architecture — six layers
@@ -54,7 +54,7 @@ Each run goes round this loop once. The highlight shows where the run is; it sto
 | 5 | Memory | `memory/` | **Full (differentiator)** — RAG over incident history |
 | 6 | Governance | `governance/` | Light–medium — risk gate, suppression, audit, auto-resolve |
 
-`orchestrator.py` wires these into the full control loop (Spec §10).
+`sentinel/orchestrator.py` wires these into the full control loop (Spec §10).
 
 ## What it detects
 
@@ -147,8 +147,59 @@ copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLAC
 python scripts/seed_demo.py --fresh
 
 # 4. Launch the dashboard
-streamlit run dashboard/app.py
+sentinel dashboard
 ```
+
+To use Sentinel from your own project, install it from this repository. The core alone runs the
+whole loop with rules. The extras add `memory` (similar past incidents), `llm` (Claude reports) and
+`dashboard`, or all three:
+
+```bash
+pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
+```
+
+### Use Sentinel in your own pipeline
+
+Write one data contract per dataset. Sentinel checks only what it declares, plus statistical
+drift once a dataset has history:
+
+```yaml
+# contracts/orders.yaml  (Sentinel looks in contracts/ in the folder it runs from)
+dataset: orders
+owner: data-team
+criticality: high
+accepted_null_pct: {customer_id: 0.01}
+expected_ranges: {amount: {min: 0, max: 100000}}
+```
+
+At the end of each pipeline run, tell Sentinel what the run produced:
+
+```python
+from datetime import datetime, timezone
+
+import pandas as pd
+
+from sentinel import ExternalCheck, JobStatus, OperationalSignals, SentinelStore, observe_run
+
+store = SentinelStore("data/sentinel.duckdb")  # Sentinel's own results
+orders = pd.DataFrame({"order_id": [1, 2, 3], "customer_id": [10, None, 12], "amount": [9.5, 20.0, -1.0]})
+
+incidents = observe_run(
+    store, "orders",  # contracts/orders.yaml
+    period_end=datetime(2026, 12, 10, tzinfo=timezone.utc),  # end of the data this run covers
+    stages={"orders": orders},  # each stage's output, in pipeline order
+    signals=[OperationalSignals(job_name="load_orders", status=JobStatus.success,
+                                started_at=datetime(2026, 12, 10, 6, tzinfo=timezone.utc), duration_seconds=42.0)],
+    checks=[ExternalCheck(name="orders_unique", status="pass")],  # your own tests, e.g. dbt
+    delivery_id="2026-12-10#1",  # a repeat of the same delivery is ignored
+    code_version="3f9c2ab",  # shown to the LLM report
+)
+for incident in incidents:
+    print(incident.stage, [a.metric for a in incident.anomalies])
+```
+
+Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+`observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
 **Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
 `GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
@@ -189,7 +240,8 @@ and never a drop.
   is treated as untrusted data and an off-list target is replaced by the incident's stage
   (and recorded in the audit log). Quarantine/restore are single transactions.
 - **Operator identity.** Every decision needs an operator name, recorded in the resolution
-  and audit log. Set `SENTINEL_DASHBOARD_PASSWORD` to put the dashboard behind a shared
+  and audit log. `sentinel dashboard` listens on this computer only; to share it, pass
+  `--server.address=0.0.0.0` and set `SENTINEL_DASHBOARD_PASSWORD` to put it behind a shared
   password. This is a gate for a local or small-team deployment, not per-user auth: put
   a real SSO proxy in front for anything shared.
 - **Tamper-evident audit log.** Each entry stores the SHA-256 of the previous entry; the
@@ -283,7 +335,7 @@ The faults above all break something visible: schema, volume, freshness or a dec
 The harder case is data that passes all of that and is still wrong.
 `python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
 
-Results with the client rules in `intent/datasets/transactions.yaml` (see below):
+Results with the client rules in `sentinel/intent/datasets/transactions.yaml` (see below):
 
 | Fault | Steady volume | ±20% daily volume | Caught by |
 |---|---|---|---|
@@ -368,13 +420,13 @@ incident per run, baseline exclusion, reporter failure modes, Slack escaping). C
 ## Dataset
 
 The pipeline generates **synthetic PaySim** mobile-money transactions in
-[`pipeline/ingest.py`](pipeline/ingest.py) (deterministic per `day`) — no download required.
+[`sentinel/pipeline/ingest.py`](sentinel/pipeline/ingest.py) (deterministic per `day`) — no download required.
 Stages monitored: `raw_transactions → cleaned_typed → enriched → fraud_scoring_features`.
 
 ## Real-world data
 
 Two public sources, no API keys, run through the same `process_run` as the demo
-(contracts: [`nyc311.yaml`](intent/datasets/nyc311.yaml), [`wiki_rc.yaml`](intent/datasets/wiki_rc.yaml)):
+(contracts: [`nyc311.yaml`](sentinel/intent/datasets/nyc311.yaml), [`wiki_rc.yaml`](sentinel/intent/datasets/wiki_rc.yaml)):
 
 - **NYC 311 Service Requests** (NYC Open Data `erm2-nwe9`): daily batch, one run per complete
   NYC-local day. The feed lags about 2 days and loads in chunks, so a day is processed only once
@@ -385,11 +437,11 @@ Two public sources, no API keys, run through the same `process_run` as the demo
 
 ```bash
 # Each dataset/period gets its own DB: baselines are the newest 30 runs, so mixing periods would compare unrelated days.
-SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --from 2026-10-08 --to 2026-12-06
-SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --watch     # hourly: new days + overdue alerts
-SENTINEL_DB_URL=data/wiki.duckdb python scripts/live.py wiki_rc --window 60 --minutes 30
-SENTINEL_DB_URL=data/real.duckdb python scripts/live.py nyc311 --report    # alerts per run/check + data/real_alerts_nyc311.csv
-python scripts/live.py nyc311 --from 2026-11-01 --to 2026-11-01 --fault column_null:complaint_type  # labelled test fault
+SENTINEL_DB_URL=data/real.duckdb sentinel try nyc311 --from 2026-10-08 --to 2026-12-06
+SENTINEL_DB_URL=data/real.duckdb sentinel try nyc311 --watch     # hourly: new days + overdue alerts
+SENTINEL_DB_URL=data/wiki.duckdb sentinel try wiki_rc --window 60 --minutes 30
+SENTINEL_DB_URL=data/real.duckdb sentinel try nyc311 --report    # alerts per run/check + data/real_alerts_nyc311.csv
+sentinel try nyc311 --from 2026-11-01 --to 2026-11-01 --fault column_null:complaint_type  # labelled test fault
 ```
 
 `--llm` adds an LLM report per new incident (off by default). Re-running a range adds no runs.
@@ -434,7 +486,7 @@ Known limits:
   UTC moments; each run gets its period and attempt). Older branches can still read and write
   an upgraded file. Copy `data/` first if you want to keep the old format.
 - **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are
-  re-processed with `scripts/live.py`. The health page shows the demo data only.
+  re-processed with `sentinel try`. The health page shows the demo data only.
 - **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id
   and replays what was missed. Replays are de-duplicated, but they all land in one window, so
   that window is larger than normal.
@@ -448,11 +500,11 @@ Known limits:
 | `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
 | `SENTINEL_LLM_PROVIDER` | `claude` or `gemini` (development only) | `claude` |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash-lite` |
-| `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `./contracts` |
-| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the project root) | `data/sentinel.duckdb` |
+| `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
+| `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
+| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the home folder) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
-| `SENTINEL_ENV` | `dev` / `eval` | `dev` |
 | `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
 | `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
 

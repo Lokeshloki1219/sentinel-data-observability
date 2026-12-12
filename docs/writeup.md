@@ -52,7 +52,7 @@ See [architecture.md](architecture.md) for the diagram.
 
 ## 3. How it works (one cycle)
 
-`orchestrator.py::process_run` implements the Spec §10 control loop for one completed run:
+`sentinel/orchestrator.py::process_run` implements the Spec §10 control loop for one completed run:
 
 1. **Observe** — for each stage, compute `RunMetrics`; collect `OperationalSignals`.
 2. **Detect (before persist)** — run all five checks against the rolling baseline, *then*
@@ -196,7 +196,7 @@ immediately escalated.
 **Fix:** switch numeric drift to the **median (p50)**, which is stable for heavy-tailed
 distributions, and require a real baseline (`config.MIN_BASELINE = 5`) before any
 statistical check fires. Clean-run FP rate dropped to 0.
-*Where:* `observability/detection/rules.py::check_distribution`.
+*Where:* `sentinel/observability/detection/rules.py::check_distribution`.
 
 ### 5.2 Zero-variance baseline blind spot *(fixed)*
 The synthetic generator produces exactly the same row count every clean run, so the
@@ -206,7 +206,7 @@ was silently missed.
 **Fix:** when the history is constant but the current value differs, that's a *maximal*
 deviation, not zero — return a large finite sentinel (`_DEGENERATE_Z = 100.0`, finite so it
 stays JSON-serialisable). The row-drop is now caught via the z-score path.
-*Where:* `observability/detection/statistical.py::compute_zscore`.
+*Where:* `sentinel/observability/detection/statistical.py::compute_zscore`.
 
 ### 5.3 Per-stage incident duplication *(known trade-off)*
 `group_related` groups anomalies per `(dataset, stage, run)`. Dataset-level signals like
@@ -221,7 +221,7 @@ drift) per stage.
 ## 6. Design trade-offs
 
 - **Plain orchestrator vs. Prefect/dbt.** The spec permits a plain scheduler. Orchestration
-  is *incidental* to the agentic loop, so `orchestrator.py` + `pipeline/flows.py` run the
+  is *incidental* to the agentic loop, so `sentinel/orchestrator.py` + `sentinel/pipeline/flows.py` run the
   pipeline directly — effort went into detection, reasoning, and memory instead. Prefect/dbt
   are CV keywords, not differentiators here.
 - **`MIN_BASELINE` vs. detection latency.** Requiring 5 baseline runs before statistical
@@ -241,12 +241,12 @@ drift) per stage.
 
 - Fault injection is **seeded** (`FaultSpec.seed`); the synthetic generator is deterministic
   per `day`.
-- Intent/config is versioned (`intent/datasets/transactions.yaml`, `config.py`).
+- Intent/config is versioned (`sentinel/intent/datasets/transactions.yaml`, `sentinel/config.py`).
 - Every state transition is an append-only `AuditEntry`.
 - Re-run end-to-end:
   ```bash
   python scripts/seed_demo.py            # populate the live dashboard DB
-  streamlit run dashboard/app.py         # health, incidents, approve/reject/modify
+  sentinel dashboard         # health, incidents, approve/reject/modify
   python -m evaluation.run_experiments   # detection F1 + FP trend (no key needed)
   pytest -q                              # unit + integration tests
   ```

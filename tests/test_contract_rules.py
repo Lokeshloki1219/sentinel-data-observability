@@ -9,16 +9,16 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from intent.parser import load_intent
-from observability.detection.rules import check_freshness, check_validity
-from observability.metrics import compute_metrics
-from schemas import IntentConfig, RowRule
+from sentinel.intent.parser import load_intent
+from sentinel.observability.detection.rules import check_freshness, check_validity
+from sentinel.observability.metrics import compute_metrics
+from sentinel.schemas import IntentConfig, RowRule
 
 logging.disable(logging.WARNING)
 
 
 def _batch(n=200):
-    from pipeline.flows import run_pipeline
+    from sentinel.pipeline.flows import run_pipeline
     return run_pipeline(1, num_rows=max(n, 1000))["batches"]["raw_transactions"].head(n).copy()
 
 

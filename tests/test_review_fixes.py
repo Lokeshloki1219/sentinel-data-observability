@@ -9,19 +9,19 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from action.executor import ActionExecutor
-from governance.approval import (
+from sentinel.action.executor import ActionExecutor
+from sentinel.governance.approval import (
     StaleIncident,
     _route_rejection,
     execute_approved_action,
     process_resolution,
     undo_action,
 )
-from governance.audit import log_event, verify_audit_chain
-from governance.suppression import create_suppression_from_incident, rule_suppresses
-from observability.detection.statistical import compute_psi
-from observability.store import SentinelStore
-from schemas import (
+from sentinel.governance.audit import log_event, verify_audit_chain
+from sentinel.governance.suppression import create_suppression_from_incident, rule_suppresses
+from sentinel.observability.detection.statistical import compute_psi
+from sentinel.observability.store import SentinelStore
+from sentinel.schemas import (
     ActionType,
     Anomaly,
     AuditEvent,
@@ -252,7 +252,7 @@ def test_a_rejected_optional_insert_does_not_abort_the_run_transaction():
 
 
 def _psi_case(cur, runs):
-    from observability.detection.rules import check_distribution
+    from sentinel.observability.detection.rules import check_distribution
     m = lambda d: SimpleNamespace(run_id="r", dataset="nyc311", stage="nyc311_typed",  # noqa: E731
                                   numeric_stats={}, categorical_dist={"complaint_type": d})
     return check_distribution(m(cur), [m(r) for r in runs], ["complaint_type"])
@@ -279,8 +279,8 @@ def test_psi_baseline_averaging_does_not_halve_fringe_categories():
 
 
 def test_a_slowdown_is_not_cleared_without_enough_history_to_judge_it():
-    from governance.resolution import _anomaly_cleared
-    from intent.parser import load_intent
+    from sentinel.governance.resolution import _anomaly_cleared
+    from sentinel.intent.parser import load_intent
 
     s = SentinelStore(":memory:")
     s.record_run("inc", "transactions", NOW)
@@ -313,7 +313,7 @@ def test_a_quarantine_failing_part_way_through_its_cascade_hides_no_rows():
 
 
 def test_recording_a_failure_keeps_a_decision_made_meanwhile():
-    from governance.approval import _record_failure
+    from sentinel.governance.approval import _record_failure
     s = _store_with_rows()
     inc = s.get_incident("i")
     inc.status = IncidentStatus.snoozed  # another session snoozed it while the action rolled back
