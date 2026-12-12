@@ -62,6 +62,11 @@ _OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "check_results", "contr
                          "suppression_rules"})
 
 
+def quote_ident(name: str) -> str:
+    """A SQL identifier, double-quoted, so any name is read as a name."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
 def to_utc(dt: datetime) -> datetime:
     """A timezone-aware UTC datetime; a naive one is read as UTC."""
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
@@ -470,7 +475,7 @@ class SentinelStore:
         if extra:
             raise ValueError(f"columns {extra} are not in table {table}")
         for col in df.columns:
-            q = '"' + str(col).replace('"', '""') + '"'
+            q = quote_ident(col)
             if self.con.execute(f"SELECT count(*) FROM _incoming_batch WHERE {q} IS NOT NULL "
                                 f"AND TRY_CAST({q} AS {types[col]}) IS NULL").fetchall()[0][0]:
                 raise ValueError(f"values in {col} don't fit {table}.{col} ({types[col]})")
@@ -911,8 +916,10 @@ class SentinelStore:
                 for stage in stages["data"]:
                     table = self._safe_table(stage)  # kept rows live in a table named after the stage
                     # The rows themselves say whose table it is: a run that saved none claims nothing.
+                    # This check keeps a table to one dataset, so the first recorded run's row tells the owner.
                     if any(self._has_table(t) and self._fetchall(
-                            f"SELECT 1 FROM {t} x JOIN runs r ON r.run_id = x.run_id WHERE r.dataset <> ? LIMIT 1",
+                            f"SELECT 1 FROM (SELECT run_id FROM {t} WHERE run_id IN (SELECT run_id FROM runs) "
+                            "LIMIT 1) x JOIN runs r USING (run_id) WHERE r.dataset <> ?",
                             [dataset]) for t in (table, f"{table}_quarantine")):  # table names ignore case
                         raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
                                          "rename the stage or don't keep rows")

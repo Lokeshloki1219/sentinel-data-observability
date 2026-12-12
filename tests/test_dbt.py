@@ -2,11 +2,12 @@
 
 tests/fixtures/dbt/pass: a clean build. tests/fixtures/dbt/fail: the same project plus a broken
 model, a duplicate key (the unique test fails, so requests_by_borough is skipped) and a failing
-on-run-end hook. Both were built with dbt-core 1.12.8 + dbt-duckdb 1.11.1 and trimmed to the keys
+on-run-end hook. tests/fixtures/dbt/extra: unit tests, a versioned model and a model
+with its own schema and alias. All were built with dbt-core 1.12.8 + dbt-duckdb 1.11.1 and trimmed to the keys
 Sentinel reads.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta, timezone
 from pathlib import Path
 
 import duckdb
@@ -16,10 +17,11 @@ import pytest
 from sentinel import cli
 from sentinel.integrations.dbt import load_dbt_run, observe_dbt
 from sentinel.observability.store import SentinelStore
+from sentinel.pipeline.real_sources import day_end_utc
 from sentinel.schemas import CheckStatus, IntentConfig, JobStatus
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dbt"
-DAY_END = datetime(2026, 12, 2, 5, tzinfo=timezone.utc)  # 2026-12-01 ends at midnight in New York
+DAY_END = day_end_utc(date(2026, 12, 1))
 INTENT = IntentConfig(dataset="nyc311_dbt", owner="t")
 
 
@@ -78,6 +80,37 @@ def test_a_clean_build_reads_every_model_table(warehouse):
     assert store.get_run(run_id)["delivery_id"] == load_dbt_run(FIXTURES / "pass").invocation_id
 
 
+def test_unit_tests_model_versions_and_custom_schemas_keep_their_own_names(tmp_path):
+    # A real build with two unit tests on one model, a model in two versions, and a model with its
+    # own schema and alias: each name must be distinct, or observe_run refuses the whole build.
+    run = load_dbt_run(FIXTURES / "extra")
+    checks = {c.name: c.stage for c in run.checks}
+    assert checks["counts_one_borough"] == checks["counts_two_boroughs"] == "requests_by_borough"
+    assert {"counts_v1", "counts_v2", "borough_dim"} <= {s.job_name for s in run.signals}
+    assert run.tables["borough_dim"] == '"main_marts"."boroughs"'
+    path = tmp_path / "warehouse.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE SCHEMA main_marts")
+    for table in ("stg_requests", "requests_by_borough", "counts_v1", "counts_v2", "main_marts.boroughs"):
+        con.execute(f"CREATE TABLE {table} AS SELECT 'QUEENS' AS borough")
+    con.close()
+    store = SentinelStore(":memory:")
+    observe_dbt(store, INTENT, FIXTURES / "extra", path, period_end=DAY_END, dbt_exit=0)
+    run_id = store.get_recent_run_ids("nyc311_dbt", 1)[0]
+    assert set(store.run_stages(run_id)["data"]) == {"stg_requests", "borough_dim", "counts_v1", "counts_v2",
+                                                     "requests_by_borough"}
+
+
+def test_the_same_build_at_the_same_moment_in_another_offset_is_not_another_period(warehouse):
+    store = SentinelStore(":memory:")
+    observe_dbt(store, INTENT, FIXTURES / "pass", warehouse, period_end=DAY_END, dbt_exit=0)
+    new_york = DAY_END.astimezone(timezone(timedelta(hours=-5)))
+    assert not store.delivered_elsewhere("nyc311_dbt", load_dbt_run(FIXTURES / "pass").invocation_id, new_york)
+    with pytest.raises(ValueError, match="timezone-aware"):  # a local clock read as UTC would shift the cutoff
+        observe_dbt(store, INTENT, FIXTURES / "pass", warehouse, period_end=DAY_END,
+                    not_before=DAY_END.replace(tzinfo=None))
+
+
 @pytest.mark.parametrize("case", ["dbt_exit_2", "older_than_the_build", "invocation_of_another_day"])
 def test_results_left_by_a_previous_build_are_not_read(case, warehouse, tmp_path):
     store = SentinelStore(":memory:")
@@ -107,7 +140,7 @@ def test_observe_dbt_command_takes_the_day_in_the_contracts_time_zone(warehouse,
     args = ["observe-dbt", "--contract", str(contract), "--warehouse", str(warehouse),
             "--target", str(FIXTURES / "pass")]
     assert cli.main([*args, "--day", "2026-12-01", "--dbt-exit", "0"]) == 0
-    assert "nyc311_dbt at 2026-12-02T00:00:00-05:00" in capsys.readouterr().err
+    assert "nyc311_dbt at 2026-12-02T05:00:00+00:00" in capsys.readouterr().err
     store = SentinelStore(str(db))
     assert store.get_run(store.get_recent_run_ids("nyc311_dbt", 1)[0])["period_end"] == DAY_END
     store.con.close()

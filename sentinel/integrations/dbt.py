@@ -16,15 +16,14 @@ import json
 import logging
 import sys
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
-from zoneinfo import ZoneInfo
 
 import duckdb
 
 from sentinel.intent.parser import load_intent
-from sentinel.observability.store import to_utc
+from sentinel.observability.store import quote_ident, to_utc
 from sentinel.schemas import CheckStatus, ExternalCheck, Incident, IntentConfig, JobStatus, OperationalSignals
 
 logger = logging.getLogger(__name__)
@@ -46,8 +45,11 @@ class DbtRun:
     checks: List[ExternalCheck]
 
 
-def _quote(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
+def _name(uid: str, node: dict) -> str:
+    """A node's stage or check name: a model's versions (dim v1, dim v2) are dim_v1 and dim_v2."""
+    if not node.get("name"):
+        return uid.split(".", 2)[2]
+    return f"{node['name']}_v{node['version']}" if node.get("version") is not None else node["name"]
 
 
 def load_dbt_run(target_dir) -> DbtRun:
@@ -55,10 +57,10 @@ def load_dbt_run(target_dir) -> DbtRun:
     one check per test, and the table of every model that succeeded."""
     target = Path(target_dir)
     results = json.loads((target / "run_results.json").read_text(encoding="utf-8"))
-    nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    nodes = {**manifest["nodes"], **manifest.get("unit_tests", {})}  # unit tests are listed apart
     generated_at = to_utc(datetime.fromisoformat(results["metadata"]["generated_at"]))
-    names = {r["unique_id"]: nodes.get(r["unique_id"], {}).get("name") or r["unique_id"].split(".")[2]
-             for r in results["results"]}
+    names = {r["unique_id"]: _name(r["unique_id"], nodes.get(r["unique_id"], {})) for r in results["results"]}
     tables: Dict[str, str] = {}
     signals: List[OperationalSignals] = []
     checks: List[ExternalCheck] = []
@@ -66,7 +68,8 @@ def load_dbt_run(target_dir) -> DbtRun:
         uid, status, node = r["unique_id"], r["status"], nodes.get(r["unique_id"], {})
         if uid.startswith(_TESTS):
             checks.append(ExternalCheck(name=names[uid], status=_CHECK.get(status, CheckStatus.error),
-                                        stage=names.get(node.get("attached_node")), message=r.get("message") or ""))
+                                        stage=names.get(node.get("attached_node")) or node.get("model"),
+                                        message=r.get("message") or ""))
             continue
         timing = [t for t in r.get("timing") or [] if t.get("started_at")]  # empty for a skipped node
         signals.append(OperationalSignals(
@@ -79,7 +82,7 @@ def load_dbt_run(target_dir) -> DbtRun:
         if uid.startswith("model.") and status == "success" and r.get("relation_name"):  # ephemeral: no table
             if "schema" not in node:
                 raise ValueError(f"manifest.json doesn't list {uid}: it is from another build")
-            tables[names[uid]] = f"{_quote(node['schema'])}.{_quote(node['alias'])}"
+            tables[names[uid]] = f"{quote_ident(node['schema'])}.{quote_ident(node['alias'])}"
     return DbtRun(results["metadata"]["invocation_id"], generated_at, tables, signals, checks)
 
 
@@ -103,41 +106,37 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
     """
     from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
 
+    if not_before is not None and not_before.tzinfo is None:
+        raise ValueError("not_before must be timezone-aware (e.g. ...+00:00)")
     intent = contract if isinstance(contract, IntentConfig) else load_intent(contract)
-    source = {"kind": "dbt", **(source or {})}
     run = load_dbt_run(target_dir) if dbt_exit in (None, 0, 1) else None
-    if run is not None:
-        delivery_id = delivery_id or run.invocation_id
+    stale = ""
     if run is None:
         stale = f"dbt exited with {dbt_exit}, so it wrote no results"
-    elif not_before is not None and run.generated_at < to_utc(not_before):
-        stale = f"run_results.json was written at {run.generated_at.isoformat()}, before this build started"
-    elif store.delivered_elsewhere(intent.dataset, delivery_id, period_end):
-        stale = f"dbt invocation {delivery_id} is already recorded for another period"
     else:
-        stale = ""
+        delivery_id = delivery_id or run.invocation_id
+        if not_before is not None and run.generated_at < to_utc(not_before):
+            stale = f"run_results.json was written at {run.generated_at.isoformat()}, before this build started"
+        elif store.delivered_elsewhere(intent.dataset, delivery_id, period_end):
+            stale = f"dbt invocation {delivery_id} is already recorded for another period"
+
+    stages, checks = {}, []
     if stale:
         logger.warning("Not reading the dbt results in %s: %s", target_dir, stale)
-        failed = OperationalSignals(job_name=DBT_JOB, status=JobStatus.failed,
-                                    started_at=datetime.now(timezone.utc), exit_code=dbt_exit)
-        return observe_run(store, intent, period_end=period_end, signals=[failed], delivery_id=delivery_id,
-                           source=source, **kwargs)
-
-    stages = {}
-    if run.tables:
-        con = duckdb.connect(str(warehouse), read_only=True)
-        try:
-            for name, table in run.tables.items():
-                # shortcut: whole model table loaded into pandas; fine to a few million rows,
-                # compute metrics in SQL in the warehouse beyond that.
-                stages[name] = con.execute(f"SELECT * FROM {table}").fetchdf()
-        finally:
-            con.close()
-    starts = [s.started_at for s in run.signals]
-    build = OperationalSignals(job_name=DBT_JOB, status=JobStatus.success, exit_code=dbt_exit,
-                               started_at=min(starts, default=run.generated_at), ended_at=run.generated_at)
-    return observe_run(store, intent, period_end=period_end, stages=stages, signals=[build, *run.signals],
-                       checks=run.checks, delivery_id=delivery_id, source=source, **kwargs)
+        signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.failed,
+                                      started_at=datetime.now(timezone.utc), exit_code=dbt_exit)]
+    else:
+        if run.tables:
+            # shortcut: every built model's whole table is loaded into pandas at once; fine to a few
+            # million rows in all, compute metrics in SQL in the warehouse beyond that.
+            with duckdb.connect(str(warehouse), read_only=True) as con:
+                stages = {name: con.execute(f"SELECT * FROM {table}").fetchdf() for name, table in run.tables.items()}
+        signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.success, exit_code=dbt_exit,
+                                      started_at=min((s.started_at for s in run.signals), default=run.generated_at),
+                                      ended_at=run.generated_at), *run.signals]
+        checks = run.checks
+    return observe_run(store, intent, period_end=period_end, stages=stages, signals=signals, checks=checks,
+                       delivery_id=delivery_id, source={"kind": "dbt", **(source or {})}, **kwargs)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -159,12 +158,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from sentinel.config import config
     from sentinel.observability.store import SentinelStore
+    from sentinel.pipeline.real_sources import day_end_utc
     from sentinel.samples import run_kwargs
 
     intent = load_intent(args.contract)
     if args.day:
-        tz = ZoneInfo(intent.weekend_baseline_tz or "UTC")
-        period_end = datetime.combine(args.day + timedelta(days=1), time(), tz)
+        period_end = day_end_utc(args.day, intent.weekend_baseline_tz or "UTC")
     elif args.period_end.tzinfo is None:
         ap.error("--period-end needs a UTC offset, e.g. 2026-12-02T00:00:00-05:00")
     else:
