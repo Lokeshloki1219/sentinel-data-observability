@@ -1,10 +1,14 @@
 """
-Sentinel — DuckDB Persistence Layer.
+Sentinel — Persistence Layer (a DuckDB file, or Postgres).
 
 Provides :class:`SentinelStore`, the single read/write gateway for every
 persistent artefact in the Sentinel observability system.  All tables use a
 ``data`` JSON column that holds the full Pydantic-serialised model so that
 the schema can evolve without DDL migrations.
+
+``SENTINEL_DB_URL`` picks the database: a file path (DuckDB, one writing process at a time)
+or a ``postgresql://`` URL (several processes and machines at once). The SQL is written once
+for both; ``?`` placeholders become ``%s`` on Postgres.
 
 All SQL goes through :meth:`SentinelStore._execute`, which holds a re-entrant
 lock: one connection is shared by every Streamlit session thread, and DuckDB
@@ -51,17 +55,53 @@ _ELIGIBLE = "COALESCE(r.probe, FALSE) = FALSE AND COALESCE(r.superseded, FALSE) 
 # Moments, not wall times: TIMESTAMP columns made DuckDB store the computer's local time.
 # (table, column, its UTC copy in the row's JSON): the JSON holds the true time.
 _TZ_COLUMNS = [
-    ("run_metrics", "ts_run", "CAST(json_extract_string(data, '$.ts_run') AS TIMESTAMPTZ)"),
-    ("audit_log", "ts", "CAST(json_extract_string(detail, '$.ts') AS TIMESTAMPTZ)"),
-    ("resolution_log", "decided_at", "CAST(json_extract_string(data, '$.decided_at') AS TIMESTAMPTZ)"),
+    ("run_metrics", "ts_run", "CAST(data->>'ts_run' AS TIMESTAMPTZ)"),
+    ("audit_log", "ts", "CAST(detail->>'ts' AS TIMESTAMPTZ)"),
+    ("resolution_log", "decided_at", "CAST(data->>'decided_at' AS TIMESTAMPTZ)"),
 ]
+
+# Columns later code added to `runs` (older files get them on open).
+_RUN_COLUMNS = (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"), ("attempt", "INTEGER"),
+                ("seq", "BIGINT"), ("probe", "BOOLEAN"), ("superseded", "BOOLEAN"), ("source", "JSON"),
+                ("stages", "JSON"), ("contract_id", "VARCHAR"))
+_RUNS_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS runs_attempt ON runs (dataset, period_end, attempt)"
+
+# Postgres advisory lock key: Sentinel's writers (and its table setup) take turns.
+_PG_LOCK = 0x53454E54
 
 
 # Sentinel's own tables: a stage (whose rows live in a table of its name) may not take one.
 _OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "check_results", "contract_versions", "contracts",
                          "incidents",
                          "ops_signals", "outcomes", "resolution_log", "resolutions", "run_metrics", "runs",
-                         "suppression_rules"})
+                         "sentinel_schema", "suppression_rules"})
+
+
+class StoreBusy(RuntimeError):
+    """Another process holds the DuckDB file (one writer at a time); worth waiting for."""
+
+
+def is_postgres_url(db: str) -> bool:
+    return str(db).startswith(("postgresql://", "postgres://"))
+
+
+def display_db(db: str) -> str:
+    """*db* for logs and errors: a URL's password replaced by ***."""
+    return re.sub(r"(://[^:/@]*:)[^@]*@", r"\1***@", str(db))
+
+
+def _connect_postgres(url: str):
+    try:
+        import psycopg
+        from psycopg.types.string import TextLoader
+    except ImportError as exc:
+        raise RuntimeError("Postgres needs: pip install 'sentinel-observability[postgres]'") from exc
+    try:
+        con = psycopg.connect(url, autocommit=True)  # transaction() sends BEGIN/COMMIT itself
+    except psycopg.Error as exc:
+        raise RuntimeError(f"Cannot open Sentinel DB '{display_db(url)}': {display_db(str(exc)).strip()}") from None
+    con.adapters.register_loader("json", TextLoader)  # JSON as stored text, as DuckDB returns it
+    return con
 
 
 def quote_ident(name: str) -> str:
@@ -93,20 +133,24 @@ class SentinelStore:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
+        self.pg = is_postgres_url(db_path)
         self._lock = threading.RLock()
         self._tx_depth = 0  # transaction() nesting: only the outermost one commits
-        self._tx_failed = False  # a nested step raised: the outermost must not commit
-        if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        try:
-            self.con = duckdb.connect(db_path)
-        except duckdb.IOException as exc:
-            # DuckDB allows one writing process per file (e.g. the dashboard
-            # holds it while seed/eval scripts try to open it).
-            raise RuntimeError(
-                f"Cannot open Sentinel DB '{db_path}'. If another process holds it, stop the "
-                f"dashboard or the running script first. {exc}"
-            ) from exc
+        self._tx_failed = False  # a statement or nested step failed: the outermost must not commit
+        if self.pg:
+            self.con = _connect_postgres(db_path)
+        else:
+            if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
+                Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+            try:
+                self.con = duckdb.connect(db_path)
+            except duckdb.IOException as exc:
+                # DuckDB allows one writing process per file (e.g. the dashboard
+                # holds it while seed/eval scripts try to open it).
+                raise StoreBusy(
+                    f"Cannot open Sentinel DB '{db_path}'. If another process holds it, stop the "
+                    f"dashboard or the running script first. {exc}"
+                ) from exc
         self._init_tables()
 
     @classmethod
@@ -117,7 +161,7 @@ class SentinelStore:
         while True:
             try:
                 return cls(db_path)
-            except RuntimeError:
+            except StoreBusy:  # a wrong address or password fails at once
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.25)
@@ -127,14 +171,24 @@ class SentinelStore:
         self.con.close()
 
     @property
-    def conn(self) -> duckdb.DuckDBPyConnection:
+    def conn(self):
         """Raw connection — for tests/diagnostics only; app code uses store methods."""
         return self.con
 
     def _execute(self, sql: str, params: Optional[Sequence[Any]] = None):
-        """Run one statement under the store lock (the only SQL entry point)."""
+        """Run one statement under the store lock (the only SQL entry point).
+
+        A statement that fails inside a transaction fails the transaction, even when the caller
+        catches the error: both databases would otherwise roll it back silently at COMMIT."""
+        if self.pg and params is not None:  # psycopg reads % only when parameters are passed
+            sql = sql.replace("%", "%%").replace("?", "%s")
         with self._lock:
-            return self.con.execute(sql, params) if params is not None else self.con.execute(sql)
+            try:
+                return self.con.execute(sql, params) if params is not None else self.con.execute(sql)
+            except Exception:
+                if self._tx_depth:
+                    self._tx_failed = True
+                raise
 
     def _fetchall(self, sql: str, params: Optional[Sequence[Any]] = None) -> list:
         with self._lock:
@@ -161,15 +215,20 @@ class SentinelStore:
                 with self._own_transaction():
                     yield
                     if self._tx_failed:
-                        raise RuntimeError("a nested step failed; the transaction was rolled back")
+                        raise RuntimeError("a statement or nested step failed; the transaction was rolled back")
             finally:
                 self._tx_depth = 0
 
     @contextmanager
     def _own_transaction(self):
         with self._lock:
-            self.con.execute("BEGIN TRANSACTION")
+            self._execute("BEGIN TRANSACTION")
             try:
+                if self.pg:  # other processes write too: one writer at a time (seq, attempts, audit chain)
+                    # shortcut: one lock for all of Sentinel's writes, held for a whole run's transaction
+                    # (LLM report and Slack post included); runs of all datasets queue behind each other,
+                    # split it per dataset if they wait too long.
+                    self._execute("SELECT pg_advisory_xact_lock(?)", [_PG_LOCK])
                 yield
             except BaseException:
                 self.con.execute("ROLLBACK")
@@ -309,14 +368,42 @@ class SentinelStore:
             )
             """,
         ]
+        if not self.pg:
+            self._setup(ddl_statements)
+            return
+        # Postgres: ALTER and CREATE INDEX lock their table before finding nothing to do, so a
+        # page load would wait for a running process_run. Set up only when the statements changed.
+        digest = hashlib.sha256(repr((ddl_statements, _RUN_COLUMNS, _TZ_COLUMNS, _RUNS_INDEX)).encode()).hexdigest()
+        if self._schema_hash() == digest:
+            return
+        self._execute("SELECT pg_advisory_lock(?)", [_PG_LOCK])
+        try:
+            if self._schema_hash() != digest:  # another process may have just done it
+                self._setup(ddl_statements)
+                self._execute("CREATE TABLE IF NOT EXISTS sentinel_schema (hash VARCHAR NOT NULL)")
+                with self.transaction():
+                    self._execute("DELETE FROM sentinel_schema")
+                    self._execute("INSERT INTO sentinel_schema (hash) VALUES (?)", [digest])
+        finally:
+            self._execute("SELECT pg_advisory_unlock(?)", [_PG_LOCK])
+
+    def _schema_hash(self) -> Optional[str]:
+        """The hash of the setup statements a Postgres store was last set up with."""
+        if not self._has_table("sentinel_schema"):
+            return None
+        rows = self._fetchall("SELECT hash FROM sentinel_schema")
+        return rows[0][0] if rows else None
+
+    def _setup(self, ddl_statements: List[str]) -> None:
         for ddl in ddl_statements:
             self._execute(ddl)
-        self._upgrade_types()
+        if not self.pg:  # only old DuckDB files have the old column types
+            self._upgrade_types()
         with self.transaction():
             self._upgrade()
         # After the commit: DuckDB can't build an index over rows updated in the same transaction.
-        self._execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_attempt ON runs (dataset, period_end, attempt)")
-        logger.info("SentinelStore tables initialised at %s", self.db_path)
+        self._execute(_RUNS_INDEX)
+        logger.info("SentinelStore tables initialised at %s", display_db(self.db_path))
 
     def _upgrade_types(self) -> None:
         """Older code stored moments as local wall time (TIMESTAMP): make them TIMESTAMPTZ.
@@ -343,10 +430,7 @@ class SentinelStore:
         for table, column, utc in _TZ_COLUMNS:  # the JSON's UTC time wins (also after a crash above)
             self._execute(f"UPDATE {table} SET {column} = {utc} "
                           f"WHERE {utc} IS NOT NULL AND {column} IS DISTINCT FROM {utc}")
-        for column, kind in (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"),
-                             ("attempt", "INTEGER"), ("seq", "BIGINT"), ("probe", "BOOLEAN"),
-                             ("superseded", "BOOLEAN"), ("source", "JSON"), ("stages", "JSON"),
-                             ("contract_id", "VARCHAR")):
+        for column, kind in _RUN_COLUMNS:
             self._execute(f"ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {kind}")
         self._fill_old_runs()
         # Runs from before contracts were kept per run get the dataset's latest one: a later,
@@ -356,7 +440,8 @@ class SentinelStore:
                           [self._contract_version(dataset, data), dataset])
         self._execute("UPDATE ops_signals SET dataset = (SELECT r.dataset FROM runs r "
                       "WHERE r.run_id = ops_signals.run_id) WHERE dataset IS NULL")
-        self._fill_old_stages()
+        if not self.pg:  # only files written before stages were recorded need it (and rowid is DuckDB's)
+            self._fill_old_stages()
 
     def _fill_old_stages(self) -> None:
         """Runs recorded before stages were: the stages the run has metrics for, in the order it
@@ -380,9 +465,9 @@ class SentinelStore:
         rows = self._fetchall(
             """
             SELECT r.run_id, r.dataset, r.day, r.fault_injected, r.rerun_of,
-                   (SELECT MIN(CAST(json_extract_string(m.data, '$.ts_run') AS TIMESTAMPTZ))
+                   (SELECT MIN(CAST(m.data->>'ts_run' AS TIMESTAMPTZ))
                       FROM run_metrics m WHERE m.run_id = r.run_id),
-                   (SELECT MIN(CAST(json_extract_string(o.data, '$.started_at') AS TIMESTAMPTZ))
+                   (SELECT MIN(CAST(o.data->>'started_at' AS TIMESTAMPTZ))
                       FROM ops_signals o WHERE o.run_id = r.run_id)
             FROM runs r WHERE r.seq IS NULL
             """)
@@ -474,6 +559,8 @@ class SentinelStore:
         can quarantine exactly the rows produced by one run.
         """
         table = self._safe_table(stage)
+        if self.pg:
+            raise ValueError("keeping rows needs a DuckDB store; on Postgres, rows stay in your own warehouse")
         if batch.empty:  # nothing to quarantine, and an empty frame would create the table with wrong (INTEGER) types
             return
         df = batch.copy()
@@ -527,10 +614,10 @@ class SentinelStore:
     def _has_table(self, table: str) -> bool:
         # Checked first, not caught after: DuckDB 2 aborts the open transaction on a missing table.
         # Only where an unqualified name resolves: a same-named table in another schema doesn't count.
-        return bool(self.con.execute(
+        return bool(self._fetchall(
             "SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = lower(?) "
             "AND table_schema = current_schema() AND table_catalog = current_database()",
-            [table]).fetchall()[0][0])
+            [table])[0][0])
 
     def quarantine_rows(self, stages, run_id: str) -> int:
         """Atomically move one run's rows from each stage table to ``<stage>_quarantine``.
@@ -545,11 +632,10 @@ class SentinelStore:
                 if not self._has_table(table):
                     continue
                 qtable = f"{table}_quarantine"
-                self.con.execute(f"CREATE TABLE IF NOT EXISTS {qtable} AS SELECT * FROM {table} WHERE 1=0")
-                total += int(self.con.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?",
-                                              [run_id]).fetchall()[0][0])
-                self.con.execute(f"INSERT INTO {qtable} SELECT * FROM {table} WHERE run_id = ?", [run_id])
-                self.con.execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
+                self._execute(f"CREATE TABLE IF NOT EXISTS {qtable} AS SELECT * FROM {table} WHERE 1=0")
+                total += int(self._fetchall(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", [run_id])[0][0])
+                self._execute(f"INSERT INTO {qtable} SELECT * FROM {table} WHERE run_id = ?", [run_id])
+                self._execute(f"DELETE FROM {table} WHERE run_id = ?", [run_id])
         return total
 
     def restore_rows(self, stages, run_id: str) -> int:
@@ -561,10 +647,9 @@ class SentinelStore:
                 qtable = f"{table}_quarantine"
                 if not self._has_table(qtable):
                     continue
-                total += int(self.con.execute(f"SELECT COUNT(*) FROM {qtable} WHERE run_id = ?",
-                                              [run_id]).fetchall()[0][0])
-                self.con.execute(f"INSERT INTO {table} SELECT * FROM {qtable} WHERE run_id = ?", [run_id])
-                self.con.execute(f"DELETE FROM {qtable} WHERE run_id = ?", [run_id])
+                total += int(self._fetchall(f"SELECT COUNT(*) FROM {qtable} WHERE run_id = ?", [run_id])[0][0])
+                self._execute(f"INSERT INTO {table} SELECT * FROM {qtable} WHERE run_id = ?", [run_id])
+                self._execute(f"DELETE FROM {qtable} WHERE run_id = ?", [run_id])
         return total
 
     # ── RunMetrics ─────────────────────────────────────────────────────────
@@ -687,8 +772,8 @@ class SentinelStore:
         table, column, name = ("check_results", "name", check) if check is not None else (
             "ops_signals", "job_name", job)
         return bool(run_ids) and bool(self._fetchall(
-            f"SELECT 1 FROM {table} WHERE {column} = ? AND list_contains(?, run_id) LIMIT 1",
-            [name, list(run_ids)]))
+            f"SELECT 1 FROM {table} WHERE {column} = ? AND run_id IN ({', '.join('?' * len(run_ids))}) LIMIT 1",
+            [name, *run_ids]))
 
     def save_check_result(self, run_id: str, dataset: str, check: ExternalCheck) -> None:
         self._execute("INSERT INTO check_results (run_id, dataset, name, status, data) VALUES (?, ?, ?, ?, ?)",
@@ -697,7 +782,8 @@ class SentinelStore:
     def _contract_version(self, dataset: str, data: str) -> str:
         """Store contract JSON *data* once, by hash; returns its contract_id."""
         contract_id = hashlib.sha256(data.encode()).hexdigest()
-        self._execute("INSERT OR IGNORE INTO contract_versions (contract_id, dataset, data) VALUES (?, ?, ?)",
+        self._execute("INSERT INTO contract_versions (contract_id, dataset, data) VALUES (?, ?, ?) "
+                      "ON CONFLICT DO NOTHING",
                       [contract_id, dataset, data])
         return contract_id
 
@@ -707,7 +793,7 @@ class SentinelStore:
         with self.transaction():  # look, delete, insert as one step: runs may be processed at once
             self._execute("UPDATE runs SET contract_id = ? WHERE run_id = ?",
                           [self._contract_version(intent.dataset, data), run_id])
-            if not latest or self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?",
+            if not latest or self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND CAST(data AS VARCHAR) = ?",
                                             [intent.dataset, data]):
                 return
             self._execute("DELETE FROM contracts WHERE dataset = ?", [intent.dataset])
@@ -830,8 +916,9 @@ class SentinelStore:
     def get_incidents_with_run(self, run_id: str) -> List[Incident]:
         """Every incident holding a symptom from *run_id*, including runs attached later."""
         rows = self._fetchall(
-            "SELECT data FROM incidents "
-            "WHERE list_contains(json_extract_string(data, '$.anomalies[*].run_id'), ?)",
+            "SELECT data FROM incidents WHERE "
+            + ("EXISTS (SELECT 1 FROM json_array_elements(data->'anomalies') a WHERE a->>'run_id' = ?)"
+               if self.pg else "list_contains(json_extract_string(data, '$.anomalies[*].run_id'), ?)"),
             [run_id],
         )
         out: List[Incident] = []
@@ -847,7 +934,7 @@ class SentinelStore:
         rows = self._fetchall(
             """
             SELECT data FROM incidents
-            ORDER BY CAST(json_extract_string(data, '$.created_at') AS TIMESTAMPTZ) DESC
+            ORDER BY CAST(data->>'created_at' AS TIMESTAMPTZ) DESC
             LIMIT ?
             """,
             [limit],
@@ -884,15 +971,14 @@ class SentinelStore:
         lock so concurrent writers can never fork the chain.
         """
         entry_json = e.model_dump_json(by_alias=True)
-        with self._lock:
-            last = self.con.execute(
-                "SELECT seq, hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1"
-            ).fetchall()
+        with self.transaction():  # on Postgres, other processes append too: one at a time
+            last = self._fetchall(
+                "SELECT seq, hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1")
             last = last[0] if last else None
             seq = (last[0] + 1) if last else 1
             prev_hash = last[1] if last else AUDIT_GENESIS_HASH
             h = audit_entry_hash(prev_hash, entry_json)
-            self.con.execute(
+            self._execute(
                 """
                 INSERT INTO audit_log (entry_id, ts, incident_id, event, actor, detail, seq, prev_hash, hash)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1045,7 +1131,7 @@ class SentinelStore:
     def max_run_day(self, dataset: str) -> Optional[int]:
         """The highest demo day recorded (``source.day``): the dashboard's next PaySim day follows it."""
         rows = self._fetchall(
-            "SELECT MAX(CAST(json_extract_string(source, '$.day') AS INTEGER)) FROM runs WHERE dataset = ?",
+            "SELECT MAX(CAST(source->>'day' AS INTEGER)) FROM runs WHERE dataset = ?",
             [dataset])
         return rows[0][0] if rows else None
 
@@ -1064,8 +1150,11 @@ class SentinelStore:
 
     def mark_rows_not_kept(self, run_id: str) -> None:
         """*run_id* asked to keep rows but stored none: it claims no table and offers no quarantine."""
-        self._execute("UPDATE runs SET stages = json_merge_patch(stages, '{\"kept\": false}') WHERE run_id = ?",
-                      [run_id])
+        with self.transaction():
+            stages = self.run_stages(run_id)
+            if stages is not None:
+                self._execute("UPDATE runs SET stages = ? WHERE run_id = ?",
+                              [json.dumps({**stages, "kept": False}), run_id])
 
     def run_stages(self, run_id: str) -> Optional[Dict[str, Any]]:
         """``{"data": [...], "signals": [...], "kept": bool}`` recorded for *run_id*, None if unknown."""
@@ -1141,3 +1230,38 @@ class SentinelStore:
                 "DELETE FROM anomaly_streaks WHERE dataset = ? AND stage = ?",
                 [dataset, stage],
             )
+
+
+def copy_store(src: str, dst: str) -> Dict[str, int]:
+    """Copy Sentinel's own tables from the store at *src* into the empty store at *dst* (e.g. a
+    DuckDB file into Postgres). Rows a run kept (the PaySim demo's) are not copied, so no copied
+    run offers a quarantine. Returns the rows copied per table."""
+    if not is_postgres_url(src) and not Path(src).is_file():  # opening it would create an empty store
+        raise ValueError(f"{src}: no such file")
+    source, target = SentinelStore(src), SentinelStore(dst)  # opening the source upgrades an old file
+    try:
+        if target._fetchall("SELECT (SELECT COUNT(*) FROM runs) + (SELECT COUNT(*) FROM audit_log)")[0][0]:
+            raise ValueError(f"{display_db(dst)} already holds runs or audit entries; copy into an empty store")
+        counts: Dict[str, int] = {}
+        with target.transaction():
+            for table in sorted(_OWN_TABLES - {"sentinel_schema"}):
+                if not source._has_table(table):
+                    continue
+                columns = "SELECT column_name FROM information_schema.columns WHERE table_name = ? " \
+                          "AND table_schema = current_schema() ORDER BY ordinal_position"
+                have = {c for (c,) in source._fetchall(columns, [table])}
+                cols = [c for (c,) in target._fetchall(columns, [table]) if c in have]
+                names = ", ".join(quote_ident(c) for c in cols)
+                rows = source._fetchall(f"SELECT {names} FROM {table}")
+                if table == "runs" and "stages" in cols:  # the kept rows stay behind
+                    at = cols.index("stages")
+                    rows = [(*r[:at], json.dumps({**json.loads(r[at]), "kept": False}) if r[at] else r[at],
+                             *r[at + 1:]) for r in rows]
+                for row in rows:
+                    target._execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})",
+                                    list(row))
+                counts[table] = len(rows)
+        return counts
+    finally:
+        source.close()
+        target.close()
