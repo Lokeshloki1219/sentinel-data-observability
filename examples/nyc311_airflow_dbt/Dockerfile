@@ -12,5 +12,5 @@ RUN python -m venv /opt/airflow/dbt-venv \
 
 COPY --chown=airflow:root pyproject.toml README.md LICENSE /opt/sentinel-src/
 COPY --chown=airflow:root sentinel /opt/sentinel-src/sentinel
-RUN pip install --no-cache-dir "apache-airflow==3.4.0" "/opt/sentinel-src[dashboard]" \
+RUN pip install --no-cache-dir "apache-airflow==3.4.0" "/opt/sentinel-src[dashboard,postgres]" \
     -c https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt

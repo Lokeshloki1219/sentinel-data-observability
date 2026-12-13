@@ -34,7 +34,7 @@ from evaluation.run_experiments import FAULT_SCENARIOS
 from sentinel.config import config
 from sentinel.intent.parser import load_intent
 from sentinel.memory.store import MemoryStore
-from sentinel.observability.store import SentinelStore
+from sentinel.observability.store import SentinelStore, display_db, is_postgres_url
 from sentinel.orchestrator import process_run
 from sentinel.pipeline.flows import run_pipeline
 
@@ -47,6 +47,8 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     if fresh:
+        if is_postgres_url(config.DB_URL):  # never drop a shared database's tables from a demo script
+            raise SystemExit("--fresh deletes a DuckDB file; for Postgres, empty the database yourself")
         db = Path(config.DB_URL)
         if db.exists():
             db.unlink()
@@ -86,7 +88,7 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
 
     logger.info(
         "Done. Seeded %d incidents into %s. Launch:  sentinel dashboard",
-        incident_total, config.DB_URL,
+        incident_total, display_db(config.DB_URL),
     )
 
 

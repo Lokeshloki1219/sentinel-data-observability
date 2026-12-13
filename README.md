@@ -303,6 +303,27 @@ rule. The rule limits the metric's actual value, not its score: dismissing a +25
 (12,500 rows on a 10,000 baseline) silences surges up to 13,750 rows, never a bigger surge
 and never a drop.
 
+### Keep results in Postgres
+
+By default Sentinel keeps its results (runs, metrics, incidents, the audit log, contracts) in
+one DuckDB file, which one process writes at a time. For several pipelines, Airflow workers on
+several machines, or a dashboard beside busy writers, keep them in Postgres instead:
+
+```bash
+pip install "sentinel-observability[postgres]"
+export SENTINEL_DB_URL=postgresql://user:password@host/sentinel   # an empty database
+sentinel copy-store --from data/sentinel.duckdb                   # optional: bring your history over
+```
+
+`copy-store` copies into an empty store only, and checks the audit chain afterwards. What
+changes on Postgres:
+
+- Several processes and machines write at once. Sentinel's writes still take turns (one run is
+  saved at a time); readers such as the dashboard never wait.
+- Incident memory stays in local files (`chroma_data/` in the home folder).
+- Sentinel keeps no copy of your rows, so quarantine isn't offered (`keep_rows=True` is refused,
+  and the PaySim demo runs without it). Copied runs lose it too: their rows stay in the file.
+
 ## Security and operations
 
 - **Action targets are allow-listed.** An action may only name a pipeline stage. LLM output
@@ -574,7 +595,7 @@ Known limits:
 | `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
 | `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
 | `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
-| `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the home folder) | `data/sentinel.duckdb` |
+| `SENTINEL_DB_URL` | where Sentinel keeps its results: a DuckDB file (relative paths resolve from the home folder) or a `postgresql://` URL | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `AIRFLOW_API_URL` / `AIRFLOW_USERNAME` / `AIRFLOW_PASSWORD` | the Airflow adapter: read task states, clear a task on an approved re-run | — |
@@ -588,11 +609,11 @@ Known limits:
   and injected faults. The real-data runs above report alert rates whose alerts were not judged.
 - **Small evaluation.** 11 labelled fault scenarios; the confidence intervals are wide, and
   the report-quality rubric is a keyword heuristic, not human grading.
-- **One writer at a time.** Sentinel's results are a DuckDB file: one process writes it at a
-  time. The dashboard opens it only while a page loads and waits a few seconds for a writer,
-  and `observe` waits up to a minute, which is fine for one pipeline. Many pipelines writing
-  at once need a server database (Postgres is planned). The dashboard is a Streamlit app, not
-  a multi-user service.
+- **One writer at a time.** With the default DuckDB file, one process writes Sentinel's results
+  at a time: the dashboard waits a few seconds for a writer and `observe` up to a minute,
+  which is fine for one pipeline. On Postgres many processes write at once, but their saves
+  still take turns, one run at a time across all datasets. The dashboard is a Streamlit app,
+  not a multi-user service.
 - **dbt: DuckDB warehouses only.** Model tables are read whole into pandas, which is fine up to
   a few million rows a model.
 - **No changes in your warehouse.** Quarantine moves rows only in Sentinel's own store, so it

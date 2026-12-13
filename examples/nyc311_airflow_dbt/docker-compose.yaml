@@ -18,7 +18,9 @@ x-airflow-common:
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
     AIRFLOW__API_AUTH__JWT_ISSUER: airflow
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
-    # Sentinel: its results, the dbt warehouse and the 311 cache live in the shared volume.
+    # Sentinel: its results in Postgres (its own database next to Airflow's); the dbt warehouse,
+    # the 311 cache and incident memory live in the shared volume.
+    SENTINEL_DB_URL: postgresql://airflow:airflow@postgres/sentinel
     SENTINEL_HOME: /opt/airflow/sentinel
     SENTINEL_CONTRACTS_DIR: /opt/airflow/contracts
     NYC311_WAREHOUSE: /opt/airflow/sentinel/warehouse.duckdb
@@ -114,6 +116,8 @@ services:
         mkdir -p /opt/airflow/logs /opt/airflow/sentinel
         chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs /opt/airflow/sentinel
         /entrypoint airflow version
+        # Sentinel's database. Postgres runs its init scripts only on a new volume, so create it here.
+        python -c "import psycopg; c = psycopg.connect('postgresql://airflow:airflow@postgres/airflow', autocommit=True); c.execute('SELECT 1 FROM pg_database WHERE datname = %s', ['sentinel']).fetchone() or c.execute('CREATE DATABASE sentinel')"
     environment:
       <<: *airflow-common-env
       _AIRFLOW_DB_MIGRATE: 'true'
@@ -122,8 +126,8 @@ services:
       _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
     user: "0:0"
 
-  # Sentinel's dashboard. It opens Sentinel's file only while a page loads, so the DAG's
-  # sentinel_check task can record runs while it stays open.
+  # Sentinel's dashboard. It reads Sentinel's results from Postgres while the DAG's
+  # sentinel_check task records runs.
   sentinel-dashboard:
     <<: *airflow-common
     entrypoint: ["sentinel", "dashboard", "--server.address=0.0.0.0", "--server.port=8501"]

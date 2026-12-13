@@ -32,7 +32,9 @@ dashboard = [
 gemini = ["google-genai>=2.34,<3"]
 # Any OpenAI-style API: OpenAI, Azure, Groq, OpenRouter, Ollama, vLLM. Airflow 3.4 pins 2.54.0.
 openai = ["openai>=2.54,<3"]
-all = ["sentinel-observability[memory,llm,dashboard]"]
+# Keep Sentinel's results in Postgres (SENTINEL_DB_URL=postgresql://...). Airflow 3.4 pins 3.3.6.
+postgres = ["psycopg[binary]>=3.2,<4"]
+all = ["sentinel-observability[memory,llm,dashboard,postgres]"]
 dev = [
     "sentinel-observability[all]",
     "pytest>=8.2,<9",

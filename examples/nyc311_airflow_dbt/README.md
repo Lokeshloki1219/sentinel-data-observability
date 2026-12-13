@@ -24,6 +24,23 @@ Needs Docker with about 4 GB of memory. From this folder:
 docker compose up -d --build     # first build downloads Airflow's image (~1-2 GB)
 ```
 
+Sentinel keeps its results in a `sentinel` database in the example's Postgres; `airflow-init`
+creates it.
+
+**Upgrading from an older copy of this example** (which kept Sentinel's results in a DuckDB file):
+bring that history over before anything else starts, or the scheduler records a new run first
+and the copy refuses a store that isn't empty:
+
+```bash
+docker compose build
+docker compose up airflow-init   # starts Postgres, creates the sentinel database, exits
+docker compose run --rm --no-deps --entrypoint sentinel airflow-scheduler copy-store --from /opt/airflow/sentinel/data/sentinel.duckdb
+docker compose up -d
+```
+
+The copy prints the rows per table and whether the audit chain is intact. The file stays where
+it was; delete it once you're happy.
+
 - Airflow: http://localhost:8080 (user `airflow`, password `airflow`)
 - Sentinel's dashboard: http://localhost:8501
 
@@ -79,14 +96,15 @@ run and Sentinel doesn't read the old dbt results; approving the re-run clears
 | `Dockerfile` | Airflow 3.4 + Sentinel (under Airflow's version pins) + dbt in its own venv |
 | `docker-compose.yaml` | Airflow (LocalExecutor) + Postgres + Sentinel's dashboard |
 
-Sentinel's results, the dbt warehouse and the 311 cache live in the `sentinel-home` volume.
-`docker compose down -v` deletes them with the rest.
+Sentinel's results live in Postgres (the `postgres-db-volume` volume); the dbt warehouse, the
+311 cache and incident memory live in the `sentinel-home` volume. `docker compose down -v`
+deletes them with the rest.
 
 ## Limits
 
-- Sentinel's results are a DuckDB file: one process writes it at a time. `sentinel_check` and
-  the dashboard take turns (each waits a few seconds for the other), which is fine for one
-  pipeline; Postgres for Sentinel's results is planned for more.
+- Sentinel's writes take turns: one run's results are saved at a time, across all DAGs. A
+  run holds that turn while it writes its report, so a slow LLM call delays the next run's
+  save by that long. The dashboard reads at any time.
 - For the sensor, Airflow's API reports only the last poke's duration, so a time limit on
   `wait_for_day` wouldn't measure the whole wait. It has none.
 - Clearing a task raises its try number, so a task Sentinel re-ran counts one retry.
