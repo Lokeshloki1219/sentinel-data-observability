@@ -152,7 +152,8 @@ sentinel dashboard
 
 To use Sentinel from your own project, install it from this repository. The core alone runs the
 whole loop with rules. The extras add `memory` (similar past incidents), `llm` (Claude reports) and
-`dashboard`, or all three:
+`dashboard`, or all three (`gemini` and `openai` add the other report providers, see
+[Other LLM providers](#other-llm-providers)):
 
 ```bash
 pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
@@ -227,6 +228,24 @@ Free-tier quotas are small and per model (`gemini-3.5-flash` allowed only 20 req
 day), so the default is `gemini-3.5-flash-lite`, and `--samples 1` makes a dev eval about
 33 calls instead of 77. Switch back with `SENTINEL_LLM_PROVIDER=claude`. On the free tier Google may use prompts to
 improve its models, so send only synthetic or non-sensitive data through it.
+
+### Other LLM providers
+
+Any OpenAI-style API works through one adapter: set three things in `.env` and run
+`pip install "sentinel-observability[openai]"` (or `-e ".[openai]"` in this repository).
+
+```bash
+SENTINEL_LLM_PROVIDER=groq          # openai, azure, groq, openrouter, ollama or vllm
+SENTINEL_LLM_MODEL=llama-3.3-70b-versatile
+SENTINEL_LLM_API_KEY=gsk_...        # not needed for ollama and vllm
+```
+
+Each provider has its usual address (Ollama `http://localhost:11434/v1`, vLLM
+`http://localhost:8000/v1`); `SENTINEL_LLM_BASE_URL` sets another one, and Azure needs it
+(`https://<resource>.openai.azure.com/openai/v1/`). Reports ask for JSON that matches the report
+schema; a server or model that can't do that is asked again with the prompt's own JSON
+instructions. `SENTINEL_LLM_MODEL` and `SENTINEL_LLM_API_KEY` also work for Claude and Gemini.
+Like Gemini's, these scores don't predict Claude's.
 
 The dashboard shows the **health timeline**, an **incident feed** with the report and
 **Approve / Reject (reason-coded) / Modify / Snooze / Undo** controls plus an action preview
@@ -512,11 +531,13 @@ Known limits:
 
 | Variable | Required for | Default |
 |----------|--------------|---------|
-| `ANTHROPIC_API_KEY` | LLM reasoning (`--use-llm`) | — |
+| `SENTINEL_LLM_PROVIDER` | `claude`, `gemini` (development only), or an OpenAI-style API: `openai`, `azure`, `groq`, `openrouter`, `ollama`, `vllm` | `claude` |
+| `SENTINEL_LLM_MODEL` | model for incident reports (required for the OpenAI-style providers) | the provider's model below |
+| `SENTINEL_LLM_API_KEY` | key for that provider (`--use-llm`, dashboard LLM reports) | the provider's key below |
+| `SENTINEL_LLM_BASE_URL` | another address for an OpenAI-style provider (required for `azure`) | the provider's usual one |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | Claude, when the `SENTINEL_LLM_*` ones are empty | — / `claude-sonnet-4-6` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini, when the `SENTINEL_LLM_*` ones are empty | — / `gemini-3.5-flash-lite` |
 | `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
-| `ANTHROPIC_MODEL` | model for incident reports | `claude-sonnet-4-6` |
-| `SENTINEL_LLM_PROVIDER` | `claude` or `gemini` (development only) | `claude` |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini provider | — / `gemini-3.5-flash-lite` |
 | `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
 | `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
 | `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the home folder) | `data/sentinel.duckdb` |

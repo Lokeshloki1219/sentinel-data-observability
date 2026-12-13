@@ -81,11 +81,11 @@ class Reporter:
         if client is None and anthropic is None:
             raise ImportError("LLM reports need the Anthropic SDK: pip install 'sentinel-observability[llm]'")
         self._client = client or anthropic.Anthropic(
-            api_key=config.ANTHROPIC_API_KEY or None,
+            api_key=config.LLM_API_KEY or config.ANTHROPIC_API_KEY or None,
             timeout=config.LLM_TIMEOUT_SECONDS,
             max_retries=2,
         )
-        self._model: str = config.ANTHROPIC_MODEL
+        self._model: str = config.LLM_MODEL or config.ANTHROPIC_MODEL
         self.last_error: Optional[str] = None  # last API error text, for callers that must stop
 
     def generate_report(
@@ -153,11 +153,15 @@ class Reporter:
 
 
 def make_reporter() -> Reporter:
-    """The reporter for ``config.LLM_PROVIDER`` (Claude unless set to ``gemini``)."""
+    """The reporter for ``config.LLM_PROVIDER``: Claude, Gemini, or an OpenAI-style API."""
+    from sentinel.reasoning.openai_reporter import BASE_URLS, OpenAIReporter
     if config.LLM_PROVIDER == "gemini":
         from sentinel.reasoning.gemini_reporter import GeminiReporter
         return GeminiReporter()
+    if config.LLM_PROVIDER in BASE_URLS:
+        return OpenAIReporter(config.LLM_PROVIDER)
     if config.LLM_PROVIDER != "claude":
-        raise ValueError(f"SENTINEL_LLM_PROVIDER must be 'claude' or 'gemini', not {config.LLM_PROVIDER!r}")
+        raise ValueError(f"SENTINEL_LLM_PROVIDER must be claude, gemini or one of {', '.join(BASE_URLS)}, "
+                         f"not {config.LLM_PROVIDER!r}")
     return Reporter()
 

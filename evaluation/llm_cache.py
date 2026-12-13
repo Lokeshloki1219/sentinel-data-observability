@@ -38,8 +38,9 @@ def mask(text: str) -> str:
                        _VOLATILE.sub("#", text))
 
 
-# Anthropic out of credit; Gemini daily quota spent (429 after the per-minute retries).
-_QUOTA_SIGNS = ("credit balance", "RESOURCE_EXHAUSTED")
+# Anthropic out of credit; Gemini daily quota spent (429 after the per-minute retries); OpenAI
+# out of quota (a 429 like a rate limit, told apart by its code); OpenRouter out of credit (402).
+_QUOTA_SIGNS = ("credit balance", "RESOURCE_EXHAUSTED", "insufficient_quota", "Error code: 402")
 
 
 class OutOfCredits(RuntimeError):
@@ -58,6 +59,8 @@ class CachedReporter:
     def _key(self, ctx: ReasoningContext) -> str:
         msg = mask(build_user_message(ctx))
         raw = f"{self._reporter._model}\n{SYSTEM_PROMPT}\n{msg}\n{self.sample}"
+        scope = getattr(self._reporter, "cache_scope", "")  # provider + address: Ollama and vLLM may share a model name
+        raw = f"{scope}\n{raw}" if scope else raw  # Claude's and Gemini's keys unchanged, so their answers stay cached
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def generate_report(self, ctx: ReasoningContext) -> Tuple[Optional[ReasoningOutput], bool]:

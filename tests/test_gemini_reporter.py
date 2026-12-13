@@ -65,11 +65,12 @@ def test_errors_and_garbage_return_none_never_raise():
 def test_provider_switch(monkeypatch):
     from sentinel.config import config
     from sentinel.reasoning.reporter import Reporter, make_reporter
-    monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "mistral")
     with pytest.raises(ValueError):
         make_reporter()
     monkeypatch.setattr(config, "LLM_PROVIDER", "gemini")
     monkeypatch.setattr(config, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(config, "LLM_API_KEY", "")
     with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
         make_reporter()
     monkeypatch.setattr(config, "LLM_PROVIDER", "claude")
