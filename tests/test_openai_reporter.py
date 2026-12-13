@@ -24,8 +24,8 @@ _REPORT = {
 }
 
 
-def _error(cls, status):
-    return cls("no", response=httpx.Response(status, request=httpx.Request("POST", "http://x")), body=None)
+def _error(cls, status, message="no"):
+    return cls(message, response=httpx.Response(status, request=httpx.Request("POST", "http://x")), body=None)
 
 
 def _reply(content, finish="stop", refusal=None):
@@ -62,13 +62,22 @@ def test_valid_json_becomes_a_report_asked_with_the_schema(reporter):
     assert out.caused_by.value == "data_source"
     (call,) = comp.calls
     assert call["model"] == "some-model" and call["response_format"]["type"] == "json_schema"
+    assert call["max_tokens"] == config.LLM_MAX_TOKENS and "max_completion_tokens" not in call  # groq, ollama, ...
     assert [m["role"] for m in call["messages"]] == ["system", "user"]
 
 
 def test_server_without_json_schema_is_asked_again_without_it(reporter):
-    rep, comp = reporter(_error(openai.BadRequestError, 400), _reply(json.dumps(_REPORT)), _reply(json.dumps(_REPORT)))
+    no_schema = _error(openai.BadRequestError, 400, "response_format json_schema is not supported")
+    rep, comp = reporter(no_schema, _reply(json.dumps(_REPORT)), _reply(json.dumps(_REPORT)))
     assert rep._try_call("a") is not None and rep._try_call("b") is not None
     assert ["response_format" in c for c in comp.calls] == [True, False, False]  # remembered
+
+
+def test_another_bad_request_keeps_the_schema_for_later_calls(reporter):
+    rep, comp = reporter(_error(openai.BadRequestError, 400, "prompt is too long"), _reply(json.dumps(_REPORT)))
+    assert rep._try_call("a") is None and "too long" in rep.last_error
+    assert rep._try_call("b") is not None
+    assert ["response_format" in c for c in comp.calls] == [True, True]
 
 
 def test_errors_refusals_and_garbage_return_none_never_raise(reporter):
@@ -95,6 +104,41 @@ def test_provider_settings(monkeypatch):
     assert str(make_reporter()._client.base_url) == "http://localhost:11434/v1/"
     monkeypatch.setattr(config, "LLM_BASE_URL", "http://gpu-box:9000/v1")
     assert str(make_reporter()._client.base_url) == "http://gpu-box:9000/v1/"
+    # "openai" pointed at another host, by SENTINEL_LLM_BASE_URL or the SDK's OPENAI_BASE_URL: the SDK
+    # would send OPENAI_API_KEY there, so a key of its own is required.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
+    with pytest.raises(RuntimeError, match="gpu-box needs SENTINEL_LLM_API_KEY"):
+        make_reporter()
+    monkeypatch.setattr(config, "LLM_BASE_URL", "")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example/v1")
+    with pytest.raises(RuntimeError, match="proxy.example needs SENTINEL_LLM_API_KEY"):
+        make_reporter()
+    monkeypatch.delenv("OPENAI_BASE_URL")
+    openai_rep = make_reporter()  # OpenAI itself: the SDK's own OPENAI_API_KEY is fine
+    assert openai_rep._client.api_key == "sk-from-env"
     monkeypatch.setattr(config, "LLM_PROVIDER", "mistral")
     with pytest.raises(ValueError, match="openrouter"):
         make_reporter()
+
+
+def test_eval_cache_keeps_providers_apart_and_stops_on_an_openai_quota_error(tmp_path, monkeypatch):
+    from evaluation import llm_cache
+    from sentinel.reasoning import reporter as base
+    for module in (llm_cache, base):
+        monkeypatch.setattr(module, "build_user_message", lambda ctx: "same incident")
+    monkeypatch.setattr(config, "LLM_MODEL", "llama3")
+
+    def cached(provider, url):
+        monkeypatch.setattr(config, "LLM_BASE_URL", url)
+        rep = OpenAIReporter(provider, client=SimpleNamespace())
+        return llm_cache.CachedReporter(rep, str(tmp_path)), rep
+    (ollama, _), (vllm, _) = cached("ollama", ""), cached("vllm", "")
+    assert ollama._key(None) != vllm._key(None)  # same model name, another server
+    assert "sk" not in cached("groq", "")[1].cache_scope  # no key in the cache identity
+
+    quota = _error(openai.RateLimitError, 429, "Error code: 429 - {'error': {'code': 'insufficient_quota'}}")
+    cache, rep = cached("openai", "")
+    rep._client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions([quota, quota])))
+    with pytest.raises(llm_cache.OutOfCredits):
+        cache.generate_report(SimpleNamespace(dataset="d"))
