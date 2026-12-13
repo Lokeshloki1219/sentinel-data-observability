@@ -79,11 +79,6 @@ def _op_badge(a) -> str:
 # ── Initialise singletons ────────────────────────────────────────────────
 
 @st.cache_resource
-def _get_store() -> SentinelStore:
-    return SentinelStore(config.DB_URL)
-
-
-@st.cache_resource
 def _get_memory_store() -> MemoryStore:
     return MemoryStore(str(config.CHROMA_DIR))
 
@@ -288,7 +283,20 @@ def _render_sidebar(store: SentinelStore):
 def main():
     st.markdown(_CSS, unsafe_allow_html=True)
     _access_gate()
-    store = _get_store()
+    # Opened per rerun, not kept: DuckDB lets one process write a file, so a held store would
+    # stop Airflow tasks and scripts from recording runs while the dashboard is open.
+    try:
+        store = SentinelStore.open(config.DB_URL)
+    except RuntimeError:
+        st.info("Sentinel is recording a run. Refresh in a moment.")
+        st.stop()
+    try:
+        _render_page(store)
+    finally:
+        store.close()
+
+
+def _render_page(store: SentinelStore):
     memory_store = _get_memory_store()
     executor = ActionExecutor(store, rerun_fn=make_rerun_fn(store, memory_store))
 
