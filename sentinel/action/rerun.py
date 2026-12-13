@@ -26,7 +26,7 @@ def _rerun_demo(store, run: dict, memory_store, stage: str) -> Dict[str, Any]:
 
 def _rerun_airflow(store, run: dict, memory_store, stage: str) -> Dict[str, Any]:
     from sentinel.integrations.airflow import rerun
-    return rerun(run, stage)
+    return rerun(run, stage, jobs={s.job_name for s in store.get_ops_signals(run["run_id"])})
 
 
 HANDLERS: Dict[str, Callable[..., Dict[str, Any]]] = {"demo": _rerun_demo, "airflow": _rerun_airflow}

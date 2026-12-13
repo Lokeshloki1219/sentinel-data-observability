@@ -245,7 +245,10 @@ next call a new attempt of the same period; calling it twice on the same state d
 Set `AIRFLOW_API_URL`, `AIRFLOW_USERNAME` and `AIRFLOW_PASSWORD` for both the task and the
 dashboard. Sentinel reads task states through Airflow's REST API, and approving a re-run in the
 dashboard clears a task in that DAG run so Airflow runs it again: the earliest failed task,
-else the incident's stage if it is a task, else the dbt task. A full, runnable example with
+else the incident's stage if it is a task, else the dbt task (a dbt model's incident re-runs the
+dbt task, even when an Airflow task has the model's name). Each incident links to its DAG run
+and task in Airflow's UI; set `AIRFLOW_UI_URL` when the browser reaches Airflow at another
+address than Sentinel does (in Docker, for example). A full, runnable example with
 Docker, dbt and a fault you can approve away is in
 [examples/nyc311_airflow_dbt](examples/nyc311_airflow_dbt/README.md).
 
@@ -575,6 +578,7 @@ Known limits:
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `AIRFLOW_API_URL` / `AIRFLOW_USERNAME` / `AIRFLOW_PASSWORD` | the Airflow adapter: read task states, clear a task on an approved re-run | — |
+| `AIRFLOW_UI_URL` | where the dashboard's incident links open Airflow's UI | `AIRFLOW_API_URL` |
 | `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
 | `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
 

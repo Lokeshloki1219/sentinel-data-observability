@@ -1,0 +1,87 @@
+"""The dashboard on any dataset: an Airflow + dbt one and the PaySim demo, rendered headless."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from sentinel.dashboard import app
+from sentinel.observability.store import SentinelStore
+from tests.test_airflow import BEFORE_BUILD, DAY_END, DBT, _Airflow, _observe, _ti, warehouse  # noqa: F401
+
+APP = str(Path(app.__file__))
+EARLY = "2026-12-01T05:00:00+00:00"
+
+
+@pytest.fixture
+def two_runs(tmp_path, warehouse):  # noqa: F811
+    """A PaySim run, then two Airflow runs of nyc311_dbt: a build with a failing dbt test, then a
+    re-run whose fetch failed, so dbt never ran (signals, no metrics)."""
+    path = str(tmp_path / "s.duckdb")
+    store = SentinelStore(path)
+    store.record_run("t1", "transactions", DAY_END, source={"kind": "demo", "day": 0})
+    built = _Airflow(_ti("fetch_311_day", "success", start=EARLY), _ti("dbt_build", "failed", start=BEFORE_BUILD))
+    _observe(store, built, DBT / "fail", warehouse)
+    failed = _Airflow(_ti("fetch_311_day", "failed", try_number=2, start=EARLY),
+                      _ti("dbt_build", "upstream_failed", try_number=2, start=None))
+    _observe(store, failed, DBT / "fail", tmp_path / "not_read.duckdb")
+    yield store, path
+    store.close()
+
+
+def _render(path, monkeypatch, tmp_path, dataset=None):
+    from sentinel.config import config
+    monkeypatch.setattr(config, "DB_URL", path)
+    monkeypatch.setattr(config, "CHROMA_DIR", tmp_path / "chroma")
+    monkeypatch.setenv("AIRFLOW_UI_URL", "http://localhost:8080")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    if dataset:
+        at.selectbox(key="sidebar_dataset").set_value(dataset).run()
+    assert not at.exception
+    return at
+
+
+def _cells(at):
+    return {str(v) for df in at.dataframe for v in df.value.to_numpy().ravel()}
+
+
+def test_an_airflow_dataset_shows_its_runs_jobs_tests_and_failed_fetch(two_runs, monkeypatch, tmp_path):
+    store, path = two_runs
+    store.close()
+    at = _render(path, monkeypatch, tmp_path)
+    assert at.selectbox(key="sidebar_dataset").value == "nyc311_dbt"  # the newest run's dataset
+    picker = at.selectbox(key="flow_pick_run_nyc311_dbt")
+    assert len(picker.options) == 2 and "attempt 2" in picker.options[0]  # the failed fetch is listed
+    cells = _cells(at)
+    assert {"fetch_311_day", "failed", "unique_stg_requests_unique_key"} <= cells
+    assert not any(b.key == "flow_run" for b in at.button)  # "Run a batch" is the PaySim demo's
+
+
+def test_the_demo_dataset_keeps_its_batch_button(two_runs, monkeypatch, tmp_path):
+    store, path = two_runs
+    store.close()
+    at = _render(path, monkeypatch, tmp_path, dataset="transactions")
+    assert any(b.key == "flow_run" for b in at.button)
+
+
+def test_the_flow_draws_jobs_in_the_order_they_ran(two_runs):
+    store, _ = two_runs
+    newest = store.list_runs("nyc311_dbt")[0]
+    assert app._flow_order(store, newest) == ["fetch_311_day", "dbt_build"]  # dbt_build never started
+
+
+def test_airflow_links_are_encoded_and_point_at_the_stages_task():
+    run = {"source": {"kind": "airflow", "dag_id": "nyc311", "dag_run_id": "scheduled__2026-12-09T05:00:00+00:00",
+                      "dbt_task_id": "dbt_build", "tasks": ["dbt_build", "fetch_311_day"]}}
+    links = app.airflow_links(run, "stg_requests", {"stg_requests", "dbt_build"}, "http://localhost:8080/")
+    assert links == [
+        ("Open DAG run in Airflow",
+         "http://localhost:8080/dags/nyc311/runs/scheduled__2026-12-09T05%3A00%3A00%2B00%3A00"),
+        ("Open task dbt_build",
+         "http://localhost:8080/dags/nyc311/runs/scheduled__2026-12-09T05%3A00%3A00%2B00%3A00/tasks/dbt_build")]
+    assert app.airflow_links({"source": {"kind": "demo"}}, "x", set(), "http://a") == []
+    old = {"source": {k: v for k, v in run["source"].items() if k != "tasks"}}  # recorded before task ids were kept
+    labels = [label for label, _ in app.airflow_links(old, "stg_requests", set(), "http://a")]
+    assert labels == ["Open DAG run in Airflow"]

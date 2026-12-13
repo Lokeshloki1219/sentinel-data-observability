@@ -138,7 +138,8 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     signals = task_signals(tis, skip=me, upstream=upstream)
     others = [ti for ti in tis if ti["task_id"] != me]
     delivery_id = f"{dag_run.run_id}#{sum(int(ti.get('try_number') or 0) for ti in others)}"
-    source = {"kind": "airflow", "dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id, "dbt_task_id": dbt_task_id}
+    source = {"kind": "airflow", "dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id, "dbt_task_id": dbt_task_id,
+              "tasks": sorted({ti["task_id"] for ti in others})}  # tells tasks from dbt jobs later (task_for)
     dbt = [ti for ti in others if ti["task_id"] == dbt_task_id]
 
     kwargs = {**run_kwargs(False, None), **kwargs}  # the caller's choices win
@@ -158,27 +159,39 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
             store.close()
 
 
-def clear_target(task_instances: List[dict], stage: str, dbt_task_id: Optional[str]) -> Optional[str]:
+def task_for(stage: str, jobs, tasks, dbt_task_id: Optional[str]) -> Optional[str]:
+    """The Airflow task behind a recorded stage, or None.
+
+    *jobs* are the run's recorded job names, *tasks* the DAG run's task ids. ``task:<name>`` is an
+    Airflow task renamed apart from a dbt job of the same name, so a plain name that has such a
+    twin is the dbt job. A mapped instance (``load[3]``) is its task (``load``). A dbt model or
+    job is the dbt task."""
+    name = re.sub(r"\[\d+\]$", "", stage)
+    if name.startswith("task:"):
+        name = name.removeprefix("task:")
+        return name if name in tasks else None
+    if name in tasks and f"task:{name}" not in jobs and f"task:{stage}" not in jobs:
+        return name
+    return dbt_task_id if dbt_task_id in tasks else None
+
+
+def clear_target(task_instances: List[dict], stage: str, dbt_task_id: Optional[str], jobs=()) -> Optional[str]:
     """The task to clear for a re-run: the earliest failed task of the DAG run (what follows it is
-    cleared with it), else the incident's stage if it is a task, else the dbt task."""
+    cleared with it), else the task behind the incident's stage (:func:`task_for`)."""
     by_start = sorted(task_instances, key=lambda ti: ti.get("start_date") or "9999")
     for ti in by_start:
         if ti.get("state") == "failed":
             return ti["task_id"]
-    tasks = {ti["task_id"] for ti in task_instances}
-    task = re.sub(r"^task:|\[\d+\]$", "", stage)  # a mapped instance (load[3]) or a renamed task (task:dbt)
-    if task in tasks:
-        return task
-    return dbt_task_id if dbt_task_id in tasks else None
+    return task_for(stage, jobs, {ti["task_id"] for ti in task_instances}, dbt_task_id)
 
 
-def rerun(run: dict, stage: str, client: Optional[AirflowClient] = None) -> dict:
+def rerun(run: dict, stage: str, client: Optional[AirflowClient] = None, jobs=()) -> dict:
     """Re-run an Airflow run: clear the right task, and what follows it, in its DAG run. Airflow
     runs them again, and the DAG's Sentinel task records the result as the next attempt."""
     source = run["source"]
     client = client or AirflowClient()
     tis = client.task_instances(source["dag_id"], source["dag_run_id"])
-    task = clear_target(tis, stage, source.get("dbt_task_id"))
+    task = clear_target(tis, stage, source.get("dbt_task_id"), jobs)
     if task is None:
         raise RuntimeError(f"No task to clear in DAG run {source['dag_run_id']} of {source['dag_id']}")
     cleared = client.clear(source["dag_id"], source["dag_run_id"], task)

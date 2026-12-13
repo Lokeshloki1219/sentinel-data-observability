@@ -726,6 +726,41 @@ class SentinelStore:
     def contract_datasets(self) -> List[str]:
         return [r[0] for r in self._fetchall("SELECT dataset FROM contracts ORDER BY dataset")]
 
+    def datasets_by_latest_run(self) -> List[str]:
+        """Datasets with runs, the one with the newest run first."""
+        return [r[0] for r in self._fetchall(
+            "SELECT dataset FROM runs GROUP BY dataset ORDER BY MAX(seq) DESC NULLS LAST, dataset")]
+
+    def list_runs(self, dataset: str, n: int = 25) -> List[str]:
+        """The dataset's runs, newest first, probes left out. Read from ``runs``: a run whose
+        build never ran has job signals but no metrics."""
+        return [r[0] for r in self._fetchall(
+            "SELECT run_id FROM runs WHERE dataset = ? AND COALESCE(probe, FALSE) = FALSE "
+            "ORDER BY seq DESC NULLS LAST LIMIT ?", [dataset, n])]
+
+    def get_check_results(self, run_id: str) -> List[ExternalCheck]:
+        return [ExternalCheck.model_validate_json(r[0])
+                for r in self._fetchall("SELECT data FROM check_results WHERE run_id = ?", [run_id])]
+
+    def _recent(self, table: str, dataset: str, n: int) -> list:
+        """``(run_id, period_end, attempt, data)`` of *table*'s rows in the dataset's last *n* runs,
+        oldest first. Same runs as ``get_recent_metrics(with_replaced=True)``: probes left out,
+        replaced attempts kept."""
+        rows = self._fetchall(
+            f"WITH r AS (SELECT run_id, period_end, attempt, seq FROM runs r WHERE dataset = ? "
+            f"AND COALESCE(r.probe, FALSE) = FALSE ORDER BY seq DESC NULLS LAST LIMIT ?) "
+            f"SELECT r.run_id, r.period_end, r.attempt, t.data FROM {table} t JOIN r USING (run_id) "
+            f"ORDER BY r.seq", [dataset, n])
+        return [(rid, pe and to_utc(pe), att, data) for rid, pe, att, data in rows]
+
+    def get_recent_ops(self, dataset: str, n: int = 60) -> list:
+        """Every job signal (anomalous ones too) of the dataset's last *n* runs; see :meth:`_recent`."""
+        return [(*r[:3], OperationalSignals.model_validate_json(r[3])) for r in self._recent("ops_signals", dataset, n)]
+
+    def get_recent_checks(self, dataset: str, n: int = 60) -> list:
+        """Every check result of the dataset's last *n* runs; see :meth:`_recent`."""
+        return [(*r[:3], ExternalCheck.model_validate_json(r[3])) for r in self._recent("check_results", dataset, n)]
+
     # ── OperationalSignals ─────────────────────────────────────────────────
 
     def save_ops_signals(self, s: OperationalSignals, dataset: Optional[str] = None,

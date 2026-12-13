@@ -85,10 +85,12 @@ _TEMPLATE = r"""
   function layout(){
     const L=72, R=64, midY=H*0.30;
     const names = ['SOURCE'].concat(STAGES.map(s=>s.label)).concat(['WAREHOUSE']);
-    const n = names.length;                         // 6
+    const n = names.length;
+    const gap = (W-L-R)/(n-1);                      // boxes shrink so many stages fit one row
     nodes = names.map((nm,i)=>({
-      x: L + i*((W-L-R)/(n-1)), y: midY,
-      w: (i===0||i===n-1)?92:118, h:46, label:nm,
+      x: L + i*gap, y: midY,
+      w: Math.min((i===0||i===n-1)?92:118, gap-12), h:46,
+      label: nm.length>14 ? nm.slice(0,13)+'…' : nm,
       kind: i===0?'source':(i===n-1?'warehouse':'stage'),
       st: (i>0 && i<n-1) ? STAGES[i-1] : null
     }));

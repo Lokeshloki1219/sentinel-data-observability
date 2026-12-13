@@ -157,7 +157,9 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
              for s in extra or []]
     return observe_run(store, intent, period_end=period_end, stages=stages, signals=[*extra, *signals],
                        checks=checks,
-                       delivery_id=delivery_id, source={"kind": "dbt", **(source or {})}, **kwargs)
+                       delivery_id=delivery_id, source={"kind": "dbt", **(source or {}),
+                                                        **({} if stale else {"dbt_invocation_id": run.invocation_id})},
+                       **kwargs)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
