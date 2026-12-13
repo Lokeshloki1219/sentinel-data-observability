@@ -626,9 +626,9 @@ def _render_job_chart(store: SentinelStore, dataset: str, tz: str | None):
             x=[pos[r] for r, _ in bad], y=[s.duration_seconds or 0 for _, s in bad], mode="markers",
             name="didn't succeed", marker=dict(size=11, symbol="x", color="#ef4444"),
             text=[f"{s.job_name} {s.status.value}<br>{hover[r]}" for r, s in bad], hoverinfo="text"))
-    fig.update_layout(height=320, template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
+    fig.update_layout(height=360, template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
                       plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=10, t=40, b=10),
-                      title="Jobs: duration (s)", legend=dict(orientation="h", y=-0.2))
+                      title="Jobs: duration (s)", legend=dict(orientation="h", y=-0.32))
     fig.update_yaxes(gridcolor="#1f2937", zeroline=False)
     fig.update_xaxes(gridcolor="#1f2937", title_text="run (oldest → newest)")
     st.plotly_chart(fig, use_container_width=True)
