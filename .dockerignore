@@ -8,3 +8,5 @@ chroma_data
 examples/*/dbt/target
 examples/*/dbt/logs
 examples/*/logs
+.env
+**/.env
