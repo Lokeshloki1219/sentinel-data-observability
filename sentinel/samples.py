@@ -284,21 +284,7 @@ def main(argv=None) -> int:
     if args.report:
         report(store, args.dataset, config.DATA_DIR / f"{Path(config.DB_URL).stem}_alerts_{args.dataset}.csv")
         return 0
-    # Same layers as the demo (scripts/seed_demo.py): memory of past incidents, Slack, optional LLM report.
-    # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
-    from sentinel.memory.store import MemoryStore
-    try:
-        memory = MemoryStore(str(config.CHROMA_DIR))
-    except ImportError as exc:  # the core install: runs work, past incidents just aren't recalled
-        print(f"{exc} (running without incident memory)", file=sys.stderr)
-        memory = None
-    run_kw = {"memory_store": memory, "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
-    if args.llm:
-        from sentinel.reasoning.reporter import make_reporter
-        try:
-            run_kw["reporter"] = make_reporter()
-        except (ImportError, RuntimeError, ValueError) as exc:  # extra missing, no key, unknown provider
-            ap.error(f"--llm: {exc}")
+    run_kw = run_kwargs(args.llm, ap.error)
 
     try:
         if args.dataset == "nyc311":
@@ -317,6 +303,26 @@ def main(argv=None) -> int:
         print("Stopped.", file=sys.stderr)
         return 130
     return 0
+
+
+def run_kwargs(llm: bool, error) -> dict:
+    """The demo's layers for :func:`process_run`: memory of past incidents, Slack, and with *llm*
+    the LLM report. *error* reports an --llm that can't work (argparse's ``ap.error``)."""
+    # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
+    from sentinel.memory.store import MemoryStore
+    try:
+        memory = MemoryStore(str(config.CHROMA_DIR))
+    except ImportError as exc:  # the core install: runs work, past incidents just aren't recalled
+        print(f"{exc} (running without incident memory)", file=sys.stderr)
+        memory = None
+    run_kw = {"memory_store": memory, "slack_webhook": config.SLACK_WEBHOOK_URL, "reporter": None}
+    if llm:
+        from sentinel.reasoning.reporter import make_reporter
+        try:
+            run_kw["reporter"] = make_reporter()
+        except (ImportError, RuntimeError, ValueError) as exc:  # extra missing, no key, unknown provider
+            error(f"--llm: {exc}")
+    return run_kw
 
 
 if __name__ == "__main__":

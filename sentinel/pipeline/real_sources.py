@@ -160,9 +160,9 @@ def is_complete(d: date, counts: Dict[date, int], history: int = 14) -> bool:
     return counts.get(d + timedelta(days=1), 0) >= 0.5 * median(prior)
 
 
-def day_end_utc(d: date) -> datetime:
-    """End of NYC-local day *d* (midnight that follows), in UTC."""
-    return pd.Timestamp(d + timedelta(days=1), tz=NYC_TZ).tz_convert("UTC").to_pydatetime()
+def day_end_utc(d: date, tz: str = NYC_TZ) -> datetime:
+    """End of day *d* in time zone *tz* (the midnight that follows), in UTC."""
+    return pd.Timestamp(d + timedelta(days=1), tz=tz).tz_convert("UTC").to_pydatetime()
 
 
 def nyc311_raw(batch: pd.DataFrame) -> pd.DataFrame:

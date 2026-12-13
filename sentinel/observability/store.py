@@ -62,6 +62,11 @@ _OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "check_results", "contr
                          "suppression_rules"})
 
 
+def quote_ident(name: str) -> str:
+    """A SQL identifier, double-quoted, so any name is read as a name."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
 def to_utc(dt: datetime) -> datetime:
     """A timezone-aware UTC datetime; a naive one is read as UTC."""
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
@@ -470,7 +475,7 @@ class SentinelStore:
         if extra:
             raise ValueError(f"columns {extra} are not in table {table}")
         for col in df.columns:
-            q = '"' + str(col).replace('"', '""') + '"'
+            q = quote_ident(col)
             if self.con.execute(f"SELECT count(*) FROM _incoming_batch WHERE {q} IS NOT NULL "
                                 f"AND TRY_CAST({q} AS {types[col]}) IS NULL").fetchall()[0][0]:
                 raise ValueError(f"values in {col} don't fit {table}.{col} ({types[col]})")
@@ -909,12 +914,13 @@ class SentinelStore:
                 return False
             if stages and stages.get("kept"):
                 for stage in stages["data"]:
-                    self._safe_table(stage)  # kept rows live in a table named after the stage
-                    if self._fetchall(
-                            "SELECT 1 FROM runs WHERE dataset <> ? AND CAST(json_extract(stages, '$.kept') "
-                            "AS BOOLEAN) AND list_contains(list_transform(CAST(json_extract(stages, '$.data') "
-                            "AS VARCHAR[]), lambda x: lower(x)), lower(?)) LIMIT 1",  # table names ignore case
-                            [dataset, stage]):
+                    table = self._safe_table(stage)  # kept rows live in a table named after the stage
+                    # The rows themselves say whose table it is: a run that saved none claims nothing.
+                    # This check keeps a table to one dataset, so the first recorded run's row tells the owner.
+                    if any(self._has_table(t) and self._fetchall(
+                            f"SELECT 1 FROM (SELECT run_id FROM {t} WHERE run_id IN (SELECT run_id FROM runs) "
+                            "LIMIT 1) x JOIN runs r USING (run_id) WHERE r.dataset <> ?",
+                            [dataset]) for t in (table, f"{table}_quarantine")):  # table names ignore case
                         raise ValueError(f"Stage table '{stage}' already keeps another dataset's rows; "
                                          "rename the stage or don't keep rows")
             attempt, rerun_of = None, None
@@ -935,6 +941,12 @@ class SentinelStore:
             if rerun_of:
                 self._mark_superseded(dataset, period_end)
             return True
+
+    def delivered_elsewhere(self, dataset: str, delivery_id: str, period_end: datetime) -> bool:
+        """True when *delivery_id* is recorded for *dataset* at a period other than *period_end*."""
+        return bool(self._fetchall(
+            "SELECT 1 FROM runs WHERE dataset = ? AND delivery_id = ? AND period_end <> ? LIMIT 1",
+            [dataset, delivery_id, to_utc(period_end)]))
 
     def is_probe(self, run_id: str) -> bool:
         """True for a recorded test fault or "late" placeholder (an unrecorded run is not one)."""

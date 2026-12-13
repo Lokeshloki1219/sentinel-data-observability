@@ -950,8 +950,26 @@ def test_26b_a_probe_signal_stays_out_of_the_baseline(tmp_path):
 def test_registry_a_case_variant_of_another_datasets_kept_table_is_refused():
     s = SentinelStore(":memory:")
     s.record_run("r1", "a", T0, stages={"data": ["orders"], "signals": [], "kept": True})
+    s.save_batch("orders", "r1", pd.DataFrame({"id": [1]}))
     with pytest.raises(ValueError, match="another dataset"):
         s.record_run("r2", "b", T0, stages={"data": ["ORDERS"], "signals": [], "kept": True})
+    s.quarantine_rows("orders", "r1")  # quarantined rows still belong to dataset a
+    with pytest.raises(ValueError, match="another dataset"):
+        s.record_run("r3", "b", T0, stages={"data": ["orders"], "signals": [], "kept": True})
+
+
+def test_registry_a_stage_that_saved_no_rows_claims_no_table(tmp_path):
+    # Dataset a keeps rows, but its `items` rows don't fit the table: only `orders` is saved.
+    s = SentinelStore(":memory:")
+    s.save_batch("items", "old", pd.DataFrame({"qty": [1]}))  # an INTEGER column the next batch won't fit
+    c = contract(tmp_path, "a")
+    obs(s, c, 0, stages={"orders": pd.DataFrame({"id": [1]}), "items": pd.DataFrame({"qty": ["x"]})},
+        keep_rows=True)
+    assert s.count_batch_rows("items", s.get_recent_run_ids("a", 1)[0]) == 0
+    b = contract(tmp_path, "b")
+    obs(s, b, 0, stages={"items": pd.DataFrame({"qty": [2]})}, keep_rows=True)  # used to be refused
+    with pytest.raises(ValueError, match="another dataset"):
+        obs(s, b, 1, stages={"orders": pd.DataFrame({"id": [2]})}, keep_rows=True)
 
 
 def test_registry_a_date_only_hours_since_is_midnight_utc(tmp_path):

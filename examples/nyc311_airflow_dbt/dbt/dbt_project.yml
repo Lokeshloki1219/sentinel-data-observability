@@ -1,0 +1,12 @@
+name: nyc311
+version: "1.0"
+profile: nyc311
+config-version: 2
+
+models:
+  nyc311:
+    +materialized: table
+
+vars:
+  day: "2026-12-01"     # the NYC-local day to build; Airflow passes it with --vars
+  demo_fault: false     # true blanks the borough column, for Sentinel to catch
