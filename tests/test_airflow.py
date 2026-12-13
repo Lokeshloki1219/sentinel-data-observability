@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -275,3 +276,56 @@ def test_airflow_runs_offer_rerun_only_with_airflows_address(monkeypatch, tmp_pa
     af = _Clearing(_ti("fetch_311_day", "failed"))
     monkeypatch.setattr("sentinel.integrations.airflow.AirflowClient", lambda: af)
     assert make_rerun_fn(store)("fetch_311_day", run_id)["cleared_task"] == "fetch_311_day"
+
+
+# ── the task behind a stage, and what a run keeps for links (dashboard) ───────────────────────
+
+from sentinel.integrations.airflow import task_for  # noqa: E402
+
+_TASKS = {"pick_day", "fetch_311_day", "dbt_build", "load", "dbt"}
+
+
+def test_task_for_maps_models_renamed_and_mapped_jobs_to_their_task():
+    jobs = {"fetch_311_day", "dbt_build", "dbt", "task:dbt", "stg_requests", "load[3]"}
+    assert task_for("stg_requests", jobs, _TASKS, "dbt_build") == "dbt_build"  # a model
+    assert task_for("task:dbt", jobs, _TASKS, "dbt_build") == "dbt"
+    assert task_for("dbt", jobs, _TASKS, "dbt_build") == "dbt_build"  # the plain name is dbt's own job
+    assert task_for("load[3]", jobs, _TASKS, "dbt_build") == "load"
+    assert task_for("fetch_311_day", jobs, _TASKS, "dbt_build") == "fetch_311_day"
+    assert task_for("nowhere", jobs, {"pick_day"}, "dbt_build") is None
+
+
+def test_a_model_named_like_an_airflow_task_reruns_the_dbt_task_not_the_other_task():
+    jobs = {"task:stg_requests", "stg_requests", "dbt_build"}
+    tasks = {"stg_requests", "dbt_build"}
+    assert task_for("stg_requests", jobs, tasks, "dbt_build") == "dbt_build"
+    assert task_for("task:stg_requests", jobs, tasks, "dbt_build") == "stg_requests"
+    af = _Clearing(_ti("stg_requests", "success"), _ti("dbt_build", "success"))
+    rerun({"source": _SOURCE}, "stg_requests", client=af, jobs=jobs)
+    assert af.cleared == [("nyc311", "run1", "dbt_build")]
+
+
+def test_a_run_keeps_its_task_ids_and_dbt_build_id_and_lists_even_without_metrics(warehouse, tmp_path):
+    store, nowhere = SentinelStore(":memory:"), tmp_path / "not_read.duckdb"
+    built = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt_build", "success", start=BEFORE_BUILD))
+    _observe(store, built, DBT / "pass", warehouse)
+    failed = _Airflow(_ti("fetch_311_day", "failed", try_number=2),
+                      _ti("dbt_build", "upstream_failed", try_number=2, start=None))
+    _observe(store, failed, DBT / "pass", nowhere)  # dbt never ran: signals, no metrics
+    first, second = (json.loads(s) for _, _, s in _runs(store))
+    assert first["tasks"] == ["dbt_build", "fetch_311_day"] and first["dbt_invocation_id"]
+    assert "dbt_invocation_id" not in second
+    runs = store.list_runs("nyc311_dbt")
+    assert len(runs) == 2 and store.get_run(runs[0])["attempt"] == 2  # newest first, the failed fetch too
+    assert store.datasets_by_latest_run() == ["nyc311_dbt"]
+    ops = store.get_recent_ops("nyc311_dbt")
+    assert [a for _, _, a, s in ops if s.job_name == "fetch_311_day"] == [1, 2]  # replaced attempt kept
+    assert {c.status.value for _, _, _, c in store.get_recent_checks("nyc311_dbt")} == {"pass"}
+    assert store.get_check_results(runs[1]) and not store.get_check_results(runs[0])
+
+
+def test_probes_are_left_out_of_run_lists_and_history():
+    store = SentinelStore(":memory:")
+    store.record_run("p1", "d", DAY_END, probe=True)
+    store.record_run("r1", "d", DAY_END)
+    assert store.list_runs("d") == ["r1"] and store.list_runs("other") == []
