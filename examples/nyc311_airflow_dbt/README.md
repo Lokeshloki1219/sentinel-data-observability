@@ -52,8 +52,10 @@ Each run fetches one day from NYC Open Data. A free app token
    On its first try `dbt_build` blanks the `borough` column. dbt's own tests still pass (an
    accepted-values test ignores nulls), so Airflow shows the run green.
 2. **Sentinel opens an incident** on `stg_requests`: `borough` is null in every row against a
-   contract that allows 2%, and `requests_by_borough` collapses to one row. The dashboard can
-   stay open the whole time: it reads Sentinel's file only while a page loads.
+   contract that allows 2%, and `requests_by_borough` collapses to one row. The incident shows
+   the run's Airflow tasks and dbt tests, with buttons that open the DAG run and `dbt_build` in
+   Airflow. The dashboard can stay open the whole time: it reads Sentinel's file only while a
+   page loads.
 3. **Approve the re-run** in the dashboard: enter your name under *Operator*, open the
    incident, and under *Modify action* pick `rerun_job` (with an LLM key, the report suggests
    it), then *Approve & execute*. Sentinel clears `dbt_build` in that DAG run, and with it
