@@ -85,7 +85,9 @@ def test_unit_tests_model_versions_and_custom_schemas_keep_their_own_names(tmp_p
     # own schema and alias: each name must be distinct, or observe_run refuses the whole build.
     run = load_dbt_run(FIXTURES / "extra")
     checks = {c.name: c.stage for c in run.checks}
-    assert checks["counts_one_borough"] == checks["counts_two_boroughs"] == "requests_by_borough"
+    # dbt keeps unit test names apart only per model, so each is named after its model too.
+    assert (checks["requests_by_borough.counts_one_borough"] == checks["requests_by_borough.counts_two_boroughs"]
+            == "requests_by_borough")
     assert {"counts_v1", "counts_v2", "borough_dim"} <= {s.job_name for s in run.signals}
     assert run.tables["borough_dim"] == '"main_marts"."boroughs"'
     path = tmp_path / "warehouse.duckdb"
@@ -111,13 +113,16 @@ def test_the_same_build_at_the_same_moment_in_another_offset_is_not_another_peri
                     not_before=DAY_END.replace(tzinfo=None))
 
 
-@pytest.mark.parametrize("case", ["dbt_exit_2", "older_than_the_build", "rebuild_of_an_observed_day",
-                                  "invocation_of_another_day"])
+@pytest.mark.parametrize("case", ["dbt_exit_2", "no_results_yet", "older_than_the_build",
+                                  "rebuild_of_an_observed_day", "invocation_of_another_day"])
 def test_results_left_by_a_previous_build_are_not_read(case, warehouse, tmp_path):
     store = SentinelStore(":memory:")
     kw = {"period_end": DAY_END, "dbt_exit": 1}
+    target = FIXTURES / "fail"
     if case == "dbt_exit_2":  # a parse error: dbt writes no results and leaves the old ones
         kw["dbt_exit"] = 2
+    elif case == "no_results_yet":  # dbt never got far enough to write any, and no exit code was passed
+        target, kw = tmp_path / "target", {"period_end": DAY_END}
     elif case in ("older_than_the_build", "rebuild_of_an_observed_day"):
         if case == "rebuild_of_an_observed_day":  # the old build is recorded for this same day
             observe_dbt(store, INTENT, FIXTURES / "fail", warehouse, period_end=DAY_END, dbt_exit=1)
@@ -125,7 +130,7 @@ def test_results_left_by_a_previous_build_are_not_read(case, warehouse, tmp_path
     else:  # yesterday's build, observed again for today
         observe_dbt(store, INTENT, FIXTURES / "fail", warehouse, period_end=DAY_END - timedelta(days=1), dbt_exit=1)
     nowhere = tmp_path / "not_read.duckdb"  # reading a table here would fail
-    incidents = observe_dbt(store, INTENT, FIXTURES / "fail", nowhere, **kw)
+    incidents = observe_dbt(store, INTENT, target, nowhere, **kw)
     assert _metrics(incidents) == {("dbt", "operational.job_failed")}
     assert not nowhere.exists()
 

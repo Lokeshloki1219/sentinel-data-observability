@@ -46,8 +46,9 @@ class DbtRun:
 
 
 def _name(uid: str, node: dict) -> str:
-    """A node's stage or check name: a model's versions (dim v1, dim v2) are dim_v1 and dim_v2."""
-    if not node.get("name"):
+    """A node's stage or check name: a model's versions (dim v1, dim v2) are dim_v1 and dim_v2, and a
+    unit test is model.test, as dbt only keeps unit test names apart per model."""
+    if not node.get("name") or uid.startswith("unit_test."):
         return uid.split(".", 2)[2]
     return f"{node['name']}_v{node['version']}" if node.get("version") is not None else node["name"]
 
@@ -67,9 +68,12 @@ def load_dbt_run(target_dir) -> DbtRun:
     for r in results["results"]:
         uid, status, node = r["unique_id"], r["status"], nodes.get(r["unique_id"], {})
         if uid.startswith(_TESTS):
+            # A unit test names only its model's base name: the versioned name comes from what it depends on.
+            tested = [names[u] for u in node.get("depends_on", {}).get("nodes", [])
+                      if u.startswith("model.") and u in names]
+            stage = names.get(node.get("attached_node")) or next(iter(tested), node.get("model"))
             checks.append(ExternalCheck(name=names[uid], status=_CHECK.get(status, CheckStatus.error),
-                                        stage=names.get(node.get("attached_node")) or node.get("model"),
-                                        message=r.get("message") or ""))
+                                        stage=stage, message=r.get("message") or ""))
             continue
         timing = [t for t in r.get("timing") or [] if t.get("started_at")]  # empty for a skipped node
         signals.append(OperationalSignals(
@@ -100,19 +104,22 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
             files in *target_dir* are a previous build's.
         **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...).
 
-    Results that are a previous build's (exit code above 1, older than *not_before*, or an
-    ``invocation_id`` already recorded for another period) are not read: the run records the
-    ``dbt`` job as failed instead.
+    Results that are missing or a previous build's (exit code above 1, older than *not_before*, or
+    an ``invocation_id`` already recorded for another period) are not read: the run records the
+    ``dbt`` job as failed instead. The ``invocation_id`` check needs the default *delivery_id*;
+    a caller with its own should pass *not_before*.
     """
     from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
 
     if not_before is not None and not_before.tzinfo is None:
         raise ValueError("not_before must be timezone-aware (e.g. ...+00:00)")
     intent = contract if isinstance(contract, IntentConfig) else load_intent(contract)
-    run = load_dbt_run(target_dir) if dbt_exit in (None, 0, 1) else None
+    wrote = dbt_exit in (None, 0, 1) and (Path(target_dir) / "run_results.json").exists()
+    run = load_dbt_run(target_dir) if wrote else None
     stale = ""
     if run is None:
-        stale = f"dbt exited with {dbt_exit}, so it wrote no results"
+        stale = (f"dbt exited with {dbt_exit}, so it wrote no results" if dbt_exit not in (None, 0, 1)
+                 else "there is no run_results.json")
     elif not_before is not None and run.generated_at < to_utc(not_before):
         # Not the old build's invocation_id: that one may be recorded for this period, which would
         # make this failed build look like a replay of it and record nothing.
