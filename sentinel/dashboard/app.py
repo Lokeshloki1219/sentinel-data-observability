@@ -12,6 +12,8 @@ import html
 import logging
 import os
 import threading
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
 import streamlit as st
@@ -34,6 +36,7 @@ from sentinel.governance.approval import (
 from sentinel.governance.audit import verify_audit_chain
 from sentinel.governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
 from sentinel.governance.resolution import WATCHABLE, check_auto_resolution, unreported
+from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract, load_intent
 from sentinel.memory.store import MemoryStore
 from sentinel.observability.detection.engine import max_severity
@@ -216,11 +219,15 @@ def _operator() -> str:
     return st.session_state.get("operator", "")
 
 
-def _render_header(store: SentinelStore, incidents: list[Incident]):
-    attention = [i for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i)]
+def _needs_attention(i: Incident) -> bool:
+    return i.status in _NEEDS_ATTENTION or snooze_expired(i)
+
+
+def _render_header(store: SentinelStore, incidents: list[Incident], dataset: str, elsewhere: int):
+    attention = [i for i in incidents if _needs_attention(i)]
     critical = sum(1 for i in attention if _severity(i) == "critical")
     confirming = sum(1 for i in incidents if i.status == IncidentStatus.acted)
-    runs = store.count_runs()
+    runs = store.count_runs(dataset)
     intact, _ = verify_audit_chain(store)
     unchained = store.count_unchained_audit_rows()
 
@@ -235,20 +242,22 @@ def _render_header(store: SentinelStore, incidents: list[Incident]):
               "#f59e0b" if attention else "#22c55e")
         + kpi("Critical", critical, "among those needing attention", "#ef4444" if critical else "#f1f5f9")
         + kpi("Confirming a fix", confirming, f"waiting for {config.AUTO_RESOLVE_K} clean runs")
-        + kpi("Runs observed", runs, "all datasets")
+        + kpi("Runs observed", runs, dataset)
         + kpi("Audit log", "Intact" if intact else "BROKEN",
               f"{unchained} older entries not verifiable" if unchained else "hash chain verified on load",
               "#22c55e" if intact else "#ef4444")
         + "</div>",
         unsafe_allow_html=True,
     )
+    if elsewhere:
+        st.caption(f"⚠️ {elsewhere} incident(s) in other datasets need attention: pick them in the sidebar.")
 
 
-def _render_sidebar(store: SentinelStore):
+def _render_sidebar(store: SentinelStore) -> str:
+    """The sidebar, with the dataset the whole page shows (newest run's dataset first)."""
     with st.sidebar:
-        datasets = store.contract_datasets() or ["transactions"]
-        dataset = st.selectbox("Dataset", datasets, key="sidebar_dataset",
-                               index=datasets.index("transactions") if "transactions" in datasets else 0)
+        datasets = store.datasets_by_latest_run() or store.contract_datasets() or ["transactions"]
+        dataset = st.selectbox("Dataset", datasets, key="sidebar_dataset")
         intent = load_contract(store, dataset)
         st.markdown(f'<div class="sn-h">Data contract · {_e(dataset)}</div>', unsafe_allow_html=True)
         ev = intent.expected_volume
@@ -279,6 +288,7 @@ def _render_sidebar(store: SentinelStore):
                    "columns, is checked. Anything not written here is not.")
         st.markdown('<div class="sn-h">Severity</div>', unsafe_allow_html=True)
         st.markdown(" ".join(_sev_pill(s) for s in SEVERITY_COLORS), unsafe_allow_html=True)
+    return dataset
 
 
 @st.cache_resource
@@ -310,22 +320,24 @@ def _render_page(store: SentinelStore):
     executor = ActionExecutor(store, rerun_fn=make_rerun_fn(store, memory_store))
 
     try:
-        incidents = store.list_incidents(500)
+        everywhere = store.list_incidents(500)
     except Exception:
-        incidents = []
-    _render_sidebar(store)
-    _render_header(store, incidents)
+        everywhere = []
+    dataset = _render_sidebar(store)
+    incidents = [i for i in everywhere if i.dataset == dataset]
+    _render_header(store, incidents, dataset,
+                   elsewhere=sum(1 for i in everywhere if i.dataset != dataset and _needs_attention(i)))
 
-    n_att = sum(1 for i in incidents if i.status in _NEEDS_ATTENTION or snooze_expired(i))
+    n_att = sum(1 for i in incidents if _needs_attention(i))
     tab_incidents, tab_flow, tab_health, tab_audit = st.tabs(
         [f"🚨 Incidents ({n_att})", "🔀 Pipeline flow", "📈 Health", "📋 Audit log"]
     )
 
     with tab_flow:
-        _render_pipeline_flow(store, memory_store, executor)
+        _render_pipeline_flow(store, memory_store, executor, dataset)
 
     with tab_health:
-        _render_health_timeline(store)
+        _render_health_timeline(store, dataset)
 
     with tab_incidents:
         _render_incidents(incidents, store, memory_store, executor)
@@ -358,10 +370,28 @@ _FAULT_PRESETS = {
 }
 
 
-def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, executor: ActionExecutor):
+def _run_label(store: SentinelStore, run_id: str, tz: str | None = None) -> str:
+    """'period ends … · attempt N · run id' for pickers and hovers."""
+    run = store.get_run(run_id) or {}
+    pe = run.get("period_end")
+    when = f"{pe.astimezone(ZoneInfo(tz or 'UTC')):%Y-%m-%d %H:%M %Z}" if pe else "?"
+    attempt = f" · attempt {run['attempt']}" if run.get("attempt") else ""
+    return f"period ends {when}{attempt} · {run_id}"
+
+
+def _flow_order(store: SentinelStore, run_id: str) -> list[str]:
+    """A run's jobs and data stages in the order they ran.
+
+    shortcut: ordered by start time; a task that never started is drawn last; one row of boxes,
+    draw parallel branches side by side if teams run wide DAGs."""
+    order = [s.job_name for s in sorted(store.get_ops_signals(run_id), key=lambda s: s.started_at)]
+    return order + [d for d in (store.run_stages(run_id) or {}).get("data", []) if d not in order]
+
+
+def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
+    """Run a PaySim batch, optionally with an injected fault (the demo dataset only)."""
     intent = load_intent("transactions")
 
-    # ── Controls: run a live batch ─────────────────────────────────────
     st.caption("Run a batch through the four stages, optionally with an injected fault. "
                "Stages light up where it breaks: 🟠 data error · 🔴 pipeline error · ╌▶ caused-by.")
     c1, c2, c3 = st.columns([3, 1, 1], vertical_alignment="bottom")
@@ -395,20 +425,31 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
                         reporter=reporter, auto_resolve=True)
         st.session_state["flow_run_id"] = manifest["run_id"]
         # Point the (keyed) run picker at the new run so the view follows it.
-        st.session_state["flow_pick_run"] = manifest["run_id"]
+        st.session_state["flow_pick_run_transactions"] = manifest["run_id"]
         st.session_state["flow_msg"] = f"Ran batch → run `{manifest['run_id']}` ({fault_label})"
         st.rerun()  # refresh the header counters with the new run
     if msg := st.session_state.pop("flow_msg", None):
         st.success(msg)
 
-    # ── Run picker (revisit any run) ───────────────────────────────────
-    recent = store.get_recent_run_ids("transactions", 25)
+
+def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, executor: ActionExecutor,
+                          dataset: str):
+    if dataset == "transactions":  # the PaySim demo: run a batch here
+        _render_demo_controls(store, memory_store)
+    tz = load_contract(store, dataset).weekend_baseline_tz
+
+    # ── Run picker (revisit any run; from runs, so a run whose build never ran is listed) ──
+    recent = store.list_runs(dataset, 25)
     if not recent:
-        st.info("No runs yet — click **▶ Run a batch** to begin.")
+        st.info("No runs yet — click **▶ Run a batch** to begin." if dataset == "transactions"
+                else f"No runs of {dataset} recorded yet.")
         return
+    labels = {r: _run_label(store, r, tz) for r in recent}
     default_run = st.session_state.get("flow_run_id")
     idx = recent.index(default_run) if default_run in recent else 0
-    active_run = st.selectbox("Run", recent, index=idx, key="flow_pick_run")
+    active_run = st.selectbox("Run", recent, index=idx, key=f"flow_pick_run_{dataset}",
+                              format_func=labels.get)
+    order = _STAGE_ORDER if dataset == "transactions" else _flow_order(store, active_run)
 
     # ── Build per-stage state from ops signals + incidents ─────────────
     ops = {s.job_name: s for s in store.get_ops_signals(active_run)}
@@ -424,9 +465,9 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     }
 
     stage_states = []
-    for stage in _STAGE_ORDER:
+    for stage in order:
         sig = ops.get(stage)
-        ops_failed = sig is not None and sig.status.value in {"failed", "skipped"}
+        ops_failed = sig is not None and sig.status.value in {"failed", "skipped", "upstream_failed"}
 
         # One incident spans every stage a fault touched: colour by anomaly stage.
         def _here(inc):
@@ -456,7 +497,7 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
             badges = []
 
         stage_states.append({
-            "id": stage, "label": _STAGE_LABELS[stage], "status": status,
+            "id": stage, "label": _STAGE_LABELS.get(stage, stage), "status": status,
             "badges": sorted(set(badges))[:3], "correlated_from": None,
         })
 
@@ -465,7 +506,7 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
     if op_idx is not None:
         for s in stage_states[op_idx + 1:]:
             if s["status"] == "data_error":
-                s["correlated_from"] = _STAGE_ORDER[op_idx]
+                s["correlated_from"] = order[op_idx]
 
     components.html(render_flow(stage_states, height=460), height=480, scrolling=False)
 
@@ -480,15 +521,36 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
 
 # ── Health Timeline ──────────────────────────────────────────────────────
 
-def _render_health_timeline(store: SentinelStore):
-    c1, c2, _ = st.columns([1, 1.4, 2])
-    dataset = c1.selectbox("Dataset", ["transactions"], key="health_dataset")
-    stage = c2.selectbox("Stage", _STAGE_ORDER, format_func=lambda x: _STAGE_LABELS[x], key="health_stage")
+def _data_stages(store: SentinelStore, dataset: str) -> list[str]:
+    """The dataset's data stages, from its newest run that read any."""
+    if dataset == "transactions":
+        return _STAGE_ORDER
+    for run_id in store.list_runs(dataset, 10):
+        if data := (store.run_stages(run_id) or {}).get("data"):
+            return list(data)
+    return []
 
+
+def _render_health_timeline(store: SentinelStore, dataset: str):
+    tz = load_contract(store, dataset).weekend_baseline_tz
+    stages = _data_stages(store, dataset)
+    if stages:
+        c1, _ = st.columns([1.4, 3])
+        stage = c1.selectbox("Stage", stages, format_func=lambda x: _STAGE_LABELS.get(x, x),
+                             key=f"health_stage_{dataset}")
+        _render_metric_chart(store, dataset, stage, tz)
+    else:
+        st.info(f"No data stages recorded for {dataset} yet.")
+    _render_job_chart(store, dataset, tz)
+    _render_check_strip(store, dataset)
+
+
+def _render_metric_chart(store: SentinelStore, dataset: str, stage: str, tz: str | None):
     # Every attempt, so a failed run stays visible after its re-run (as in the run picker).
     metrics_list = store.get_recent_metrics(dataset, stage, n=60, with_replaced=True)
     if not metrics_list:
-        st.info("No metrics yet. Run a batch from the Pipeline flow tab.")
+        st.info("No metrics yet. Run a batch from the Pipeline flow tab." if dataset == "transactions"
+                else f"No metrics for {stage} yet.")
         return
     metrics_list.reverse()  # oldest first; a day's attempts in the order they ran
 
@@ -505,7 +567,8 @@ def _render_health_timeline(store: SentinelStore):
     # Plot by run order: synthetic run dates have large gaps that squash the chart.
     x = list(range(1, len(metrics_list) + 1))
     pos = {m.run_id: i for i, m in zip(x, metrics_list)}
-    hover = [f"run {m.run_id}<br>{m.ts_run:%Y-%m-%d %H:%M}" for m in metrics_list]
+    hover = ([f"run {m.run_id}<br>{m.ts_run:%Y-%m-%d %H:%M}" for m in metrics_list] if dataset == "transactions"
+             else [_run_label(store, m.run_id, tz).replace(" · ", "<br>") for m in metrics_list])
     null_cols = sorted({c for m in metrics_list for c in m.null_rate})[:5]
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.07,
                         subplot_titles=("Row count", "Freshness (minutes)", "Null rate"))
@@ -537,6 +600,58 @@ def _render_health_timeline(store: SentinelStore):
     st.plotly_chart(fig, use_container_width=True)
     st.caption(f"{len(metrics_list)} runs · circles mark runs that raised an incident at this stage, "
                "coloured by severity.")
+
+
+_NOT_OK = {"failed", "skipped", "upstream_failed"}
+
+
+def _render_job_chart(store: SentinelStore, dataset: str, tz: str | None):
+    """Each job's duration over the dataset's recent runs; runs where it didn't succeed in red."""
+    ops = store.get_recent_ops(dataset, 60)
+    if not ops:
+        return
+    runs = list(dict.fromkeys(r for r, *_ in ops))  # oldest first
+    pos = {r: i for i, r in enumerate(runs, 1)}
+    hover = {r: _run_label(store, r, tz).replace(" · ", "<br>") for r in runs}
+    fig = go.Figure()
+    for job in dict.fromkeys(s.job_name for *_, s in ops):
+        mine = [(r, s) for r, _, _, s in ops if s.job_name == job]
+        fig.add_trace(go.Scatter(
+            x=[pos[r] for r, _ in mine], y=[s.duration_seconds for _, s in mine], mode="lines+markers",
+            name=job, line=dict(width=1.6), marker=dict(size=4), customdata=[hover[r] for r, _ in mine],
+            hovertemplate=f"{job}: %{{y:.1f}} s<br>%{{customdata}}<extra></extra>"))
+    bad = [(r, s) for r, _, _, s in ops if s.status.value in _NOT_OK]
+    if bad:
+        fig.add_trace(go.Scatter(
+            x=[pos[r] for r, _ in bad], y=[s.duration_seconds or 0 for _, s in bad], mode="markers",
+            name="didn't succeed", marker=dict(size=11, symbol="x", color="#ef4444"),
+            text=[f"{s.job_name} {s.status.value}<br>{hover[r]}" for r, s in bad], hoverinfo="text"))
+    fig.update_layout(height=320, template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
+                      plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=10, r=10, t=40, b=10),
+                      title="Jobs: duration (s)", legend=dict(orientation="h", y=-0.2))
+    fig.update_yaxes(gridcolor="#1f2937", zeroline=False)
+    fig.update_xaxes(gridcolor="#1f2937", title_text="run (oldest → newest)")
+    st.plotly_chart(fig, use_container_width=True)
+
+
+def _render_check_strip(store: SentinelStore, dataset: str):
+    """Each reported check (dbt test) over the dataset's recent runs."""
+    checks = store.get_recent_checks(dataset, 60)
+    if not checks:
+        return
+    import pandas as pd
+    rows = {}
+    for _, _, _, c in checks:  # oldest first, so the last failure seen is the newest
+        row = rows.setdefault(c.name, {"Test": c.name, "Model": c.stage or "—",
+                                       "pass": 0, "warn": 0, "fail": 0, "error": 0, "Last failure": ""})
+        row[c.status.value] = row.get(c.status.value, 0) + 1
+        if c.status.value != "pass":
+            row["Last failure"] = c.message or c.status.value
+    table = sorted(rows.values(), key=lambda r: -(r["fail"] + r["error"] + r["warn"]))
+    st.markdown(f'<div class="sn-h">Tests over the last {len({r for r, *_ in checks})} runs</div>',
+                unsafe_allow_html=True)
+    st.dataframe(pd.DataFrame(table), hide_index=True, use_container_width=True,
+                 height=min(38 + 35 * len(table), 360))
 
 
 # ── Incidents ────────────────────────────────────────────────────────────
@@ -668,6 +783,8 @@ def _render_incident_card(
         else:
             st.caption("Rules-only incident: no LLM diagnosis was generated for this run.")
 
+        _render_run_context(incident, store, ns)
+
         if incident.anomalies:
             import pandas as pd
             st.markdown(f'<div class="sn-h">Signals ({len(incident.anomalies)})</div>',
@@ -706,6 +823,61 @@ def _render_incident_card(
                 + f"<span>Fix worked <b>{_e(worked)}</b></span>"
                 + f"<span>Time to resolve <b>{_e(ttr)}</b></span></div>",
                 unsafe_allow_html=True)
+
+
+def airflow_links(run: dict, stage: str, jobs, base: str) -> list[tuple[str, str]]:
+    """``(label, url)`` for the run's DAG run in Airflow's UI, and the task behind *stage*."""
+    src = run.get("source") or {}
+    if src.get("kind") != "airflow" or not base:
+        return []
+    q = lambda x: quote(str(x), safe="")  # noqa: E731 - run ids hold ':' and '+'
+    url = f"{base.rstrip('/')}/dags/{q(src['dag_id'])}/runs/{q(src['dag_run_id'])}"
+    links = [("Open DAG run in Airflow", url)]
+    if src.get("tasks") and (task := task_for(stage, set(jobs), set(src["tasks"]), src.get("dbt_task_id"))):
+        links.append((f"Open task {task}", f"{url}/tasks/{q(task)}"))
+    return links
+
+
+def _render_run_context(incident: Incident, store: SentinelStore, ns: str):
+    """The incident's run: its period and attempt, Airflow links, its jobs and its dbt tests."""
+    import pandas as pd
+    run = store.get_run(incident.run_id)
+    if run is None:
+        return
+    sigs = store.get_ops_signals(incident.run_id)
+    src = run.get("source") or {}
+    later = run.get("superseded")
+    st.markdown('<div class="sn-h">Run</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sn-meta">'
+        + (f"<span>Period ends <b>{run['period_end']:%Y-%m-%d %H:%M} UTC</b></span>" if run.get("period_end") else "")
+        + (f"<span>Attempt <b>{_e(run['attempt'])}</b>{' (a later attempt replaced it)' if later else ''}</span>"
+           if run.get("attempt") else "")
+        + f"<span>From <b>{_e(src.get('kind') or 'unknown')}</b></span>"
+        + (f"<span>dbt build <code>{_e(src['dbt_invocation_id'])}</code></span>"
+           if src.get("dbt_invocation_id") else "")
+        + "</div>", unsafe_allow_html=True)
+    base = os.getenv("AIRFLOW_UI_URL") or os.getenv("AIRFLOW_API_URL", "")
+    links = airflow_links(run, incident.stage, [s.job_name for s in sigs], base)
+    for col, (label, url) in zip(st.columns(max(len(links), 1)), links):
+        col.link_button(label, url, key=f"{ns}_{incident.incident_id}_link_{label}")
+    if sigs:
+        sigs.sort(key=lambda s: (s.status.value == "success", s.started_at))  # what didn't succeed first
+        st.dataframe(pd.DataFrame([{
+            "Job": s.job_name, "Status": s.status.value, "Started": f"{s.started_at:%Y-%m-%d %H:%M:%S}",
+            "Duration (s)": None if s.duration_seconds is None else round(s.duration_seconds, 1),
+            "Retries": s.retries,
+        } for s in sigs]), hide_index=True, use_container_width=True, height=min(38 + 35 * len(sigs), 320))
+    checks = store.get_check_results(incident.run_id)
+    bad = [c for c in checks if c.status.value != "pass"]
+    if bad:
+        st.markdown(f'<div class="sn-h">Tests not passing ({len(bad)} of {len(checks)})</div>',
+                    unsafe_allow_html=True)
+        st.dataframe(pd.DataFrame([{"Test": c.name, "Model": c.stage or "—", "Status": c.status.value,
+                                    "Message": c.message} for c in bad]),
+                     hide_index=True, use_container_width=True, height=min(38 + 35 * len(bad), 280))
+    elif checks:
+        st.caption(f"All {len(checks)} tests passed in this run.")
 
 
 _DECIDABLE = {
