@@ -113,11 +113,13 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
     stale = ""
     if run is None:
         stale = f"dbt exited with {dbt_exit}, so it wrote no results"
+    elif not_before is not None and run.generated_at < to_utc(not_before):
+        # Not the old build's invocation_id: that one may be recorded for this period, which would
+        # make this failed build look like a replay of it and record nothing.
+        stale = f"run_results.json was written at {run.generated_at.isoformat()}, before this build started"
     else:
         delivery_id = delivery_id or run.invocation_id
-        if not_before is not None and run.generated_at < to_utc(not_before):
-            stale = f"run_results.json was written at {run.generated_at.isoformat()}, before this build started"
-        elif store.delivered_elsewhere(intent.dataset, delivery_id, period_end):
+        if store.delivered_elsewhere(intent.dataset, delivery_id, period_end):
             stale = f"dbt invocation {delivery_id} is already recorded for another period"
 
     stages, checks = {}, []

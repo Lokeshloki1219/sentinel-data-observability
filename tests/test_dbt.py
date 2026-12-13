@@ -111,14 +111,17 @@ def test_the_same_build_at_the_same_moment_in_another_offset_is_not_another_peri
                     not_before=DAY_END.replace(tzinfo=None))
 
 
-@pytest.mark.parametrize("case", ["dbt_exit_2", "older_than_the_build", "invocation_of_another_day"])
+@pytest.mark.parametrize("case", ["dbt_exit_2", "older_than_the_build", "rebuild_of_an_observed_day",
+                                  "invocation_of_another_day"])
 def test_results_left_by_a_previous_build_are_not_read(case, warehouse, tmp_path):
     store = SentinelStore(":memory:")
     kw = {"period_end": DAY_END, "dbt_exit": 1}
     if case == "dbt_exit_2":  # a parse error: dbt writes no results and leaves the old ones
         kw["dbt_exit"] = 2
-    elif case == "older_than_the_build":
-        kw["not_before"] = load_dbt_run(FIXTURES / "fail").generated_at + timedelta(seconds=1)
+    elif case in ("older_than_the_build", "rebuild_of_an_observed_day"):
+        if case == "rebuild_of_an_observed_day":  # the old build is recorded for this same day
+            observe_dbt(store, INTENT, FIXTURES / "fail", warehouse, period_end=DAY_END, dbt_exit=1)
+        kw = {"period_end": DAY_END, "not_before": load_dbt_run(FIXTURES / "fail").generated_at + timedelta(seconds=1)}
     else:  # yesterday's build, observed again for today
         observe_dbt(store, INTENT, FIXTURES / "fail", warehouse, period_end=DAY_END - timedelta(days=1), dbt_exit=1)
     nowhere = tmp_path / "not_read.duckdb"  # reading a table here would fail
