@@ -11,6 +11,7 @@ import hmac
 import html
 import logging
 import os
+import threading
 
 import plotly.graph_objects as go
 import streamlit as st
@@ -77,11 +78,6 @@ def _op_badge(a) -> str:
 
 
 # ── Initialise singletons ────────────────────────────────────────────────
-
-@st.cache_resource
-def _get_store() -> SentinelStore:
-    return SentinelStore(config.DB_URL)
-
 
 @st.cache_resource
 def _get_memory_store() -> MemoryStore:
@@ -285,10 +281,31 @@ def _render_sidebar(store: SentinelStore):
         st.markdown(" ".join(_sev_pill(s) for s in SEVERITY_COLORS), unsafe_allow_html=True)
 
 
+@st.cache_resource
+def _render_lock() -> threading.Lock:
+    """One page render at a time in this process: two approvals of the same incident must not both
+    see it waiting and both run its action (an Airflow clear can't be taken back)."""
+    return threading.Lock()
+
+
 def main():
     st.markdown(_CSS, unsafe_allow_html=True)
     _access_gate()
-    store = _get_store()
+    # Opened per rerun, not kept: DuckDB lets one process write a file, so a held store would
+    # stop Airflow tasks and scripts from recording runs while the dashboard is open.
+    with _render_lock():
+        try:
+            store = SentinelStore.open(config.DB_URL)
+        except RuntimeError:
+            st.info("Sentinel is recording a run. Refresh in a moment.")
+            st.stop()
+        try:
+            _render_page(store)
+        finally:
+            store.close()
+
+
+def _render_page(store: SentinelStore):
     memory_store = _get_memory_store()
     executor = ActionExecutor(store, rerun_fn=make_rerun_fn(store, memory_store))
 

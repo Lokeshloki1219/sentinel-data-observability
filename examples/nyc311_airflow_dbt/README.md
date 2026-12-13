@@ -1,0 +1,90 @@
+# NYC 311 → dbt → Sentinel on Airflow 3.4
+
+A daily Airflow DAG fetches one day of NYC 311 service requests, builds two dbt models from
+it, and lets Sentinel watch each DAG run. Everything runs in Docker: Airflow 3.4
+(LocalExecutor, Postgres), dbt-duckdb, and Sentinel's dashboard.
+
+```
+pick_day → wait_for_day → fetch_311_day → dbt_build → sentinel_check
+```
+
+- **pick_day**: the NYC day three days before the run's interval ends (311 publishes a day in
+  chunks; by then it is complete).
+- **wait_for_day**: a sensor that waits until the whole day is published.
+- **fetch_311_day**: loads the day, as published, into `raw.requests` in the dbt warehouse.
+- **dbt_build**: `dbt build` of `stg_requests` and `requests_by_borough`, with their tests.
+- **sentinel_check**: runs last whatever happened before it. It records the DAG run as one
+  Sentinel run: every task as a job, the dbt models' tables as data, the dbt tests as checks.
+
+## Run it
+
+Needs Docker with about 4 GB of memory. From this folder:
+
+```bash
+docker compose up -d --build     # first build downloads Airflow's image (~1-2 GB)
+```
+
+- Airflow: http://localhost:8080 (user `airflow`, password `airflow`)
+- Sentinel's dashboard: http://localhost:8501
+
+Unpause the DAG. It catches up on the last 30 days, one run at a time, so Sentinel learns each
+model's normal volume and mix (it compares weekdays with weekdays and weekends with weekends),
+then runs daily:
+
+```bash
+docker compose exec airflow-scheduler airflow dags unpause nyc311_dbt
+```
+
+Runs never overlap (`max_active_runs=1`): they share the warehouse's tables. For the same
+reason, don't use `airflow backfill create` here: a backfill's runs don't count toward that
+limit and would run beside the daily one.
+
+Each run fetches one day from NYC Open Data. A free app token
+([data.cityofnewyork.us](https://data.cityofnewyork.us/profile/edit/developer_settings)) in
+`SOCRATA_APP_TOKEN` makes throttling less likely: put it in a `.env` file next to
+`docker-compose.yaml`.
+
+## Break it, approve the fix, watch it heal
+
+1. **Run a past day again, with the demo fault.** Pick a day from the catch-up a few days
+   back, then in Airflow *Trigger DAG* with `day` set to it and `demo_fault` on, or:
+   `docker compose exec airflow-scheduler airflow dags trigger nyc311_dbt --conf '{"day": "2026-12-05", "demo_fault": true}'`.
+   On its first try `dbt_build` blanks the `borough` column. dbt's own tests still pass (an
+   accepted-values test ignores nulls), so Airflow shows the run green.
+2. **Sentinel opens an incident** on `stg_requests`: `borough` is null in every row against a
+   contract that allows 2%, and `requests_by_borough` collapses to one row. The dashboard can
+   stay open the whole time: it reads Sentinel's file only while a page loads.
+3. **Approve the re-run** in the dashboard: enter your name under *Operator*, open the
+   incident, and under *Modify action* pick `rerun_job` (with an LLM key, the report suggests
+   it), then *Approve & execute*. Sentinel clears `dbt_build` in that DAG run, and with it
+   `sentinel_check`. Airflow runs them again; on its second try `dbt_build` builds the column
+   normally, and Sentinel records it as the day's next attempt.
+4. **Watch it heal.** The incident closes after three clean runs: the re-run, then two runs of
+   later days. Those come with the next two daily runs, or now: trigger the two days after it
+   again, each with only `day` set.
+
+A run that fails outright works the same way: if `fetch_311_day` fails, `dbt_build` doesn't
+run and Sentinel doesn't read the old dbt results; approving the re-run clears
+`fetch_311_day` and everything after it.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `dags/nyc311_dbt.py` | the DAG |
+| `dbt/` | the dbt project (DuckDB warehouse in Sentinel's volume) |
+| `contracts/nyc311_dbt.yaml` | Sentinel's contract for the two models, with time limits for the two Airflow jobs |
+| `Dockerfile` | Airflow 3.4 + Sentinel (under Airflow's version pins) + dbt in its own venv |
+| `docker-compose.yaml` | Airflow (LocalExecutor) + Postgres + Sentinel's dashboard |
+
+Sentinel's results, the dbt warehouse and the 311 cache live in the `sentinel-home` volume.
+`docker compose down -v` deletes them with the rest.
+
+## Limits
+
+- Sentinel's results are a DuckDB file: one process writes it at a time. `sentinel_check` and
+  the dashboard take turns (each waits a few seconds for the other), which is fine for one
+  pipeline; Postgres for Sentinel's results is planned for more.
+- For the sensor, Airflow's API reports only the last poke's duration, so a time limit on
+  `wait_for_day` wouldn't measure the whole wait. It has none.
+- Clearing a task raises its try number, so a task Sentinel re-ran counts one retry.

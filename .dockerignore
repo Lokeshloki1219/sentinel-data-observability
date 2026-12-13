@@ -1,0 +1,10 @@
+# Build context for examples/nyc311_airflow_dbt: only the package is copied in.
+.git
+.venv
+data
+chroma_data
+**/__pycache__
+**/.ruff_cache
+examples/*/dbt/target
+examples/*/dbt/logs
+examples/*/logs

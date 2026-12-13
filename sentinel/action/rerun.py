@@ -1,15 +1,17 @@
 """rerun_job handlers, chosen by where a run came from (``runs.source.kind``).
 
-``demo`` regenerates a PaySim day. Runs from anywhere else are re-run where they came
-from; the dashboard shows why the button is unavailable.
+``demo`` regenerates a PaySim day; ``airflow`` clears the failed task in the run's DAG run, so
+Airflow runs it again. Runs from anywhere else are re-run where they came from; the dashboard
+shows why the button is unavailable.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable, Dict, Optional
 
 
-def _rerun_demo(store, run: dict, memory_store) -> Dict[str, Any]:
+def _rerun_demo(store, run: dict, memory_store, stage: str) -> Dict[str, Any]:
     from sentinel.intent.parser import load_contract
     from sentinel.orchestrator import process_run
     from sentinel.pipeline.flows import run_pipeline
@@ -22,7 +24,12 @@ def _rerun_demo(store, run: dict, memory_store) -> Dict[str, Any]:
     return {"new_run_id": manifest["run_id"], "new_incidents": len(incs)}
 
 
-HANDLERS: Dict[str, Callable[..., Dict[str, Any]]] = {"demo": _rerun_demo}
+def _rerun_airflow(store, run: dict, memory_store, stage: str) -> Dict[str, Any]:
+    from sentinel.integrations.airflow import rerun
+    return rerun(run, stage)
+
+
+HANDLERS: Dict[str, Callable[..., Dict[str, Any]]] = {"demo": _rerun_demo, "airflow": _rerun_airflow}
 
 
 def rerun_unavailable(run: Optional[dict]) -> Optional[str]:
@@ -32,10 +39,12 @@ def rerun_unavailable(run: Optional[dict]) -> Optional[str]:
     source = run.get("source") or {}
     kind = source.get("kind") or "unknown"
     if kind not in HANDLERS:
-        return (f"Re-run works only for the demo pipeline here; runs from '{kind}' are re-run where "
-                "they came from (`sentinel try` for the real-data samples)")
+        return (f"Re-run works only for Airflow and the demo pipeline here; runs from '{kind}' are re-run "
+                "where they came from (`sentinel try` for the real-data samples)")
     if kind == "demo" and source.get("day") is None:
         return "This demo run has no recorded day, so it can't be rebuilt"
+    if kind == "airflow" and not os.getenv("AIRFLOW_API_URL"):
+        return "Set AIRFLOW_API_URL, AIRFLOW_USERNAME and AIRFLOW_PASSWORD so Sentinel can clear the task in Airflow"
     return None
 
 
@@ -46,5 +55,5 @@ def make_rerun_fn(store, memory_store=None) -> Callable[[str, str], Dict[str, An
         reason = rerun_unavailable(run)
         if reason:
             raise RuntimeError(reason)
-        return HANDLERS[run["source"]["kind"]](store, run, memory_store)
+        return HANDLERS[run["source"]["kind"]](store, run, memory_store, stage)
     return rerun

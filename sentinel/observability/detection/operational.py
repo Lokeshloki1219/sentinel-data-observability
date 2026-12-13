@@ -87,7 +87,7 @@ def check_operational(
     """
     anomalies: List[Anomaly] = []
     crit = intent.criticality
-    own = intent.job_limits.get(op.job_name)
+    own = intent.job_limits.get(op.job_name.removeprefix("task:"))
     max_duration = own.max_duration_seconds if own else intent.max_duration_seconds
     max_retries = own.max_retries if own else intent.max_retries
 
@@ -165,5 +165,6 @@ def _dur_sev(ratio: float, crit: Criticality) -> SeverityLevel:
 
 
 def is_limited(intent: IntentConfig, job: str, data_stages) -> bool:
-    """Duration/retry/slowness checks apply to data stages and to jobs named in ``job_limits``."""
-    return job in data_stages or job in intent.job_limits
+    """Duration/retry/slowness checks apply to data stages and to jobs named in ``job_limits``
+    (an Airflow task renamed ``task:<name>`` apart from a dbt job keeps its limits)."""
+    return job in data_stages or job.removeprefix("task:") in intent.job_limits

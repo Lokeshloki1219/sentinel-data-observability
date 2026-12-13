@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -107,6 +108,23 @@ class SentinelStore:
                 f"dashboard or the running script first. {exc}"
             ) from exc
         self._init_tables()
+
+    @classmethod
+    def open(cls, db_path: str, wait_seconds: float = 5.0) -> "SentinelStore":
+        """Open the store, waiting while another process (an Airflow task, a script) holds the file.
+        DuckDB lets one process at a time open a file for writing."""
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                return cls(db_path)
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+
+    def close(self) -> None:
+        """Release the file, so another process can open it."""
+        self.con.close()
 
     @property
     def conn(self) -> duckdb.DuckDBPyConnection:

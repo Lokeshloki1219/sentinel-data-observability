@@ -220,10 +220,25 @@ drift) per stage.
 
 ## 6. Design trade-offs
 
-- **Plain orchestrator vs. Prefect/dbt.** The spec permits a plain scheduler. Orchestration
-  is *incidental* to the agentic loop, so `sentinel/orchestrator.py` + `sentinel/pipeline/flows.py` run the
-  pipeline directly — effort went into detection, reasoning, and memory instead. Prefect/dbt
-  are CV keywords, not differentiators here.
+- **Plug into the team's orchestrator, don't replace it.** The demo pipeline runs from a plain
+  orchestrator (`sentinel/orchestrator.py` + `sentinel/pipeline/flows.py`), but a team keeps its
+  own: plain Python, dbt or Airflow. Each reaches Sentinel through one call, `observe_run`. The
+  dbt and Airflow adapters only read what those tools already wrote down (`run_results.json`,
+  the REST API's task instances) from a last step that runs whatever happened before it. They
+  add nothing to the tools' runtime, so an adapter bug fails only Sentinel's own last step,
+  never the work before it, and the same rules (idempotent deliveries, attempts, auto-resolution) apply to every source.
+- **Deliveries from what the tool already counts.** Re-runs must be new attempts of the same
+  period, and repeats must be ignored. Rather than store a token per run, the Airflow adapter
+  derives it: `{dag_run_id}#{sum of try numbers}`. A retry or a clear raises a try number, so
+  it is a new attempt; a reschedule sensor's pokes don't, so they aren't. The cost: a re-run
+  Sentinel asked for also shows as one retry of the cleared task.
+- **DuckDB for Sentinel's own results.** One file, no server, which suits one pipeline. DuckDB
+  allows one writing process at a time, so the dashboard opens the store only while a page loads
+  and writers wait a few seconds for it. Many pipelines writing at once need a server database;
+  Postgres is the planned next store, and nothing above the store changes for it.
+- **Whole model tables in pandas.** The dbt adapter reads each model's table into the same
+  metric code the rest of Sentinel uses. Simple and identical checks everywhere, fine to a few
+  million rows a model; beyond that the metrics should be computed in SQL in the warehouse.
 - **`MIN_BASELINE` vs. detection latency.** Requiring 5 baseline runs before statistical
   checks fire trades a little cold-start latency for far fewer false positives. Rule-based
   checks (freshness, schema, explicit null thresholds, volume bounds) still fire immediately.

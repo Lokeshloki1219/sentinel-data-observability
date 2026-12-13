@@ -30,3 +30,8 @@ AUDIT_REPORT.md
 implementation_plan.md
 task.md
 *.pdf
+
+# dbt output of the examples
+examples/*/dbt/target/
+examples/*/dbt/logs/
+examples/*/dbt/.user.yml

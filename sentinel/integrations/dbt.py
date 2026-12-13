@@ -92,7 +92,8 @@ def load_dbt_run(target_dir) -> DbtRun:
 
 def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
                 delivery_id: Optional[str] = None, not_before: Optional[datetime] = None,
-                dbt_exit: Optional[int] = None, source: Optional[dict] = None, **kwargs) -> List[Incident]:
+                dbt_exit: Optional[int] = None, source: Optional[dict] = None,
+                signals: Optional[List[OperationalSignals]] = None, **kwargs) -> List[Incident]:
     """Observe one ``dbt build`` with :func:`~sentinel.observe_run`; returns the incidents it opened.
 
     Args:
@@ -102,6 +103,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
         not_before: when the build started; older results are a previous build's.
         dbt_exit: dbt's exit code. Above 1, dbt wrote no results (e.g. a parse error) and the
             files in *target_dir* are a previous build's.
+        signals: the other jobs of the same run (e.g. the Airflow tasks around the build).
         **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...).
 
     Results that are missing or a previous build's (exit code above 1, older than *not_before*, or
@@ -110,6 +112,8 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
     a caller with its own should pass *not_before*.
     """
     from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
+
+    extra = signals
 
     if not_before is not None and not_before.tzinfo is None:
         raise ValueError("not_before must be timezone-aware (e.g. ...+00:00)")
@@ -144,7 +148,15 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),
                                       ended_at=run.generated_at), *run.signals]
         checks = run.checks
-    return observe_run(store, intent, period_end=period_end, stages=stages, signals=signals, checks=checks,
+    # Another job named like a dbt job (an Airflow task called "dbt" or after a model) is kept apart,
+    # and the tasks after it point at the renamed task. Its job_limits still apply (see is_limited).
+    clash = {s.job_name for s in signals} & {s.job_name for s in extra or []}
+    renamed = {name: f"task:{name}" for name in clash}
+    extra = [s.model_copy(update={"job_name": renamed.get(s.job_name, s.job_name),
+                                  "upstream_jobs": [renamed.get(u, u) for u in s.upstream_jobs]})
+             for s in extra or []]
+    return observe_run(store, intent, period_end=period_end, stages=stages, signals=[*extra, *signals],
+                       checks=checks,
                        delivery_id=delivery_id, source={"kind": "dbt", **(source or {})}, **kwargs)
 
 
@@ -177,7 +189,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ap.error("--period-end needs a UTC offset, e.g. 2026-12-02T00:00:00-05:00")
     else:
         period_end = args.period_end
-    incidents = observe_dbt(SentinelStore(config.DB_URL), intent, args.target, args.warehouse,
+    incidents = observe_dbt(SentinelStore.open(config.DB_URL, wait_seconds=60), intent, args.target, args.warehouse,
                             period_end=period_end, dbt_exit=args.dbt_exit, **run_kwargs(args.llm, ap.error))
     print(f"{intent.dataset} at {period_end.isoformat()}: {len(incidents)} new incident(s)", file=sys.stderr)
     for i in incidents:

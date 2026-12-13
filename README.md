@@ -219,6 +219,36 @@ records the `dbt` job as failed. It does the same for results whose `invocation_
 recorded for another day. From Python: `sentinel.integrations.dbt.observe_dbt(...)`, which also
 takes `not_before` (the build's start time) to refuse older results.
 
+**Airflow 3.** Install Sentinel in the Airflow image (under Airflow's constraints file) and add
+one last task to the DAG that runs whatever happened before it:
+
+```python
+from airflow.sdk import get_current_context, task
+from sentinel.integrations import airflow as sentinel_airflow
+
+@task(trigger_rule="all_done", retries=3)
+def sentinel_check():
+    context = get_current_context()
+    sentinel_airflow.observe(
+        context, "orders",                         # contract
+        # end of the data this DAG run covers (a manual run has no interval: its trigger time)
+        period_end=context["data_interval_end"] or context["dag_run"].run_after,
+        dbt_task_id="dbt_build",                   # optional: the task that ran `dbt build`
+        dbt_target="/opt/airflow/dbt/target", warehouse="/opt/airflow/warehouse.duckdb")
+```
+
+Every other task of the DAG run becomes a job (failed, `upstream_failed`, retries, duration).
+The dbt build is read only if `dbt_task_id` finished in this try of the DAG run, so a run whose
+dbt task never started doesn't report the previous build. A retried or cleared task makes the
+next call a new attempt of the same period; calling it twice on the same state does nothing.
+
+Set `AIRFLOW_API_URL`, `AIRFLOW_USERNAME` and `AIRFLOW_PASSWORD` for both the task and the
+dashboard. Sentinel reads task states through Airflow's REST API, and approving a re-run in the
+dashboard clears a task in that DAG run so Airflow runs it again: the earliest failed task,
+else the incident's stage if it is a task, else the dbt task. A full, runnable example with
+Docker, dbt and a fault you can approve away is in
+[examples/nyc311_airflow_dbt](examples/nyc311_airflow_dbt/README.md).
+
 **Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
 `GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
 reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached
@@ -521,8 +551,9 @@ Known limits:
 - **Older DB files** are upgraded in place the first time this version opens them (times become
   UTC moments; each run gets its period and attempt). Older branches can still read and write
   an upgraded file. Copy `data/` first if you want to keep the old format.
-- **Dashboard:** Re-run works only for the demo pipeline (it regenerates PaySim data); real days are
-  re-processed with `sentinel try`. The health page shows the demo data only.
+- **Dashboard:** Re-run works for the demo pipeline (it regenerates PaySim data) and for Airflow
+  DAG runs (it clears a task); other runs show it greyed out with the reason. Real days of the
+  samples are re-processed with `sentinel try`. The health page shows the demo data only.
 - **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id
   and replays what was missed. Replays are de-duplicated, but they all land in one window, so
   that window is larger than normal.
@@ -543,6 +574,7 @@ Known limits:
 | `SENTINEL_DB_URL` | warehouse location (relative paths resolve from the home folder) | `data/sentinel.duckdb` |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
+| `AIRFLOW_API_URL` / `AIRFLOW_USERNAME` / `AIRFLOW_PASSWORD` | the Airflow adapter: read task states, clear a task on an approved re-run | — |
 | `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
 | `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
 
@@ -552,12 +584,23 @@ Known limits:
   and injected faults. The real-data runs above report alert rates whose alerts were not judged.
 - **Small evaluation.** 11 labelled fault scenarios; the confidence intervals are wide, and
   the report-quality rubric is a keyword heuristic, not human grading.
-- **Single process, single dataset in the demo.** DuckDB is single-writer and the dashboard
-  is a Streamlit app, not a multi-user service.
-- **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's own
-  re-run). `backfill` is defined but blocked until it has an executor. `observe_run` keeps no
-  copy of your rows unless you pass `keep_rows=True`, so there is nothing to quarantine; runs from
-  anywhere but the demo show re-run greyed out, with the reason.
+- **One writer at a time.** Sentinel's results are a DuckDB file: one process writes it at a
+  time. The dashboard opens it only while a page loads and waits a few seconds for a writer,
+  and `observe` waits up to a minute, which is fine for one pipeline. Many pipelines writing
+  at once need a server database (Postgres is planned). The dashboard is a Streamlit app, not
+  a multi-user service.
+- **dbt: DuckDB warehouses only.** Model tables are read whole into pandas, which is fine up to
+  a few million rows a model.
+- **No changes in your warehouse.** Quarantine moves rows only in Sentinel's own store, so it
+  needs `keep_rows=True`; Sentinel never deletes or moves rows in a dbt warehouse.
+- **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's re-run,
+  or clearing a task in an Airflow DAG run). `backfill` is defined but blocked until it has an
+  executor. `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, so there
+  is nothing to quarantine; runs from anywhere but the demo and Airflow show re-run greyed out,
+  with the reason.
+- **Airflow:** a re-run counts one retry on the cleared task (clearing raises its try number).
+  For a reschedule sensor, Airflow's API reports only the last poke's duration, so give
+  sensors no time limit in `job_limits`.
 - **Only what the contract states is checked.** Client rules catch meaning-level faults
   (see *Silent bad data*: 8/10 under realistic noise), but someone has to write them. A
   small loss of rows or near-duplicates inside normal volume noise still pass.

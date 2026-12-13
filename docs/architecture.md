@@ -120,6 +120,45 @@ flagship case: `enriched` fails (🔴) → `fraud_scoring_features` data collaps
 the **caused‑by** arc. Drive it live with `python scripts/seed_demo.py` then
 `sentinel dashboard`.
 
+## Your pipeline → Sentinel (plain Python, dbt, Airflow)
+
+Every way in ends in one call, `sentinel.observe_run`, which runs the cycle above for one run.
+The adapters only translate what a tool already wrote down: they never hook into its runtime.
+
+```mermaid
+flowchart LR
+    PY["your Python job"] -->|"stages, signals, checks"| OBS["observe_run<br/>(orchestrator.py)"]
+    DBT["dbt build → target/<br/>run_results.json + manifest"] --> AD["observe_dbt<br/>(integrations/dbt.py)"]
+    WH[("DuckDB warehouse<br/>(read-only)")] --> AD
+    AD -->|"models = stages · tests = checks<br/>nodes = jobs"| OBS
+    AF["Airflow DAG run<br/>last task, trigger_rule=all_done"] --> AO["airflow.observe<br/>(integrations/airflow.py)"]
+    API["Airflow REST API<br/>/api/v2 task instances"] --> AO
+    AO -->|"tasks = jobs"| OBS
+    AO -->|"dbt task finished in this try"| AD
+    OBS --> STORE[("Sentinel's store<br/>DuckDB")]
+    DASH["dashboard: approve re-run"] -->|"kind = airflow:<br/>clearTaskInstances"| API
+```
+
+### Who owns what
+
+Each rule has one owner, so no two places can disagree about it.
+
+| Concept | Owner | Rule |
+|---|---|---|
+| Time | the store | The time columns are `TIMESTAMPTZ`. `observe_run` refuses naive datetimes. |
+| Period | the caller (`period_end`) | The end of the data the run covers. A run's clock is its period end. |
+| Delivery | the caller (`delivery_id`) | An idempotency token: dbt's `invocation_id`, Airflow's `{dag_run_id}#{sum of the other tasks' try numbers}`. The same delivery twice records nothing. `None` = always new. |
+| Attempt / re-run | `store.record_run` only | A new delivery of a stored period is the next attempt; older attempts are superseded. |
+| Eligible run | one store function | Not a probe and not superseded. Baselines, operational history, "previous run" and auto-resolution read only these. |
+| Probe | the caller (`probe=True`) | A test run (fault demo, late placeholder): reads shared state, never writes it. |
+| "After an incident" | auto-resolution | Eligible runs recorded later (`seq`) whose period is not earlier. A fix closes after 3 clean ones. |
+| Contract | the run | Every run stores the contract it was checked against; an incident is judged by its own run's contract. |
+| Job limits | the contract | Duration and retry limits apply to data stages and to jobs named in `job_limits`; every job is checked for failing. |
+| Rows kept | the caller (`keep_rows`) | Off by default; only kept rows can be quarantined. |
+| Re-run | the run's `source.kind` | `demo` rebuilds a PaySim day; `airflow` clears a task in that DAG run; anything else: unavailable, with the reason shown. |
+| dbt results | the dbt adapter | Stale (nothing read, the build recorded as failed) if its `invocation_id` is stored for another period, it is older than `not_before`, or the Airflow dbt task didn't finish in this try. Only models that built are read. |
+| Store access | `SentinelStore.open` | One writer at a time. The dashboard opens the store only while a page loads; writers wait for it. |
+
 ## Fidelity at a glance
 
 | # | Layer | Fidelity | Module |

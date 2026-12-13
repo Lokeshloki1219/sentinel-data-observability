@@ -1,8 +1,9 @@
 -- One NYC-local day of 311 requests, typed.
 select
     unique_key,
-    cast(created_date as timestamp) as created_date,
-    cast(closed_date as timestamp) as closed_date,
+    -- 311 publishes NYC local times without a zone: attach it, so they are moments.
+    timezone('America/New_York', cast(created_date as timestamp)) as created_date,
+    timezone('America/New_York', cast(closed_date as timestamp)) as closed_date,
     agency,
     complaint_type,
     descriptor,
