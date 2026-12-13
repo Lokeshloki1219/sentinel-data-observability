@@ -57,7 +57,8 @@ _TZ_COLUMNS = [
 
 
 # Sentinel's own tables: a stage (whose rows live in a table of its name) may not take one.
-_OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "check_results", "contracts", "incidents",
+_OWN_TABLES = frozenset({"anomaly_streaks", "audit_log", "check_results", "contract_versions", "contracts",
+                         "incidents",
                          "ops_signals", "outcomes", "resolution_log", "resolutions", "run_metrics", "runs",
                          "suppression_rules"})
 
@@ -200,6 +201,9 @@ class SentinelStore:
             """,
             # The latest contract each dataset was observed with (resolution, dashboard).
             "CREATE TABLE IF NOT EXISTS contracts (dataset VARCHAR PRIMARY KEY, data JSON NOT NULL)",
+            # Every contract a run was observed with, by hash (runs.contract_id): the approval gate.
+            "CREATE TABLE IF NOT EXISTS contract_versions (contract_id VARCHAR PRIMARY KEY, "
+            "dataset VARCHAR NOT NULL, data JSON NOT NULL)",
             # 3. incidents
             """
             CREATE TABLE IF NOT EXISTS incidents (
@@ -323,9 +327,15 @@ class SentinelStore:
                           f"WHERE {utc} IS NOT NULL AND {column} IS DISTINCT FROM {utc}")
         for column, kind in (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"),
                              ("attempt", "INTEGER"), ("seq", "BIGINT"), ("probe", "BOOLEAN"),
-                             ("superseded", "BOOLEAN"), ("source", "JSON"), ("stages", "JSON")):
+                             ("superseded", "BOOLEAN"), ("source", "JSON"), ("stages", "JSON"),
+                             ("contract_id", "VARCHAR")):
             self._execute(f"ALTER TABLE runs ADD COLUMN IF NOT EXISTS {column} {kind}")
         self._fill_old_runs()
+        # Runs from before contracts were kept per run get the dataset's latest one: a later,
+        # weaker contract then can't lower the gate of an incident that was already open.
+        for dataset, data in self._fetchall("SELECT dataset, CAST(data AS VARCHAR) FROM contracts"):
+            self._execute("UPDATE runs SET contract_id = ? WHERE dataset = ? AND contract_id IS NULL",
+                          [self._contract_version(dataset, data), dataset])
         self._execute("UPDATE ops_signals SET dataset = (SELECT r.dataset FROM runs r "
                       "WHERE r.run_id = ops_signals.run_id) WHERE dataset IS NULL")
         self._fill_old_stages()
@@ -666,17 +676,33 @@ class SentinelStore:
         self._execute("INSERT INTO check_results (run_id, dataset, name, status, data) VALUES (?, ?, ?, ?, ?)",
                       [run_id, dataset, check.name, check.status.value, check.model_dump_json()])
 
-    def save_contract(self, intent: IntentConfig) -> None:
-        """Keep the contract *intent.dataset* was last observed with."""
+    def _contract_version(self, dataset: str, data: str) -> str:
+        """Store contract JSON *data* once, by hash; returns its contract_id."""
+        contract_id = hashlib.sha256(data.encode()).hexdigest()
+        self._execute("INSERT OR IGNORE INTO contract_versions (contract_id, dataset, data) VALUES (?, ?, ?)",
+                      [contract_id, dataset, data])
+        return contract_id
+
+    def save_contract(self, intent: IntentConfig, run_id: str, latest: bool = True) -> None:
+        """Keep the contract *run_id* was observed with and, when *latest*, as the dataset's latest."""
         data = intent.model_dump_json()
         with self.transaction():  # look, delete, insert as one step: runs may be processed at once
-            if self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?", [intent.dataset, data]):
+            self._execute("UPDATE runs SET contract_id = ? WHERE run_id = ?",
+                          [self._contract_version(intent.dataset, data), run_id])
+            if not latest or self._fetchall("SELECT 1 FROM contracts WHERE dataset = ? AND data = ?",
+                                            [intent.dataset, data]):
                 return
             self._execute("DELETE FROM contracts WHERE dataset = ?", [intent.dataset])
             self._execute("INSERT INTO contracts (dataset, data) VALUES (?, ?)", [intent.dataset, data])
 
     def get_contract(self, dataset: str) -> Optional[IntentConfig]:
         rows = self._fetchall("SELECT data FROM contracts WHERE dataset = ?", [dataset])
+        return IntentConfig.model_validate_json(rows[0][0]) if rows else None
+
+    def get_run_contract(self, run_id: str) -> Optional[IntentConfig]:
+        """The contract *run_id* was observed with; None for runs recorded before contracts were kept."""
+        rows = self._fetchall("SELECT v.data FROM runs r JOIN contract_versions v USING (contract_id) "
+                              "WHERE r.run_id = ?", [run_id])
         return IntentConfig.model_validate_json(rows[0][0]) if rows else None
 
     def contract_datasets(self) -> List[str]:

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import List, Set
+from typing import List, Optional, Set
 
 import pandas as pd
 import yaml
@@ -61,9 +61,10 @@ def _parse_yaml(path: Path) -> IntentConfig:
     return intent
 
 
-def load_contract(store, dataset: str) -> IntentConfig:
-    """The contract *dataset*'s runs stored (a team's file may live anywhere), else a built-in one."""
-    return store.get_contract(dataset) or load_intent(dataset)
+def load_contract(store, dataset: str, run_id: Optional[str] = None) -> IntentConfig:
+    """The contract *run_id* was observed with, else the latest one *dataset*'s runs stored
+    (a team's file may live anywhere), else a built-in one."""
+    return (run_id and store.get_run_contract(run_id)) or store.get_contract(dataset) or load_intent(dataset)
 
 
 def load_intent(dataset: str) -> IntentConfig:
