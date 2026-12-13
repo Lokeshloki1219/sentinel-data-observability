@@ -1,0 +1,125 @@
+{
+ "metadata": {
+  "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+  "invocation_id": "52c3a96c-7133-44a7-b767-8261164dc238"
+ },
+ "nodes": {
+  "model.nyc311.requests_by_borough": {
+   "name": "requests_by_borough",
+   "resource_type": "model",
+   "schema": "main",
+   "alias": "requests_by_borough",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  },
+  "model.nyc311.stg_requests": {
+   "name": "stg_requests",
+   "resource_type": "model",
+   "schema": "main",
+   "alias": "stg_requests",
+   "depends_on": {
+    "nodes": [
+     "source.nyc311.raw.requests"
+    ]
+   }
+  },
+  "model.nyc311.borough_dim": {
+   "name": "borough_dim",
+   "resource_type": "model",
+   "schema": "main_marts",
+   "alias": "boroughs",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  },
+  "test.nyc311.not_null_stg_requests_unique_key.29d587fb91": {
+   "name": "not_null_stg_requests_unique_key",
+   "resource_type": "test",
+   "schema": "main_dbt_test__audit",
+   "alias": "not_null_stg_requests_unique_key",
+   "attached_node": "model.nyc311.stg_requests",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  },
+  "test.nyc311.unique_stg_requests_unique_key.130bcb4918": {
+   "name": "unique_stg_requests_unique_key",
+   "resource_type": "test",
+   "schema": "main_dbt_test__audit",
+   "alias": "unique_stg_requests_unique_key",
+   "attached_node": "model.nyc311.stg_requests",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  },
+  "test.nyc311.accepted_values_stg_requests_borough__MANHATTAN__BROOKLYN__QUEENS__BRONX__STATEN_ISLAND__Unspecified.346f913a8e": {
+   "name": "accepted_values_stg_requests_borough__MANHATTAN__BROOKLYN__QUEENS__BRONX__STATEN_ISLAND__Unspecified",
+   "resource_type": "test",
+   "schema": "main_dbt_test__audit",
+   "alias": "accepted_values_stg_requests_187839ec9d68fb11b851c3079d7df3e6",
+   "attached_node": "model.nyc311.stg_requests",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  },
+  "model.nyc311.counts.v1": {
+   "name": "counts",
+   "version": 1,
+   "resource_type": "model",
+   "schema": "main",
+   "alias": "counts_v1",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  },
+  "model.nyc311.counts.v2": {
+   "name": "counts",
+   "version": 2,
+   "resource_type": "model",
+   "schema": "main",
+   "alias": "counts_v2",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.stg_requests"
+    ]
+   }
+  }
+ },
+ "unit_tests": {
+  "unit_test.nyc311.requests_by_borough.counts_one_borough": {
+   "name": "counts_one_borough",
+   "resource_type": "unit_test",
+   "schema": "main",
+   "model": "requests_by_borough",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.requests_by_borough"
+    ]
+   }
+  },
+  "unit_test.nyc311.requests_by_borough.counts_two_boroughs": {
+   "name": "counts_two_boroughs",
+   "resource_type": "unit_test",
+   "schema": "main",
+   "model": "requests_by_borough",
+   "depends_on": {
+    "nodes": [
+     "model.nyc311.requests_by_borough"
+    ]
+   }
+  }
+ }
+}

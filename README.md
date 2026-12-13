@@ -201,6 +201,23 @@ for incident in incidents:
 Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
+**dbt (DuckDB warehouses).** Run `sentinel observe-dbt` right after each build, from the dbt
+project folder:
+
+```bash
+dbt build --vars '{day: "2026-12-10"}'
+sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-12-10 --dbt-exit $?
+```
+
+Every model, seed, snapshot and hook becomes a job (a skipped model counts as `upstream_failed`),
+every test a check, and the tables of the models that built are read (read-only) as stages.
+`--day` means the end of that day in the contract's `weekend_baseline_tz`, else UTC. Observing
+the same build twice does nothing. Pass `--dbt-exit $?`: when dbt can't start (a parse error, exit 2) it
+writes no results and leaves the previous build's in `target/`, so Sentinel reads nothing and
+records the `dbt` job as failed. It does the same for results whose `invocation_id` is already
+recorded for another day. From Python: `sentinel.integrations.dbt.observe_dbt(...)`, which also
+takes `not_before` (the build's start time) to refuse older results.
+
 **Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
 `GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
 reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached
