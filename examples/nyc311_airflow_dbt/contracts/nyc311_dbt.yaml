@@ -1,0 +1,40 @@
+# Sentinel contract for the dbt models of examples/nyc311_airflow_dbt (stg_requests,
+# requests_by_borough). Volume is checked against each model's own history, not fixed bounds:
+# requests_by_borough has a handful of rows a day, stg_requests about 10,000.
+
+dataset: nyc311_dbt
+owner: data-engineering
+consumers:
+  - city-operations-analytics
+criticality: medium
+
+# created_date is NYC time with its zone (stg_requests attaches it); the run clock is the
+# end of the NYC day, and a full day's last request is minutes before midnight.
+event_time_column: created_date
+freshness_sla_minutes: 120
+
+key_columns:
+  - complaint_type
+  - agency
+  - borough
+
+accepted_null_pct:
+  unique_key: 0.0
+  created_date: 0.0
+  borough: 0.02          # the demo fault blanks it
+
+unique_key:
+  - unique_key
+
+# Weekend volume and complaint mix differ from weekdays.
+weekend_baseline_tz: America/New_York
+
+# Airflow tasks that aren't models: their own time and retry limits. Every other task is
+# only checked for failing.
+job_limits:
+  fetch_311_day:
+    max_duration_seconds: 600
+    max_retries: 2
+  dbt_build:
+    max_duration_seconds: 900
+    max_retries: 1
