@@ -83,4 +83,5 @@ def test_airflow_links_are_encoded_and_point_at_the_stages_task():
          "http://localhost:8080/dags/nyc311/runs/scheduled__2026-12-09T05%3A00%3A00%2B00%3A00/tasks/dbt_build")]
     assert app.airflow_links({"source": {"kind": "demo"}}, "x", set(), "http://a") == []
     old = {"source": {k: v for k, v in run["source"].items() if k != "tasks"}}  # recorded before task ids were kept
-    assert [label for label, _ in app.airflow_links(old, "stg_requests", set(), "http://a")] == ["Open DAG run in Airflow"]
+    labels = [label for label, _ in app.airflow_links(old, "stg_requests", set(), "http://a")]
+    assert labels == ["Open DAG run in Airflow"]
