@@ -21,15 +21,17 @@ dependencies = [
 # Incident memory (Chroma's default all-MiniLM-L6-v2 embedder runs on ONNX Runtime).
 memory = ["chromadb>=1.0,<2"]
 # LLM incident reports with Claude.
-llm = ["anthropic>=0.111,<1"]  # messages.parse + output_format (tested on 0.111)
+llm = ["anthropic>=2.3,<3"]  # API version 2026-10-21; Airflow 3.4 pins 2.3.0
 # The Streamlit dashboard; it reads incident memory too.
 dashboard = [
     "sentinel-observability[memory]",
     "streamlit>=1.40,<2",  # segmented_control arrived in 1.40
     "plotly>=5.22,<6",
 ]
-# Free-tier Gemini for development (SENTINEL_LLM_PROVIDER=gemini).
-gemini = ["google-genai>=1.75,<2"]
+# Free-tier Gemini for development (SENTINEL_LLM_PROVIDER=gemini). Airflow 3.4 pins 2.34.0.
+gemini = ["google-genai>=2.34,<3"]
+# Any OpenAI-style API: OpenAI, Azure, Groq, OpenRouter, Ollama, vLLM. Airflow 3.4 pins 2.54.0.
+openai = ["openai>=2.54,<3"]
 all = ["sentinel-observability[memory,llm,dashboard]"]
 dev = [
     "sentinel-observability[all]",

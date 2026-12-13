@@ -20,11 +20,16 @@ load_dotenv(_HOME / ".env")
 class Config:
     """Centralised configuration."""
 
-    # API Keys
+    # LLM reports: a user sets provider, model and key. Provider is "claude" (default, what
+    # published numbers use), "gemini" (free tier, development only), or an OpenAI-style API:
+    # openai, azure, groq, openrouter, ollama, vllm (SENTINEL_LLM_BASE_URL overrides its address).
+    LLM_PROVIDER: str = os.getenv("SENTINEL_LLM_PROVIDER", "claude").strip().lower()
+    LLM_MODEL: str = os.getenv("SENTINEL_LLM_MODEL", "")      # empty: the provider's default below
+    LLM_API_KEY: str = os.getenv("SENTINEL_LLM_API_KEY", "")  # empty: the provider's own key below
+    LLM_BASE_URL: str = os.getenv("SENTINEL_LLM_BASE_URL", "")
+    # Provider-specific names, still read when the SENTINEL_LLM_* ones are empty.
     ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "")
     ANTHROPIC_MODEL: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
-    # "claude" (default, what published numbers use) or "gemini" (free tier, development only)
-    LLM_PROVIDER: str = os.getenv("SENTINEL_LLM_PROVIDER", "claude").strip().lower()
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 

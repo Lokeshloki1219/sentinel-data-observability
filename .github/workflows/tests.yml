@@ -19,7 +19,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,gemini,openai]"
       - name: Lint
         run: ruff check .
       - name: Run tests
@@ -46,8 +46,7 @@ jobs:
           /tmp/clean/bin/sentinel --help
           /tmp/clean/bin/sentinel try --help
 
-  # Sentinel installed next to Airflow 3.4, under Airflow's version pins. The llm and gemini
-  # extras are left out: Airflow pins anthropic 2.x and google-genai 2.x, which they don't allow yet.
+  # Sentinel installed next to Airflow 3.4, with every extra, under Airflow's version pins.
   airflow-pins:
     runs-on: ubuntu-latest
     steps:
@@ -57,7 +56,7 @@ jobs:
           python-version: "3.12"
       - name: Install under the Airflow 3.4.0 constraints
         run: >-
-          pip install -e ".[memory,dashboard]" pytest
+          pip install -e ".[memory,dashboard,llm,gemini,openai]" pytest
           -c https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
       - name: Run tests
         run: pytest -q

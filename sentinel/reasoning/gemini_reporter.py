@@ -7,7 +7,7 @@ through the official ``google-genai`` SDK. Selected with
 ``SENTINEL_LLM_PROVIDER=gemini``; Claude stays the default and is what the
 published numbers are measured on. Gemini scores do not stand in for Claude's.
 
-Install with ``pip install -e ".[gemini]"`` and set ``GEMINI_API_KEY``.
+Install with ``pip install -e ".[gemini]"`` and set ``SENTINEL_LLM_API_KEY`` (or ``GEMINI_API_KEY``).
 """
 
 from __future__ import annotations
@@ -41,14 +41,16 @@ class GeminiReporter(Reporter):
 
         self._errors, self._types = errors, types
         if client is None:
-            if not config.GEMINI_API_KEY:
-                raise RuntimeError("SENTINEL_LLM_PROVIDER=gemini needs GEMINI_API_KEY in .env")
+            key = config.LLM_API_KEY or config.GEMINI_API_KEY
+            if not key:
+                raise RuntimeError("SENTINEL_LLM_PROVIDER=gemini needs SENTINEL_LLM_API_KEY "
+                                   "(or GEMINI_API_KEY) in .env")
             client = genai.Client(
-                api_key=config.GEMINI_API_KEY,
+                api_key=key,
                 http_options=types.HttpOptions(timeout=int(config.LLM_TIMEOUT_SECONDS * 1000)),
             )
         self._client = client
-        self._model: str = config.GEMINI_MODEL
+        self._model: str = config.LLM_MODEL or config.GEMINI_MODEL
         self.last_error: Optional[str] = None
         self._schema = ReasoningOutput.model_json_schema()
 
