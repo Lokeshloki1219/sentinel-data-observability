@@ -88,3 +88,6 @@ Sentinel's results, the dbt warehouse and the 311 cache live in the `sentinel-ho
 - For the sensor, Airflow's API reports only the last poke's duration, so a time limit on
   `wait_for_day` wouldn't measure the whole wait. It has none.
 - Clearing a task raises its try number, so a task Sentinel re-ran counts one retry.
+- Runs go one at a time (`max_active_runs=1`), so a day 311 publishes late holds up the days
+  after it: `wait_for_day` checks every 30 minutes for up to 3 days, then fails and the next
+  day starts.
