@@ -48,7 +48,7 @@ Each run fetches one day from NYC Open Data. A free app token
 
 1. **Run a past day again, with the demo fault.** Pick a day from the catch-up a few days
    back, then in Airflow *Trigger DAG* with `day` set to it and `demo_fault` on, or:
-   `airflow dags trigger nyc311_dbt --conf '{"day": "2026-12-05", "demo_fault": true}'`.
+   `docker compose exec airflow-scheduler airflow dags trigger nyc311_dbt --conf '{"day": "2026-12-05", "demo_fault": true}'`.
    On its first try `dbt_build` blanks the `borough` column. dbt's own tests still pass (an
    accepted-values test ignores nulls), so Airflow shows the run green.
 2. **Sentinel opens an incident** on `stg_requests`: `borough` is null in every row against a

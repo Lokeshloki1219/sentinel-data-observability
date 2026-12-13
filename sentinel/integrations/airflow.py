@@ -12,6 +12,7 @@ Credentials come only from ``AIRFLOW_API_URL``, ``AIRFLOW_USERNAME`` and ``AIRFL
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from typing import List, Optional
 from urllib.parse import quote
@@ -144,7 +145,8 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     own = store is None
     store = store or SentinelStore.open(config.DB_URL, wait_seconds=60)
     try:
-        if dbt and dbt[0].get("state") in ("success", "failed"):
+        # No start time: it failed before it ran (queue timeout, marked failed), so target/ is older.
+        if dbt and dbt[0].get("state") in ("success", "failed") and dbt[0].get("start_date"):
             return observe_dbt(store, contract, dbt_target, warehouse, period_end=period_end,
                                delivery_id=delivery_id, not_before=_when(dbt[0].get("start_date")),
                                source=source, signals=signals, **kwargs)
@@ -158,16 +160,15 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
 
 def clear_target(task_instances: List[dict], stage: str, dbt_task_id: Optional[str]) -> Optional[str]:
     """The task to clear for a re-run: the earliest failed task of the DAG run (what follows it is
-    cleared with it), else one that didn't run because of a failure, else the incident's stage if
-    it is a task, else the dbt task."""
+    cleared with it), else the incident's stage if it is a task, else the dbt task."""
     by_start = sorted(task_instances, key=lambda ti: ti.get("start_date") or "9999")
-    for states in (("failed",), ("upstream_failed",)):
-        for ti in by_start:
-            if ti.get("state") in states:
-                return ti["task_id"]
+    for ti in by_start:
+        if ti.get("state") == "failed":
+            return ti["task_id"]
     tasks = {ti["task_id"] for ti in task_instances}
-    if stage in tasks:
-        return stage
+    task = re.sub(r"^task:|\[\d+\]$", "", stage)  # a mapped instance (load[3]) or a renamed task (task:dbt)
+    if task in tasks:
+        return task
     return dbt_task_id if dbt_task_id in tasks else None
 
 

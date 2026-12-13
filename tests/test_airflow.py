@@ -179,6 +179,22 @@ def test_a_failed_build_in_this_try_is_read_and_one_from_before_this_try_is_not(
     assert not nowhere.exists()  # run_results.json predates this try's dbt task: an older build
 
 
+def test_a_dbt_task_failed_before_it_started_is_not_read(tmp_path):
+    store, nowhere = SentinelStore(":memory:"), tmp_path / "not_read.duckdb"
+    never = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt_build", "failed", start=None))
+    assert ("dbt_build", "operational.job_failed") in _metrics(_observe(store, never, DBT / "pass", nowhere))
+    assert not nowhere.exists()  # target/ holds an older build
+
+
+def test_an_airflow_task_named_like_a_dbt_job_is_kept_apart(warehouse):
+    store = SentinelStore(":memory:")
+    af = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt", "success", start=BEFORE_BUILD))
+    observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt", dbt_target=DBT / "pass",
+            warehouse=warehouse, store=store, client=af, memory_store=None)
+    jobs = {r[0] for r in store.con.execute("SELECT job_name FROM ops_signals").fetchall()}
+    assert {"dbt", "task:dbt", "fetch_311_day"} <= jobs
+
+
 def test_dbt_task_needs_its_target_and_warehouse():
     with pytest.raises(ValueError, match="dbt_target"):
         observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt_build", store=object(), client=_Airflow())
@@ -218,7 +234,10 @@ def test_clear_target_prefers_the_earliest_failed_task_then_the_stage_then_dbt()
                    _ti("fetch_311_day", "failed", start="2026-12-13T05:00:00+00:00"))
     assert clear_target([late, early, _ti("dbt_build", "upstream_failed", start=None)], "x", "dbt_build") \
         == "fetch_311_day"
-    assert clear_target([_ti("dbt_build", "upstream_failed", start=None)], "x", None) == "dbt_build"
+    not_run = [_ti("fetch_311_day", "success"), _ti("dbt_build", "upstream_failed", start=None)]
+    assert clear_target(not_run, "fetch_311_day", "dbt_build") == "fetch_311_day"  # the stage before upstream_failed
+    assert clear_target([_ti("load", "success", map_index=3)], "load[3]", None) == "load"  # a mapped instance
+    assert clear_target([_ti("dbt", "success")], "task:dbt", None) == "dbt"  # renamed apart from dbt's own job
     ok = [_ti("fetch_311_day", "success"), _ti("dbt_build", "success")]
     assert clear_target(ok, "fetch_311_day", "dbt_build") == "fetch_311_day"  # the incident's stage is a task
     assert clear_target(ok, "requests_by_borough", "dbt_build") == "dbt_build"  # a dbt model: rebuild

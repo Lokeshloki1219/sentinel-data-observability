@@ -148,7 +148,11 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),
                                       ended_at=run.generated_at), *run.signals]
         checks = run.checks
-    return observe_run(store, intent, period_end=period_end, stages=stages, signals=[*(extra or []), *signals],
+    # Another job named like a dbt job (an Airflow task called "dbt" or after a model) is kept apart.
+    ours = {s.job_name for s in signals}
+    extra = [s.model_copy(update={"job_name": f"task:{s.job_name}"}) if s.job_name in ours else s
+             for s in extra or []]
+    return observe_run(store, intent, period_end=period_end, stages=stages, signals=[*extra, *signals],
                        checks=checks,
                        delivery_id=delivery_id, source={"kind": "dbt", **(source or {})}, **kwargs)
 
