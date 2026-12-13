@@ -181,6 +181,19 @@ def test_a_wrong_password_fails_at_once_without_showing_it(pg_url):
     assert "Wr0ngSecret" not in str(err.value) and "***" in str(err.value)
 
 
+def test_a_sqlalchemy_style_url_opens_postgres(pg_url):
+    s = SentinelStore(pg_url.replace("postgresql://", "postgresql+psycopg://", 1))  # as Airflow writes it
+    assert s.pg and s.record_run("a", "ds", T0)
+    s.close()
+
+
+def test_another_scheme_is_refused_without_a_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="Unsupported store address") as err:
+        SentinelStore("mysql://u:Secret1@db/sentinel")
+    assert "Secret1" not in str(err.value) and list(tmp_path.iterdir()) == []
+
+
 def test_keeping_rows_on_postgres_is_refused(pg_url, tmp_path):
     import pandas as pd
     s = SentinelStore(pg_url)
@@ -250,11 +263,11 @@ def test_config_keeps_a_postgres_url_and_memory_in_home(monkeypatch):
     import importlib
 
     import sentinel.config as cfg
-    monkeypatch.setenv("SENTINEL_DB_URL", "postgresql://u:p@db.example/sentinel")
     try:
-        fresh = importlib.reload(cfg).config
-        assert fresh.DB_URL == "postgresql://u:p@db.example/sentinel"
-        assert fresh.CHROMA_DIR == fresh.HOME / "chroma_data"
+        for url in ("postgresql://u:p@db.example/sentinel", "postgresql+psycopg://u:p@db.example/sentinel"):
+            monkeypatch.setenv("SENTINEL_DB_URL", url)
+            fresh = importlib.reload(cfg).config
+            assert fresh.DB_URL == url and fresh.CHROMA_DIR == fresh.HOME / "chroma_data"
     finally:
         monkeypatch.delenv("SENTINEL_DB_URL")
         importlib.reload(cfg)

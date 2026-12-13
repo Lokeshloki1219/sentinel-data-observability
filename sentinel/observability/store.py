@@ -82,7 +82,8 @@ class StoreBusy(RuntimeError):
 
 
 def is_postgres_url(db: str) -> bool:
-    return str(db).startswith(("postgresql://", "postgres://"))
+    """postgresql://, postgres://, or SQLAlchemy's postgresql+psycopg:// (as Airflow writes it)."""
+    return bool(re.match(r"postgres(ql)?(\+psycopg2?)?://", str(db)))
 
 
 def display_db(db: str) -> str:
@@ -97,7 +98,8 @@ def _connect_postgres(url: str):
     except ImportError as exc:
         raise RuntimeError("Postgres needs: pip install 'sentinel-observability[postgres]'") from exc
     try:
-        con = psycopg.connect(url, autocommit=True)  # transaction() sends BEGIN/COMMIT itself
+        # transaction() sends BEGIN/COMMIT itself; libpq knows no "+driver" part
+        con = psycopg.connect(re.sub(r"^postgres(ql)?\+\w+://", "postgresql://", url), autocommit=True)
     except psycopg.Error as exc:
         raise RuntimeError(f"Cannot open Sentinel DB '{display_db(url)}': {display_db(str(exc)).strip()}") from None
     con.adapters.register_loader("json", TextLoader)  # JSON as stored text, as DuckDB returns it
@@ -139,6 +141,9 @@ class SentinelStore:
         self._tx_failed = False  # a statement or nested step failed: the outermost must not commit
         if self.pg:
             self.con = _connect_postgres(db_path)
+        elif "://" in db_path:  # never a file: it would create a folder named after the URL
+            raise ValueError(f"Unsupported store address '{display_db(db_path)}': use a DuckDB file path "
+                             "or a postgresql:// URL")
         else:
             if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
                 Path(db_path).parent.mkdir(parents=True, exist_ok=True)

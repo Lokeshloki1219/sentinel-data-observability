@@ -17,7 +17,6 @@ _HOME = Path(os.getenv("SENTINEL_HOME") or Path.cwd()).resolve()
 load_dotenv(_HOME / ".env")
 
 
-_PG = ("postgresql://", "postgres://")  # a Postgres store, not a file
 
 class Config:
     """Centralised configuration."""
@@ -40,7 +39,7 @@ class Config:
 
     # Database
     # A DuckDB file (relative → Sentinel's home) or a postgresql:// URL.
-    DB_URL: str = (lambda p: p if p == ":memory:" or p.startswith(_PG) or Path(p).is_absolute() else str(_HOME / p))(
+    DB_URL: str = (lambda p: p if p == ":memory:" or "://" in p or Path(p).is_absolute() else str(_HOME / p))(
         os.getenv("SENTINEL_DB_URL", "data/sentinel.duckdb"))
 
     # Detection defaults
@@ -72,7 +71,7 @@ class Config:
     # other keeps <db>.chroma next to it, so the dashboard and `sentinel try` share it and a
     # copy of a DB elsewhere (e.g. a scratch copy for --fault tests) never writes into the original's.
     CHROMA_DIR: Path = (_HOME / "chroma_data"
-                        if DB_URL == ":memory:" or DB_URL.startswith(_PG)
+                        if DB_URL == ":memory:" or "://" in DB_URL
                         or Path(DB_URL) == _HOME / "data" / "sentinel.duckdb"
                         else Path(DB_URL).with_suffix(".chroma"))
 

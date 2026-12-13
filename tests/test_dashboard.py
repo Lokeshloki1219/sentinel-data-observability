@@ -85,3 +85,15 @@ def test_airflow_links_are_encoded_and_point_at_the_stages_task():
     old = {"source": {k: v for k, v in run["source"].items() if k != "tasks"}}  # recorded before task ids were kept
     labels = [label for label, _ in app.airflow_links(old, "stg_requests", set(), "http://a")]
     assert labels == ["Open DAG run in Airflow"]
+
+
+def test_a_store_that_cannot_open_shows_its_error_not_busy(monkeypatch, tmp_path):
+    """Only DuckDB's one-writer lock means "recording a run"; a wrong address or password must show."""
+    from sentinel.config import config
+    pytest.importorskip("psycopg")
+    monkeypatch.setattr(config, "DB_URL", "postgresql://u:Secret1@127.0.0.1:1/sentinel?connect_timeout=2")  # nothing listens
+    monkeypatch.setattr(config, "CHROMA_DIR", tmp_path / "chroma")
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not any("recording a run" in i.value for i in at.info)
+    assert at.exception and "Cannot open Sentinel DB" in at.exception[0].message
+    assert "Secret1" not in at.exception[0].message
