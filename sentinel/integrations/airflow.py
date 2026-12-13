@@ -151,3 +151,34 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     finally:
         if own:
             store.close()
+
+
+def clear_target(task_instances: List[dict], stage: str, dbt_task_id: Optional[str]) -> Optional[str]:
+    """The task to clear for a re-run: the earliest failed task of the DAG run (what follows it is
+    cleared with it), else one that didn't run because of a failure, else the incident's stage if
+    it is a task, else the dbt task."""
+    by_start = sorted(task_instances, key=lambda ti: ti.get("start_date") or "9999")
+    for states in (("failed",), ("upstream_failed",)):
+        for ti in by_start:
+            if ti.get("state") in states:
+                return ti["task_id"]
+    tasks = {ti["task_id"] for ti in task_instances}
+    if stage in tasks:
+        return stage
+    return dbt_task_id if dbt_task_id in tasks else None
+
+
+def rerun(run: dict, stage: str, client: Optional[AirflowClient] = None) -> dict:
+    """Re-run an Airflow run: clear the right task, and what follows it, in its DAG run. Airflow
+    runs them again, and the DAG's Sentinel task records the result as the next attempt."""
+    source = run["source"]
+    client = client or AirflowClient()
+    tis = client.task_instances(source["dag_id"], source["dag_run_id"])
+    task = clear_target(tis, stage, source.get("dbt_task_id"))
+    if task is None:
+        raise RuntimeError(f"No task to clear in DAG run {source['dag_run_id']} of {source['dag_id']}")
+    cleared = client.clear(source["dag_id"], source["dag_run_id"], task)
+    if not cleared:
+        raise RuntimeError(f"Airflow cleared nothing for {task} in DAG run {source['dag_run_id']}")
+    return {"cleared_task": task, "cleared": sorted({ti["task_id"] for ti in cleared}),
+            "dag_id": source["dag_id"], "dag_run_id": source["dag_run_id"]}

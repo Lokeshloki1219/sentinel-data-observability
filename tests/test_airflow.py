@@ -182,3 +182,59 @@ def test_a_failed_build_in_this_try_is_read_and_one_from_before_this_try_is_not(
 def test_dbt_task_needs_its_target_and_warehouse():
     with pytest.raises(ValueError, match="dbt_target"):
         observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt_build", store=object(), client=_Airflow())
+
+
+# ── re-run: clear the right task in the run's DAG run ─────────────────────────────────────────
+
+from sentinel.action.rerun import make_rerun_fn, rerun_unavailable  # noqa: E402
+from sentinel.integrations.airflow import clear_target, rerun  # noqa: E402
+
+_SOURCE = {"kind": "airflow", "dag_id": "nyc311", "dag_run_id": "run1", "dbt_task_id": "dbt_build"}
+
+
+class _Clearing(_Airflow):
+    def __init__(self, *tis, cleared=True):
+        super().__init__(*tis)
+        self.cleared, self.ok = [], cleared
+
+    def clear(self, dag_id, dag_run_id, task_id):
+        self.cleared.append((dag_id, dag_run_id, task_id))
+        return [_ti(task_id, None), _ti("sentinel_check", None)] if self.ok else []
+
+
+def test_clear_target_prefers_the_earliest_failed_task_then_the_stage_then_dbt():
+    late, early = (_ti("load", "failed", start="2026-12-13T06:00:00+00:00"),
+                   _ti("fetch_311_day", "failed", start="2026-12-13T05:00:00+00:00"))
+    assert clear_target([late, early, _ti("dbt_build", "upstream_failed", start=None)], "x", "dbt_build") \
+        == "fetch_311_day"
+    assert clear_target([_ti("dbt_build", "upstream_failed", start=None)], "x", None) == "dbt_build"
+    ok = [_ti("fetch_311_day", "success"), _ti("dbt_build", "success")]
+    assert clear_target(ok, "fetch_311_day", "dbt_build") == "fetch_311_day"  # the incident's stage is a task
+    assert clear_target(ok, "requests_by_borough", "dbt_build") == "dbt_build"  # a dbt model: rebuild
+    assert clear_target(ok, "requests_by_borough", None) is None
+
+
+def test_rerun_clears_in_the_runs_own_dag_run_and_an_empty_clear_is_a_failed_action():
+    af = _Clearing(_ti("fetch_311_day", "failed"), _ti("dbt_build", "upstream_failed", start=None))
+    out = rerun({"source": _SOURCE}, "fetch_311_day", client=af)
+    assert af.cleared == [("nyc311", "run1", "fetch_311_day")]
+    assert out["cleared"] == ["fetch_311_day", "sentinel_check"]
+    with pytest.raises(RuntimeError, match="cleared nothing"):
+        rerun({"source": _SOURCE}, "fetch_311_day", client=_Clearing(_ti("fetch_311_day", "failed"), cleared=False))
+    with pytest.raises(RuntimeError, match="No task to clear"):
+        rerun({"source": _SOURCE}, "stg_requests", client=_Clearing(_ti("fetch_311_day", "success")))
+
+
+def test_airflow_runs_offer_rerun_only_with_airflows_address(monkeypatch, tmp_path):
+    monkeypatch.delenv("AIRFLOW_API_URL", raising=False)
+    assert "AIRFLOW_API_URL" in rerun_unavailable({"source": _SOURCE})
+    monkeypatch.setenv("AIRFLOW_API_URL", "http://af:8080")
+    assert rerun_unavailable({"source": _SOURCE}) is None
+    # the executor's hook reaches Airflow for a recorded Airflow run
+    store = SentinelStore(":memory:")
+    observe(_context(), INTENT, period_end=DAY_END, store=store,
+            client=_Airflow(_ti("fetch_311_day", "failed"), _ti("sentinel_check", "running")))
+    run_id = store.con.execute("SELECT run_id FROM runs").fetchone()[0]
+    af = _Clearing(_ti("fetch_311_day", "failed"))
+    monkeypatch.setattr("sentinel.integrations.airflow.AirflowClient", lambda: af)
+    assert make_rerun_fn(store)("fetch_311_day", run_id)["cleared_task"] == "fetch_311_day"
