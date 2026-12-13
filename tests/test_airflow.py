@@ -75,3 +75,110 @@ def test_task_signals_map_states_retries_and_mapped_tasks_and_skip_the_observer(
     assert got == {"fetch": (JobStatus.success, 1, []), "dbt_build": (JobStatus.upstream_failed, 0, ["fetch"]),
                    "load[3]": (JobStatus.failed, 0, []), "wait": (JobStatus.running, 0, [])}
     assert all(s.started_at.tzinfo is not None for s in sigs)  # a task that never started still has a time
+
+
+# ── observe: one DAG run → one Sentinel run (scenarios 29 and 30) ──────────────────────────────
+
+from datetime import date  # noqa: E402
+
+import duckdb  # noqa: E402
+import pandas as pd  # noqa: E402
+
+from sentinel.integrations.airflow import observe  # noqa: E402
+from sentinel.observability.store import SentinelStore  # noqa: E402
+from sentinel.pipeline.real_sources import day_end_utc  # noqa: E402
+from sentinel.schemas import IntentConfig  # noqa: E402
+
+DBT = __import__("pathlib").Path(__file__).parent / "fixtures" / "dbt"  # built 2026-12-12 16:00 UTC
+DAY_END = day_end_utc(date(2026, 12, 1))
+INTENT = IntentConfig(dataset="nyc311_dbt", owner="t")
+BEFORE_BUILD = "2026-12-12T15:59:00+00:00"
+
+
+class _Airflow:
+    def __init__(self, *tis):
+        self.tis = list(tis)
+
+    def task_instances(self, dag_id, dag_run_id):
+        assert (dag_id, dag_run_id) == ("nyc311", "run1")
+        return self.tis
+
+
+def _context():
+    dag = SimpleNamespace(task_dict={"dbt_build": SimpleNamespace(upstream_task_ids={"fetch_311_day"}),
+                                     "fetch_311_day": SimpleNamespace(upstream_task_ids=set())})
+    return {"dag_run": SimpleNamespace(dag_id="nyc311", run_id="run1"),
+            "ti": SimpleNamespace(task_id="sentinel_check"), "dag": dag}
+
+
+@pytest.fixture
+def warehouse(tmp_path):
+    path = tmp_path / "warehouse.duckdb"
+    rows = pd.DataFrame({"unique_key": [str(i) for i in range(30)], "borough": ["QUEENS", "BRONX"] * 15,
+                         "created_date": pd.Timestamp("2026-12-01 10:00")})
+    con = duckdb.connect(str(path))
+    con.register("rows", rows)
+    con.execute("CREATE TABLE stg_requests AS SELECT * FROM rows")
+    con.execute("CREATE TABLE requests_by_borough AS SELECT borough, count(*) AS requests FROM rows GROUP BY 1")
+    con.close()
+    return path
+
+
+def _observe(store, airflow, target, warehouse):
+    return observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt_build", dbt_target=target,
+                   warehouse=warehouse, store=store, client=airflow)
+
+
+def _runs(store):
+    return store.con.execute("SELECT delivery_id, attempt, source FROM runs ORDER BY seq").fetchall()
+
+
+def _metrics(incidents):
+    return {(a.stage, a.metric) for i in incidents for a in i.anomalies}
+
+
+def test_29_a_failed_fetch_rerun_that_fails_again_is_a_new_attempt_and_never_reads_target(tmp_path):
+    store, nowhere = SentinelStore(":memory:"), tmp_path / "not_read.duckdb"
+    me = _ti("sentinel_check", "running")
+    try1 = _Airflow(_ti("fetch_311_day", "failed"), _ti("dbt_build", "upstream_failed", start=None), me)
+    incidents = _observe(store, try1, DBT / "pass", nowhere)
+    assert ("fetch_311_day", "operational.job_failed") in _metrics(incidents)
+    assert _observe(store, try1, DBT / "pass", nowhere) == []  # the same state again: nothing new
+    try2 = _Airflow(_ti("fetch_311_day", "failed", try_number=2),
+                    _ti("dbt_build", "upstream_failed", try_number=2, start=None), me)
+    _observe(store, try2, DBT / "pass", nowhere)
+    runs = _runs(store)
+    assert [(d, a) for d, a, _ in runs] == [("run1#2", 1), ("run1#4", 2)]
+    assert '"kind": "airflow"' in runs[0][2] and '"dag_run_id": "run1"' in runs[0][2]
+    assert not nowhere.exists()  # target/ holds an older build: never read
+
+
+def test_30_dbt_built_on_try_1_then_the_reruns_fetch_fails_so_target_is_not_read_again(warehouse, tmp_path):
+    store, nowhere = SentinelStore(":memory:"), tmp_path / "not_read.duckdb"
+    me = _ti("sentinel_check", "running")
+    ok = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt_build", "success", start=BEFORE_BUILD), me)
+    _observe(store, ok, DBT / "pass", warehouse)
+    stages = {r[0] for r in store.con.execute("SELECT DISTINCT stage FROM run_metrics").fetchall()}
+    assert {"stg_requests", "requests_by_borough"} <= stages  # the build's tables were read
+    rerun = _Airflow(_ti("fetch_311_day", "failed", try_number=2),
+                     _ti("dbt_build", "upstream_failed", try_number=2, start=None), me)
+    incidents = _observe(store, rerun, DBT / "pass", nowhere)
+    assert ("fetch_311_day", "operational.job_failed") in _metrics(incidents)
+    assert [a for _, a, _ in _runs(store)] == [1, 2] and not nowhere.exists()
+
+
+def test_a_failed_build_in_this_try_is_read_and_one_from_before_this_try_is_not(warehouse, tmp_path):
+    store = SentinelStore(":memory:")
+    failed = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt_build", "failed", start=BEFORE_BUILD))
+    read = _metrics(_observe(store, failed, DBT / "fail", warehouse))  # this try's build: its nodes are read
+    assert ("broken", "operational.job_failed") in read and ("dbt", "operational.job_failed") not in read
+    store, nowhere = SentinelStore(":memory:"), tmp_path / "not_read.duckdb"
+    later = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt_build", "failed", start="2026-12-12T17:00:00+00:00"))
+    stale = _metrics(_observe(store, later, DBT / "fail", nowhere))
+    assert ("dbt", "operational.job_failed") in stale and ("broken", "operational.job_failed") not in stale
+    assert not nowhere.exists()  # run_results.json predates this try's dbt task: an older build
+
+
+def test_dbt_task_needs_its_target_and_warehouse():
+    with pytest.raises(ValueError, match="dbt_target"):
+        observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt_build", store=object(), client=_Airflow())

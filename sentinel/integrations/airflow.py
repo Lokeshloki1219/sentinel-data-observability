@@ -19,7 +19,7 @@ from urllib.parse import quote
 import requests
 
 from sentinel.observability.store import to_utc
-from sentinel.schemas import JobStatus, OperationalSignals
+from sentinel.schemas import Incident, JobStatus, OperationalSignals
 
 # Airflow task-instance state -> Sentinel job status; any other state (queued, running, deferred,
 # up_for_reschedule, None) is a task that hasn't finished.
@@ -99,3 +99,55 @@ def task_signals(task_instances: List[dict], *, skip: str, upstream: Optional[di
             # read the task's tries from its TaskReschedule/try history if that trips retry limits.
             retries=max(int(ti.get("try_number") or 1) - 1, 0), upstream_jobs=upstream.get(ti["task_id"], [])))
     return out
+
+
+def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[str] = None,
+            dbt_target=None, warehouse=None, store=None, client: Optional[AirflowClient] = None,
+            **kwargs) -> List[Incident]:
+    """Record this DAG run in Sentinel; returns the incidents it opened.
+
+    Call it from the DAG's last task, with ``trigger_rule="all_done"``, passing the task's
+    ``context``. Every other task of the DAG run becomes a job signal. With *dbt_task_id*, the
+    build that task ran is read from *dbt_target* (dbt's ``target/``) and *warehouse*, but only
+    if that task finished (``success`` or ``failed``) in this try of the DAG run.
+
+    The DAG run is one delivery per set of tries: re-running a task (an Airflow retry or a
+    clear, e.g. after approving a re-run in Sentinel) makes the next call a new attempt of the
+    same period, while observing the same state twice records nothing.
+
+    Args:
+        store: a :class:`SentinelStore`; by default ``SENTINEL_DB_URL``'s, opened here (waiting
+            while another process, such as the dashboard, holds it) and closed after.
+        **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...).
+    """
+    from sentinel.config import config
+    from sentinel.integrations.dbt import observe_dbt
+    from sentinel.observability.store import SentinelStore
+    from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
+
+    if dbt_task_id and (dbt_target is None or warehouse is None):
+        raise ValueError("dbt_task_id needs dbt_target (dbt's target/ folder) and warehouse (its DuckDB file)")
+    dag_run, me = context["dag_run"], context["ti"].task_id
+    client = client or AirflowClient()
+    tis = client.task_instances(dag_run.dag_id, dag_run.run_id)
+    dag = context.get("dag")
+    upstream = {t: sorted(task.upstream_task_ids) for t, task in getattr(dag, "task_dict", {}).items()}
+    signals = task_signals(tis, skip=me, upstream=upstream)
+    others = [ti for ti in tis if ti["task_id"] != me]
+    delivery_id = f"{dag_run.run_id}#{sum(int(ti.get('try_number') or 0) for ti in others)}"
+    source = {"kind": "airflow", "dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id, "dbt_task_id": dbt_task_id}
+    dbt = [ti for ti in others if ti["task_id"] == dbt_task_id]
+
+    own = store is None
+    store = store or SentinelStore.open(config.DB_URL, wait_seconds=60)
+    try:
+        if dbt and dbt[0].get("state") in ("success", "failed"):
+            return observe_dbt(store, contract, dbt_target, warehouse, period_end=period_end,
+                               delivery_id=delivery_id, not_before=_when(dbt[0].get("start_date")),
+                               source=source, signals=signals, **kwargs)
+        # The build didn't run in this try (e.g. upstream_failed): its target/ is an older build's.
+        return observe_run(store, contract, period_end=period_end, signals=signals, delivery_id=delivery_id,
+                           source=source, **kwargs)
+    finally:
+        if own:
+            store.close()

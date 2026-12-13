@@ -92,7 +92,8 @@ def load_dbt_run(target_dir) -> DbtRun:
 
 def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
                 delivery_id: Optional[str] = None, not_before: Optional[datetime] = None,
-                dbt_exit: Optional[int] = None, source: Optional[dict] = None, **kwargs) -> List[Incident]:
+                dbt_exit: Optional[int] = None, source: Optional[dict] = None,
+                signals: Optional[List[OperationalSignals]] = None, **kwargs) -> List[Incident]:
     """Observe one ``dbt build`` with :func:`~sentinel.observe_run`; returns the incidents it opened.
 
     Args:
@@ -102,6 +103,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
         not_before: when the build started; older results are a previous build's.
         dbt_exit: dbt's exit code. Above 1, dbt wrote no results (e.g. a parse error) and the
             files in *target_dir* are a previous build's.
+        signals: the other jobs of the same run (e.g. the Airflow tasks around the build).
         **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...).
 
     Results that are missing or a previous build's (exit code above 1, older than *not_before*, or
@@ -110,6 +112,8 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
     a caller with its own should pass *not_before*.
     """
     from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
+
+    extra = signals
 
     if not_before is not None and not_before.tzinfo is None:
         raise ValueError("not_before must be timezone-aware (e.g. ...+00:00)")
@@ -144,7 +148,8 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),
                                       ended_at=run.generated_at), *run.signals]
         checks = run.checks
-    return observe_run(store, intent, period_end=period_end, stages=stages, signals=signals, checks=checks,
+    return observe_run(store, intent, period_end=period_end, stages=stages, signals=[*(extra or []), *signals],
+                       checks=checks,
                        delivery_id=delivery_id, source={"kind": "dbt", **(source or {})}, **kwargs)
 
 
