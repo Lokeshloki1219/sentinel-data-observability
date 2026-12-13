@@ -148,9 +148,12 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),
                                       ended_at=run.generated_at), *run.signals]
         checks = run.checks
-    # Another job named like a dbt job (an Airflow task called "dbt" or after a model) is kept apart.
-    ours = {s.job_name for s in signals}
-    extra = [s.model_copy(update={"job_name": f"task:{s.job_name}"}) if s.job_name in ours else s
+    # Another job named like a dbt job (an Airflow task called "dbt" or after a model) is kept apart,
+    # and the tasks after it point at the renamed task. Its job_limits still apply (see is_limited).
+    clash = {s.job_name for s in signals} & {s.job_name for s in extra or []}
+    renamed = {name: f"task:{name}" for name in clash}
+    extra = [s.model_copy(update={"job_name": renamed.get(s.job_name, s.job_name),
+                                  "upstream_jobs": [renamed.get(u, u) for u in s.upstream_jobs]})
              for s in extra or []]
     return observe_run(store, intent, period_end=period_end, stages=stages, signals=[*extra, *signals],
                        checks=checks,

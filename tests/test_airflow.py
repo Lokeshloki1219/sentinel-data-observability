@@ -85,6 +85,7 @@ import duckdb  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from sentinel.integrations.airflow import observe  # noqa: E402
+from sentinel.observability.detection.operational import is_limited  # noqa: E402
 from sentinel.observability.store import SentinelStore  # noqa: E402
 from sentinel.pipeline.real_sources import day_end_utc  # noqa: E402
 from sentinel.schemas import IntentConfig  # noqa: E402
@@ -188,11 +189,17 @@ def test_a_dbt_task_failed_before_it_started_is_not_read(tmp_path):
 
 def test_an_airflow_task_named_like_a_dbt_job_is_kept_apart(warehouse):
     store = SentinelStore(":memory:")
-    af = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt", "success", start=BEFORE_BUILD))
-    observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt", dbt_target=DBT / "pass",
+    af = _Airflow(_ti("fetch_311_day", "success"), _ti("dbt", "success", start=BEFORE_BUILD),
+                  _ti("publish", "success"))
+    ctx = _context()
+    ctx["dag"].task_dict["publish"] = SimpleNamespace(upstream_task_ids={"dbt"})
+    observe(ctx, INTENT, period_end=DAY_END, dbt_task_id="dbt", dbt_target=DBT / "pass",
             warehouse=warehouse, store=store, client=af, memory_store=None)
-    jobs = {r[0] for r in store.con.execute("SELECT job_name FROM ops_signals").fetchall()}
-    assert {"dbt", "task:dbt", "fetch_311_day"} <= jobs
+    jobs = dict(store.con.execute("SELECT job_name, data FROM ops_signals").fetchall())
+    assert {"dbt", "task:dbt", "fetch_311_day"} <= set(jobs)
+    assert "task:dbt" in str(jobs["publish"])  # what follows the task points at the renamed task
+    limited = IntentConfig(dataset="d", owner="t", job_limits={"dbt": {"max_duration_seconds": 60}})
+    assert is_limited(limited, "task:dbt", set()) and is_limited(limited, "dbt", set())
 
 
 def test_dbt_task_needs_its_target_and_warehouse():
