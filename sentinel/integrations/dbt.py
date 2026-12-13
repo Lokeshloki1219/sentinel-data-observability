@@ -182,7 +182,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ap.error("--period-end needs a UTC offset, e.g. 2026-12-02T00:00:00-05:00")
     else:
         period_end = args.period_end
-    incidents = observe_dbt(SentinelStore(config.DB_URL), intent, args.target, args.warehouse,
+    incidents = observe_dbt(SentinelStore.open(config.DB_URL, wait_seconds=60), intent, args.target, args.warehouse,
                             period_end=period_end, dbt_exit=args.dbt_exit, **run_kwargs(args.llm, ap.error))
     print(f"{intent.dataset} at {period_end.isoformat()}: {len(incidents)} new incident(s)", file=sys.stderr)
     for i in incidents:

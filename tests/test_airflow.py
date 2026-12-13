@@ -126,7 +126,7 @@ def warehouse(tmp_path):
 
 def _observe(store, airflow, target, warehouse):
     return observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt_build", dbt_target=target,
-                   warehouse=warehouse, store=store, client=airflow)
+                   warehouse=warehouse, store=store, client=airflow, memory_store=None)
 
 
 def _runs(store):
@@ -182,6 +182,17 @@ def test_a_failed_build_in_this_try_is_read_and_one_from_before_this_try_is_not(
 def test_dbt_task_needs_its_target_and_warehouse():
     with pytest.raises(ValueError, match="dbt_target"):
         observe(_context(), INTENT, period_end=DAY_END, dbt_task_id="dbt_build", store=object(), client=_Airflow())
+
+
+def test_observe_alerts_and_remembers_like_the_cli_unless_told_otherwise(monkeypatch):
+    seen = []
+    monkeypatch.setattr("sentinel.orchestrator.observe_run", lambda *a, **kw: seen.append(kw) or [])
+    monkeypatch.setattr("sentinel.samples.run_kwargs",
+                        lambda llm, error: {"memory_store": "memory", "slack_webhook": "hook", "reporter": None})
+    observe(_context(), INTENT, period_end=DAY_END, store=object(), client=_Airflow())
+    observe(_context(), INTENT, period_end=DAY_END, store=object(), client=_Airflow(), slack_webhook="")
+    assert (seen[0]["slack_webhook"], seen[0]["memory_store"]) == ("hook", "memory")
+    assert seen[1]["slack_webhook"] == ""
 
 
 # ── re-run: clear the right task in the run's DAG run ─────────────────────────────────────────

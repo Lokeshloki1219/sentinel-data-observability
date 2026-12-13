@@ -19,6 +19,17 @@ NYC = "America/New_York"
 DBT_DIR = "/opt/airflow/dbt"
 WAREHOUSE = "/opt/airflow/sentinel/warehouse.duckdb"
 
+
+def nyc_day(context) -> str:
+    """The NYC day a run covers: its ``day`` setting, else the day 3 days before its interval
+    ends (by then 311 has published it). A manual run has no interval: its trigger time counts."""
+    if context["params"].get("day"):
+        return date.fromisoformat(context["params"]["day"]).isoformat()
+    end = context.get("data_interval_end") or context["dag_run"].run_after
+    last_moment = pendulum.instance(end).in_tz(NYC) - timedelta(seconds=1)
+    return (last_moment.date() - timedelta(days=3)).isoformat()
+
+
 with DAG(
     "nyc311_dbt",
     schedule="@daily",
@@ -37,12 +48,8 @@ with DAG(
 ) as dag:
 
     @task
-    def pick_day(data_interval_end=None, params=None) -> str:
-        """The NYC day 3 days before this run's interval ends: by then 311 has published it."""
-        if params.get("day"):
-            return date.fromisoformat(params["day"]).isoformat()
-        last_moment = pendulum.instance(data_interval_end).in_tz(NYC) - timedelta(seconds=1)
-        return (last_moment.date() - timedelta(days=3)).isoformat()
+    def pick_day() -> str:
+        return nyc_day(get_current_context())
 
     @task.sensor(mode="reschedule", poke_interval=30 * 60, timeout=3 * 24 * 3600)
     def wait_for_day(day: str) -> PokeReturnValue:
@@ -53,7 +60,8 @@ with DAG(
 
     @task
     def fetch_311_day(day: str) -> int:
-        """Load the day's requests, as published (all text), into raw.requests in the warehouse."""
+        """Load the day's requests, as published (all text), into raw.requests in the warehouse.
+        The table keeps every day: a re-run of an older day's dbt_build reads that day's rows."""
         import json
 
         import duckdb
@@ -68,7 +76,11 @@ with DAG(
         with duckdb.connect(WAREHOUSE) as con:
             con.execute("CREATE SCHEMA IF NOT EXISTS raw")
             con.register("day_rows", raw)
-            con.execute("CREATE OR REPLACE TABLE raw.requests AS SELECT * FROM day_rows")
+            con.execute("CREATE TABLE IF NOT EXISTS raw.requests AS SELECT * FROM day_rows WHERE false")
+            con.execute("BEGIN")  # replace the day's rows in one step
+            con.execute("DELETE FROM raw.requests WHERE cast(created_date AS date) = ?", [d])
+            con.execute("INSERT INTO raw.requests BY NAME SELECT * FROM day_rows")
+            con.execute("COMMIT")
         return len(raw)
 
     dbt_build = BashOperator(
@@ -84,17 +96,19 @@ with DAG(
     )
 
     @task(trigger_rule="all_done", retries=3, retry_delay=timedelta(minutes=5))
-    def sentinel_check(day: str) -> int:
-        """Record this DAG run in Sentinel; returns how many incidents it opened."""
+    def sentinel_check() -> int:
+        """Record this DAG run in Sentinel; returns how many incidents it opened. It works out the
+        day itself, not from pick_day, so the run is recorded even if pick_day failed."""
         from sentinel.integrations import airflow as sentinel_airflow
         from sentinel.pipeline.real_sources import day_end_utc
 
+        context = get_current_context()
         incidents = sentinel_airflow.observe(
-            get_current_context(), "nyc311_dbt", period_end=day_end_utc(date.fromisoformat(day)),
+            context, "nyc311_dbt", period_end=day_end_utc(date.fromisoformat(nyc_day(context))),
             dbt_task_id="dbt_build", dbt_target=f"{DBT_DIR}/target", warehouse=WAREHOUSE)
         for inc in incidents:
             print(f"Sentinel incident {inc.incident_id} on {inc.stage}: {[a.metric for a in inc.anomalies]}")
         return len(incidents)
 
     day = pick_day()
-    wait_for_day(day) >> fetch_311_day(day) >> dbt_build >> sentinel_check(day)
+    wait_for_day(day) >> fetch_311_day(day) >> dbt_build >> sentinel_check()

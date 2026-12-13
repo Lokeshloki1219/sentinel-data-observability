@@ -118,12 +118,14 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     Args:
         store: a :class:`SentinelStore`; by default ``SENTINEL_DB_URL``'s, opened here (waiting
             while another process, such as the dashboard, holds it) and closed after.
-        **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...).
+        **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...). By
+            default, as ``sentinel observe-dbt``: incident memory, and Slack at ``SLACK_WEBHOOK_URL``.
     """
     from sentinel.config import config
     from sentinel.integrations.dbt import observe_dbt
     from sentinel.observability.store import SentinelStore
     from sentinel.orchestrator import observe_run  # lazy: the orchestrator loads the whole loop
+    from sentinel.samples import run_kwargs
 
     if dbt_task_id and (dbt_target is None or warehouse is None):
         raise ValueError("dbt_task_id needs dbt_target (dbt's target/ folder) and warehouse (its DuckDB file)")
@@ -138,6 +140,7 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     source = {"kind": "airflow", "dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id, "dbt_task_id": dbt_task_id}
     dbt = [ti for ti in others if ti["task_id"] == dbt_task_id]
 
+    kwargs = {**run_kwargs(False, None), **kwargs}  # the caller's choices win
     own = store is None
     store = store or SentinelStore.open(config.DB_URL, wait_seconds=60)
     try:

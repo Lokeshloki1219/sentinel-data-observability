@@ -230,7 +230,8 @@ def sentinel_check():
     context = get_current_context()
     sentinel_airflow.observe(
         context, "orders",                         # contract
-        period_end=context["data_interval_end"],   # end of the data this DAG run covers
+        # end of the data this DAG run covers (a manual run has no interval: its trigger time)
+        period_end=context["data_interval_end"] or context["dag_run"].run_after,
         dbt_task_id="dbt_build",                   # optional: the task that ran `dbt build`
         dbt_target="/opt/airflow/dbt/target", warehouse="/opt/airflow/warehouse.duckdb")
 ```
