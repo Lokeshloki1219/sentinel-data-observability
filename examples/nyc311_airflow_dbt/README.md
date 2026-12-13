@@ -104,7 +104,8 @@ deletes them with the rest.
 
 - Sentinel's writes take turns: one run's results are saved at a time, across all DAGs. A
   run holds that turn while it writes its report, so a slow LLM call delays the next run's
-  save by that long. The dashboard reads at any time.
+  save by that long, and any decision made in the dashboard meanwhile (other page loads of
+  the dashboard wait while that decision does).
 - For the sensor, Airflow's API reports only the last poke's duration, so a time limit on
   `wait_for_day` wouldn't measure the whole wait. It has none.
 - Clearing a task raises its try number, so a task Sentinel re-ran counts one retry.
