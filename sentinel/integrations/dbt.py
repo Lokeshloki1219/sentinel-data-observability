@@ -150,7 +150,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
         signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.success, exit_code=dbt_exit,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),
                                       ended_at=run.generated_at), *run.signals]
-        checks = [*run.checks, *(ExternalCheck(name="sentinel_model_too_large", status=CheckStatus.warn,
+        checks = [*run.checks, *(ExternalCheck(name=f"sentinel_model_too_large.{name}", status=CheckStatus.warn,
                                                stage=name, message=f"not measured: {why}")
                                  for name, why in too_large.items())]
     # Another job named like a dbt job (an Airflow task called "dbt" or after a model) is kept apart,

@@ -99,7 +99,7 @@ def _parts(relation_name: str, part: str) -> List[str]:
 
 
 _SQL_PART = r'"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*'  # "quoted" or plain, as Postgres and Snowflake write them
-_BQ_PART = r"`[^`]+`|[A-Za-z0-9_-]+"
+_BQ_PART = r"`[^`\\\r\n]+`|[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*"  # backticks take string escapes; -- is a comment
 
 
 @contextmanager
@@ -172,6 +172,7 @@ def _snowflake(url: str) -> Iterator[Fetch]:
     try:
         connector = importlib.import_module("snowflake.connector")
         names = importlib.import_module("snowflake.connector.constants").FIELD_ID_TO_NAME
+        import pyarrow as pa
     except ImportError as exc:
         raise RuntimeError("Snowflake needs: pip install 'sentinel-observability[snowflake]'") from exc
     u = urlsplit(url)
@@ -186,8 +187,13 @@ def _snowflake(url: str) -> Iterator[Fetch]:
             cur = con.cursor()
             try:
                 cur.execute(f"SELECT * FROM {rel.relation_name} LIMIT {limit}")
-                # microseconds: nanosecond Arrow timestamps overflow on snapshots' 9999-12-31
-                df = _from_arrow(cur.fetch_arrow_all(force_return_table=True, force_microsecond_precision=True))
+                # microseconds: nanosecond Arrow timestamps overflow on snapshots' 9999-12-31. Each chunk
+                # keeps its integers at the narrowest width that fits, and fetch_arrow_all joins chunks
+                # without widening, so a table over several chunks would fail: join them here.
+                chunks = list(cur.fetch_arrow_batches(force_microsecond_precision=True))
+                table = (pa.concat_tables(chunks, promote_options="permissive") if chunks else
+                         cur.fetch_arrow_all(force_return_table=True, force_microsecond_precision=True))
+                df = _from_arrow(table)
                 return df, [_snowflake_kind(c, names) for c in cur.description]
             finally:
                 cur.close()
@@ -223,7 +229,8 @@ def _bigquery(url: str) -> Iterator[Fetch]:
                     raise TooLarge(f"reading it would bill more than {limit_bytes:,} bytes "
                                    "(SENTINEL_BIGQUERY_MAX_BYTES)") from None
                 raise
-            return _from_arrow(rows.to_arrow()), [_BQ_KINDS.get(f.field_type, OTHER) for f in rows.schema]
+            return _from_arrow(rows.to_arrow()), [OTHER if f.mode == "REPEATED" else _BQ_KINDS.get(f.field_type, OTHER)
+                                                for f in rows.schema]
         yield fetch
     finally:
         client.close()

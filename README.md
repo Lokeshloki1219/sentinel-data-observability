@@ -232,7 +232,7 @@ Snowflake and BigQuery are tested against fake drivers, not live accounts: pleas
 breaks. Each column is typed from its declared warehouse type, so a column's type doesn't
 change with its values, its NULLs or the computer's time zone, which would raise a false schema
 alarm. A model over `SENTINEL_DBT_MAX_ROWS` rows (or, on BigQuery, over
-`SENTINEL_BIGQUERY_MAX_BYTES` billed) isn't measured: it gets a low `sentinel_model_too_large`
+`SENTINEL_BIGQUERY_MAX_BYTES` billed) isn't measured: it gets a low `sentinel_model_too_large.<model>`
 warning, and the rest of the build is recorded.
 
 *Upgrading:* models observed from a DuckDB warehouse before this version get **one schema alarm**

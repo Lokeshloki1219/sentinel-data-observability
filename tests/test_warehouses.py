@@ -82,24 +82,30 @@ def test_duckdb_reads_the_same_types_in_any_time_zone_and_far_future_dates(tmp_p
     assert len(hashes) == 1
 
 
-def test_a_model_over_the_row_cap_is_skipped_and_the_run_is_still_recorded(tmp_path, monkeypatch):
+@pytest.mark.parametrize("big", [("stg_requests",), ("stg_requests", "requests_by_borough")])
+def test_models_over_the_row_cap_are_skipped_and_the_run_is_still_recorded(tmp_path, monkeypatch, big):
     monkeypatch.setattr(config, "DBT_MAX_ROWS", 2)
     path, store = str(tmp_path / "w.duckdb"), SentinelStore(":memory:")
     with duckdb.connect(path) as con:
-        con.execute("CREATE TABLE stg_requests AS SELECT * FROM range(3) t(id)")  # one over the cap
-        con.execute("CREATE TABLE requests_by_borough AS SELECT * FROM range(2) t(id)")
+        for table in ("stg_requests", "requests_by_borough"):
+            con.execute(f"CREATE TABLE {table} AS SELECT * FROM range({3 if table in big else 2}) t(id)")
     incidents = observe_dbt(store, INTENT, FIXTURES / "pass", path, period_end=DAY_END, dbt_exit=0)
-    run_id = store.get_recent_run_ids(INTENT.dataset, 1)[0]
-    assert set(store.run_stages(run_id)["data"]) == {"requests_by_borough"}  # measured; the big one isn't
-    [anomaly] = [a for i in incidents for a in i.anomalies if i.stage == "stg_requests"]
-    assert anomaly.metric == "external.sentinel_model_too_large" and anomaly.severity_hint.value == "low"
-    assert "SENTINEL_DBT_MAX_ROWS" in anomaly.observed["message"]
+    [run_id] = {i.run_id for i in incidents}
+    assert set(store.run_stages(run_id).get("data", [])) == {"stg_requests", "requests_by_borough"} - set(big)
+    found = {a.stage: a for i in incidents for a in i.anomalies if a.metric.startswith("external.sentinel_model")}
+    assert set(found) == set(big)  # one check per model: two of one name would refuse the whole run
+    for stage, anomaly in found.items():
+        assert anomaly.metric == f"external.sentinel_model_too_large.{stage}"
+        assert anomaly.severity_hint.value == "low" and "SENTINEL_DBT_MAX_ROWS" in anomaly.observed["message"]
 
 
 def test_an_unknown_address_is_refused_with_its_password_masked():
     with pytest.raises(ValueError, match="Unsupported warehouse address") as err:
         read_tables("mysql://u:Secret1@db/w", {"m": Relation("s", "m", "s.m")})
     assert "Secret1" not in str(err.value)
+    with pytest.raises(ValueError) as err:
+        read_tables("mysql://u@db/w?authenticator=oauth&token=Secret2", {})
+    assert "Secret2" not in str(err.value) and "token=***" in str(err.value)
 
 
 # ── Postgres ──────────────────────────────────────────────────────────────────
@@ -147,16 +153,17 @@ def test_postgres_and_duckdb_measure_the_same_rows_alike(pg, tmp_path):
         b.schema_hash, b.row_count, b.null_rate, b.numeric_stats)
 
 
-def test_postgres_reads_are_read_only_and_stay_in_the_urls_database(pg):
-    url, db, schema = pg
-    with wh._postgres(url) as fetch, pytest.raises(ValueError, match="is in database 'other'"):
-        fetch(Relation(schema, "m", f'"other"."{schema}"."m"'), 10)
-    con = wh._connect_postgres(url, "warehouse")
-    con.execute("SET default_transaction_read_only = on")
+def test_postgres_reads_are_read_only_and_stay_in_the_urls_database(pg, monkeypatch):
     import psycopg
-    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
-        con.execute(f'CREATE TABLE "{schema}".x (i int)')
-    con.close()
+    url, db, schema = pg
+    opened = []
+    monkeypatch.setattr(wh, "_connect_postgres", lambda *a: opened.append(psycopg.connect(url, autocommit=True))
+                        or opened[-1])
+    with wh._postgres(url) as fetch:
+        with pytest.raises(ValueError, match="is in database 'other'"):
+            fetch(Relation(schema, "m", f'"other"."{schema}"."m"'), 10)
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):  # the reader's own session
+            opened[0].execute(f'CREATE TABLE "{schema}".x (i int)')
 
 
 # ── Snowflake (fake driver) ───────────────────────────────────────────────────
@@ -191,9 +198,13 @@ class _FakeSnowflake:
                 fake.sql.append(sql)
                 self.table, self.description = fake.results.pop(0)
 
+            def fetch_arrow_batches(self, force_microsecond_precision=False):
+                assert force_microsecond_precision
+                return iter(self.table)
+
             def fetch_arrow_all(self, force_return_table=False, force_microsecond_precision=False):
-                assert force_return_table and force_microsecond_precision
-                return self.table
+                assert force_return_table and force_microsecond_precision and not self.table
+                return fake.empty  # the result's schema, no rows
 
             def close(self):
                 pass
@@ -222,14 +233,17 @@ def test_snowflake_integers_keep_one_dtype_and_their_exact_value(snowflake):
                        pa.decimal128(10, 2)), "AT": pa.array([datetime(9999, 12, 31, tzinfo=timezone.utc), None],
                        pa.timestamp("us", tz="UTC")), "ON_DAY": pa.array([FAR, None], pa.date32())})
     wide = narrow.set_column(0, "ID", pa.array([2**53 + 1, None], pa.int64()))
-    fake = snowflake((narrow, desc), (wide, desc))
-    rels = {"a": Relation("S", "A", "ANALYTICS.S.A"), "b": Relation("S", "B", '"ANALYTICS"."S"."B"')}  # both quotings
+    fake = snowflake(([narrow, wide], desc), ([wide], desc), ([], desc))  # a: two chunks of two widths; c: empty
+    fake.empty = narrow.slice(0, 0)
+    rels = {"a": Relation("S", "A", "ANALYTICS.S.A"), "b": Relation("S", "B", '"ANALYTICS"."S"."B"'),  # both quotings
+            "c": Relation("S", "C", "ANALYTICS.S.C")}
     frames, _ = read_tables(SF_URL, rels)
     assert fake.kwargs == {"user": "u", "password": "Secret1", "account": "acme-xy12", "database": "ANALYTICS",
                            "warehouse": "WH", "role": "READER"}
-    assert fake.sql == [f"SELECT * FROM ANALYTICS.S.A LIMIT {config.DBT_MAX_ROWS + 1}",
-                        f'SELECT * FROM "ANALYTICS"."S"."B" LIMIT {config.DBT_MAX_ROWS + 1}']
-    assert list(frames["a"].dtypes) == list(frames["b"].dtypes)
+    assert fake.sql[:2] == [f"SELECT * FROM ANALYTICS.S.A LIMIT {config.DBT_MAX_ROWS + 1}",
+                            f'SELECT * FROM "ANALYTICS"."S"."B" LIMIT {config.DBT_MAX_ROWS + 1}']
+    assert list(frames["a"].dtypes) == list(frames["b"].dtypes) == list(frames["c"].dtypes)
+    assert frames["a"]["ID"].tolist()[::2] == [1, 2**53 + 1] and len(frames["c"]) == 0
     assert [str(t) for t in frames["a"].dtypes] == ["Int64", "float64", "datetime64[us, UTC]", "datetime64[us]"]
     assert frames["b"]["ID"].iloc[0] == 2**53 + 1  # no float detour
     assert "AMOUNT" in _measure(frames["a"]).numeric_stats
@@ -240,6 +254,11 @@ def test_a_relation_name_that_is_not_only_names_is_refused_before_any_query(snow
     with pytest.raises(ValueError, match="unexpected table"):
         read_tables(SF_URL, {"a": Relation("S", "A", "ANALYTICS.S.A; DROP TABLE ANALYTICS.S.A")})
     assert fake.sql == []
+    # BigQuery reads \` inside backticks as an escaped backtick, and -- starts a comment
+    for name in (r"`p\`.`;DROP TABLE d.t;SELECT 1 FROM x`.`;--`", "p.ds.t--", "`p`.`d\n`.`t`"):
+        with pytest.raises(ValueError, match="unexpected table"):
+            wh._parts(name, wh._BQ_PART)
+    assert wh._parts("`my-proj`.ds.t", wh._BQ_PART) and wh._parts("my-proj.ds.t", wh._BQ_PART)
 
 
 def test_snowflake_errors_mask_the_password_and_a_missing_driver_names_its_extra(monkeypatch, snowflake):
@@ -258,7 +277,7 @@ def test_snowflake_errors_mask_the_password_and_a_missing_driver_names_its_extra
 
 # ── BigQuery (fake driver) ────────────────────────────────────────────────────
 
-Field = namedtuple("Field", "name field_type")
+Field = namedtuple("Field", "name field_type mode", defaults=["NULLABLE"])
 
 
 @pytest.fixture
@@ -298,14 +317,15 @@ def test_bigquery_numeric_is_measured_and_a_table_over_the_bytes_cap_is_skipped(
     over.errors = [{"reason": "bytesBilledLimitExceeded"}]
     table = pa.table({"id": pa.array([1, None], pa.int64()), "price": pa.array([Decimal("2.5"), None],
                       pa.decimal128(38, 9)), "at": pa.array([datetime(2026, 12, 1, tzinfo=timezone.utc), None],
-                      pa.timestamp("us", tz="UTC"))})
-    fake = bigquery((table, [Field("id", "INTEGER"), Field("price", "NUMERIC"), Field("at", "TIMESTAMP")]), over)
+                      pa.timestamp("us", tz="UTC")), "tags": pa.array([[1, 2], []], pa.list_(pa.int64()))})
+    fake = bigquery((table, [Field("id", "INTEGER"), Field("price", "NUMERIC"), Field("at", "TIMESTAMP"),
+                             Field("tags", "INTEGER", "REPEATED")]), over)  # an ARRAY<INT64> names its element type
     frames, too_large = read_tables("bigquery://my-proj?location=EU", {
         "small": Relation("ds", "small", "`my-proj`.`ds`.`small`"),
         "big": Relation("ds", "big", "`my-proj`.`ds`.`big`")})
     assert fake.client == ("my-proj", "EU")
     assert fake.sql[0] == (f"SELECT * FROM `my-proj`.`ds`.`small` LIMIT {config.DBT_MAX_ROWS + 1}", 1000)
-    assert [str(t) for t in frames["small"].dtypes] == ["Int64", "float64", "datetime64[us, UTC]"]
+    assert [str(t) for t in frames["small"].dtypes] == ["Int64", "float64", "datetime64[us, UTC]", "object"]
     assert "price" in _measure(frames["small"]).numeric_stats
     assert set(frames) == {"small"} and "SENTINEL_BIGQUERY_MAX_BYTES" in too_large["big"]
 

@@ -87,8 +87,8 @@ def is_postgres_url(db: str) -> bool:
 
 
 def display_db(db: str) -> str:
-    """*db* for logs and errors: a URL's password replaced by ***."""
-    return re.sub(r"(://[^:/@]*:)[^@]*@", r"\1***@", str(db))
+    """*db* for logs and errors: a URL's password and its query values replaced by ***."""
+    return re.sub(r"([?&][^=&#\s]+=)[^&#\s]*", r"\1***", re.sub(r"(://[^:/@]*:)[^@]*@", r"\1***@", str(db)))
 
 
 def _connect_postgres(url: str, what: str = "Sentinel DB"):
