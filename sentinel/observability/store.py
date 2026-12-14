@@ -91,7 +91,7 @@ def display_db(db: str) -> str:
     return re.sub(r"(://[^:/@]*:)[^@]*@", r"\1***@", str(db))
 
 
-def _connect_postgres(url: str):
+def _connect_postgres(url: str, what: str = "Sentinel DB"):
     try:
         import psycopg
         from psycopg.types.string import TextLoader
@@ -101,7 +101,7 @@ def _connect_postgres(url: str):
         # transaction() sends BEGIN/COMMIT itself; libpq knows no "+driver" part
         con = psycopg.connect(re.sub(r"^postgres(ql)?\+\w+://", "postgresql://", url), autocommit=True)
     except psycopg.Error as exc:
-        raise RuntimeError(f"Cannot open Sentinel DB '{display_db(url)}': {display_db(str(exc)).strip()}") from None
+        raise RuntimeError(f"Cannot open {what} '{display_db(url)}': {display_db(str(exc)).strip()}") from None
     con.adapters.register_loader("json", TextLoader)  # JSON as stored text, as DuckDB returns it
     return con
 

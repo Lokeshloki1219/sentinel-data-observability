@@ -16,6 +16,7 @@ import pytest
 
 from sentinel import cli
 from sentinel.integrations.dbt import load_dbt_run, observe_dbt
+from sentinel.integrations.warehouses import Relation
 from sentinel.observability.store import SentinelStore
 from sentinel.pipeline.real_sources import day_end_utc
 from sentinel.schemas import CheckStatus, IntentConfig, JobStatus
@@ -51,13 +52,15 @@ def test_a_build_becomes_job_signals_checks_and_the_tables_of_models_that_built(
         "requests_by_borough": JobStatus.upstream_failed,     # skipped after its upstream test failed
         "nyc311-on-run-end-0": JobStatus.failed}              # hooks are jobs too
     assert jobs["requests_by_borough"].upstream_jobs == ["stg_requests"]
-    assert run.tables == {"stg_requests": '"main"."stg_requests"'}  # failed and skipped models aren't read
+    # failed and skipped models aren't read
+    assert run.tables == {"stg_requests": Relation("main", "stg_requests", '"warehouse"."main"."stg_requests"')}
     checks = {c.name: c for c in run.checks}
     assert checks["unique_stg_requests_unique_key"].status == CheckStatus.fail
     assert checks["unique_stg_requests_unique_key"].stage == "stg_requests"
     assert "Got 1 result" in checks["unique_stg_requests_unique_key"].message
-    assert load_dbt_run(FIXTURES / "pass").tables == {"stg_requests": '"main"."stg_requests"',
-                                                       "requests_by_borough": '"main"."requests_by_borough"'}
+    assert load_dbt_run(FIXTURES / "pass").tables == {
+        "stg_requests": Relation("main", "stg_requests", '"warehouse"."main"."stg_requests"'),
+        "requests_by_borough": Relation("main", "requests_by_borough", '"warehouse"."main"."requests_by_borough"')}
 
 
 def test_a_failed_build_opens_one_incident_and_observing_it_again_does_nothing(warehouse):
@@ -89,7 +92,7 @@ def test_unit_tests_model_versions_and_custom_schemas_keep_their_own_names(tmp_p
     assert (checks["requests_by_borough.counts_one_borough"] == checks["requests_by_borough.counts_two_boroughs"]
             == "requests_by_borough")
     assert {"counts_v1", "counts_v2", "borough_dim"} <= {s.job_name for s in run.signals}
-    assert run.tables["borough_dim"] == '"main_marts"."boroughs"'
+    assert run.tables["borough_dim"] == Relation("main_marts", "boroughs", '"warehouse"."main_marts"."boroughs"')
     path = tmp_path / "warehouse.duckdb"
     con = duckdb.connect(str(path))
     con.execute("CREATE SCHEMA main_marts")

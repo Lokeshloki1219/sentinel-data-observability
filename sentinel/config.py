@@ -42,6 +42,11 @@ class Config:
     DB_URL: str = (lambda p: p if p == ":memory:" or "://" in p or Path(p).is_absolute() else str(_HOME / p))(
         os.getenv("SENTINEL_DB_URL", "data/sentinel.duckdb"))
 
+    # dbt models are read whole into pandas: a model over either cap is skipped (a low "too large"
+    # warning on it), so the rest of the run is still recorded.
+    DBT_MAX_ROWS: int = int(os.getenv("SENTINEL_DBT_MAX_ROWS", "5000000"))
+    BIGQUERY_MAX_BYTES: int = int(os.getenv("SENTINEL_BIGQUERY_MAX_BYTES", str(10 * 10**9)))
+
     # Detection defaults
     BASELINE_WINDOW: int = 30           # N past runs for rolling baseline
     MIN_BASELINE: int = 5               # min history before statistical checks fire

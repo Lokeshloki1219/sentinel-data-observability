@@ -5,8 +5,9 @@ Run it right after the build::
     dbt build; sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-12-01 --dbt-exit $?
 
 It reads ``target/run_results.json`` and ``target/manifest.json`` (dbt-core 1.8+), and the tables
-of the models that built from the DuckDB warehouse. Models and hooks become job signals, tests
-become checks.
+of the models that built from the warehouse: a DuckDB file, or a ``postgresql://``, ``snowflake://``
+or ``bigquery://`` URL (see :mod:`sentinel.integrations.warehouses`). Models and hooks become job
+signals, tests become checks.
 """
 
 from __future__ import annotations
@@ -20,10 +21,9 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import duckdb
-
+from sentinel.integrations.warehouses import Relation, read_tables
 from sentinel.intent.parser import load_intent
-from sentinel.observability.store import quote_ident, to_utc
+from sentinel.observability.store import to_utc
 from sentinel.schemas import CheckStatus, ExternalCheck, Incident, IntentConfig, JobStatus, OperationalSignals
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ DBT_JOB = "dbt"  # the build itself: failed when its results can't be read
 class DbtRun:
     invocation_id: str
     generated_at: datetime
-    tables: Dict[str, str]  # model name -> '"schema"."alias"', for the models built, in run order
+    tables: Dict[str, Relation]  # model name -> its table, for the models built, in run order
     signals: List[OperationalSignals]
     checks: List[ExternalCheck]
 
@@ -62,7 +62,7 @@ def load_dbt_run(target_dir) -> DbtRun:
     nodes = {**manifest["nodes"], **manifest.get("unit_tests", {})}  # unit tests are listed apart
     generated_at = to_utc(datetime.fromisoformat(results["metadata"]["generated_at"]))
     names = {r["unique_id"]: _name(r["unique_id"], nodes.get(r["unique_id"], {})) for r in results["results"]}
-    tables: Dict[str, str] = {}
+    tables: Dict[str, Relation] = {}
     signals: List[OperationalSignals] = []
     checks: List[ExternalCheck] = []
     for r in results["results"]:
@@ -86,7 +86,7 @@ def load_dbt_run(target_dir) -> DbtRun:
         if uid.startswith("model.") and status == "success" and r.get("relation_name"):  # ephemeral: no table
             if "schema" not in node:
                 raise ValueError(f"manifest.json doesn't list {uid}: it is from another build")
-            tables[names[uid]] = f"{quote_ident(node['schema'])}.{quote_ident(node['alias'])}"
+            tables[names[uid]] = Relation(node["schema"], node["alias"], r["relation_name"])
     return DbtRun(results["metadata"]["invocation_id"], generated_at, tables, signals, checks)
 
 
@@ -98,7 +98,10 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
 
     Args:
         target_dir: dbt's ``target/`` folder.
-        warehouse: the DuckDB file the build wrote to (opened read-only).
+        warehouse: where the build wrote: a DuckDB file (opened read-only), or a ``postgresql://``,
+            ``snowflake://`` or ``bigquery://`` URL. A model over ``SENTINEL_DBT_MAX_ROWS`` rows (or,
+            on BigQuery, ``SENTINEL_BIGQUERY_MAX_BYTES`` billed) isn't measured: it gets a
+            ``sentinel_model_too_large`` warning instead, and the rest of the run is recorded.
         delivery_id: defaults to dbt's ``invocation_id``, so observing the same build twice does nothing.
         not_before: when the build started; older results are a previous build's.
         dbt_exit: dbt's exit code. Above 1, dbt wrote no results (e.g. a parse error) and the
@@ -139,15 +142,17 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
         signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.failed,
                                       started_at=datetime.now(timezone.utc), exit_code=dbt_exit)]
     else:
+        too_large: Dict[str, str] = {}
         if run.tables:
-            # shortcut: every built model's whole table is loaded into pandas at once; fine to a few
-            # million rows in all, compute metrics in SQL in the warehouse beyond that.
-            with duckdb.connect(str(warehouse), read_only=True) as con:
-                stages = {name: con.execute(f"SELECT * FROM {table}").fetchdf() for name, table in run.tables.items()}
+            # shortcut: each built model's whole table is loaded into pandas, up to the caps in
+            # read_tables; compute metrics in SQL in the warehouse for bigger tables.
+            stages, too_large = read_tables(str(warehouse), run.tables)
         signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.success, exit_code=dbt_exit,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),
                                       ended_at=run.generated_at), *run.signals]
-        checks = run.checks
+        checks = [*run.checks, *(ExternalCheck(name="sentinel_model_too_large", status=CheckStatus.warn,
+                                               stage=name, message=f"not measured: {why}")
+                                 for name, why in too_large.items())]
     # Another job named like a dbt job (an Airflow task called "dbt" or after a model) is kept apart,
     # and the tasks after it point at the renamed task. Its job_limits still apply (see is_limited).
     clash = {s.job_name for s in signals} & {s.job_name for s in extra or []}
@@ -167,7 +172,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="sentinel observe-dbt", description="Observe one dbt build; run it after "
                                  "`dbt build` and pass --dbt-exit $?.")
     ap.add_argument("--contract", required=True, help="contract name or .yaml path")
-    ap.add_argument("--warehouse", required=True, help="the DuckDB file dbt builds into")
+    ap.add_argument("--warehouse", required=True, help="where dbt builds: a DuckDB file, or a postgresql://, "
+                    "snowflake:// or bigquery:// URL")
     ap.add_argument("--target", default="target", help="dbt's target folder (default: ./target)")
     when = ap.add_mutually_exclusive_group(required=True)
     when.add_argument("--day", type=date.fromisoformat,
