@@ -218,6 +218,21 @@ class SentinelStore:
                     self._tx_failed = True
                 raise
 
+    def _executemany(self, sql: str, rows: List[Sequence[Any]]) -> None:
+        """Run one statement for many rows, with the same lock and failure rules as ``_execute``."""
+        if self.pg:
+            sql = sql.replace("%", "%%").replace("?", "%s")
+        with self._lock:
+            try:
+                if self.pg:
+                    self.con.cursor().executemany(sql, rows)
+                else:
+                    self.con.executemany(sql, rows)
+            except Exception:
+                if self._tx_depth:
+                    self._tx_failed = True
+                raise
+
     def _fetchall(self, sql: str, params: Optional[Sequence[Any]] = None) -> list:
         with self._lock:
             return self._execute(sql, params).fetchall()
@@ -346,15 +361,6 @@ class SentinelStore:
                 data       JSON NOT NULL
             )
             """,
-            # 6. resolutions
-            """
-            CREATE TABLE IF NOT EXISTS resolutions (
-                incident_id VARCHAR NOT NULL PRIMARY KEY,
-                decision    VARCHAR NOT NULL,
-                reason      VARCHAR NOT NULL,
-                data        JSON NOT NULL
-            )
-            """,
             # 7. outcomes
             """
             CREATE TABLE IF NOT EXISTS outcomes (
@@ -363,7 +369,7 @@ class SentinelStore:
                 data        JSON NOT NULL
             )
             """,
-            # 6b. resolution_log — full decision history (replaces one-row `resolutions`)
+            # 6. resolution_log — full decision history (replaced the one-row `resolutions`, which old stores keep)
             """
             CREATE TABLE IF NOT EXISTS resolution_log (
                 resolution_id VARCHAR NOT NULL PRIMARY KEY,
@@ -1273,7 +1279,7 @@ def copy_store(src: str, dst: str) -> Dict[str, int]:
         counts: Dict[str, int] = {}
         with target.transaction():
             for table in sorted(_OWN_TABLES - {"sentinel_schema"}):
-                if not source._has_table(table):
+                if not source._has_table(table) or not target._has_table(table):
                     continue
                 columns = "SELECT column_name FROM information_schema.columns WHERE table_name = ? " \
                           "AND table_schema = current_schema() ORDER BY ordinal_position"
@@ -1285,9 +1291,9 @@ def copy_store(src: str, dst: str) -> Dict[str, int]:
                     at = cols.index("stages")
                     rows = [(*r[:at], json.dumps({**json.loads(r[at]), "kept": False}) if r[at] else r[at],
                              *r[at + 1:]) for r in rows]
-                for row in rows:
-                    target._execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})",
-                                    list(row))
+                insert = f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})"
+                for i in range(0, len(rows), 1000):
+                    target._executemany(insert, [list(r) for r in rows[i:i + 1000]])
                 counts[table] = len(rows)
         return counts
     finally:

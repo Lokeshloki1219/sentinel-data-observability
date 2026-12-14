@@ -253,6 +253,39 @@ def test_copy_a_duckdb_store_into_postgres(tmp_path, pg_url):
         copy_store(src, pg_url)
 
 
+def test_new_store_has_no_resolutions_table(store):
+    assert not store._has_table("resolutions")
+
+
+def test_old_store_keeps_resolutions_table(db):
+    s = SentinelStore(db)
+    s._execute("CREATE TABLE resolutions (incident_id VARCHAR NOT NULL PRIMARY KEY)")
+    s.close()
+    s = SentinelStore(db)
+    assert s._has_table("resolutions")
+    s.close()
+
+
+def test_copy_store_batches_and_skips_resolutions(tmp_path, db, monkeypatch):
+    s = SentinelStore(db)
+    s._execute("CREATE TABLE resolutions (incident_id VARCHAR NOT NULL PRIMARY KEY)")
+    s._execute("INSERT INTO resolutions VALUES ('old')")
+    s._executemany("INSERT INTO run_metrics (run_id, dataset, stage, ts_run, data) VALUES (?, ?, ?, ?, ?)",
+                   [[f"r{i}", "ds", "load", T0, "{}"] for i in range(2500)])
+    s.close()
+    calls = []
+    real = SentinelStore._executemany
+    monkeypatch.setattr(SentinelStore, "_executemany",
+                        lambda self, sql, rows: (calls.append((sql, len(rows))), real(self, sql, rows))[1])
+    dst = str(tmp_path / "copy.duckdb")
+    counts = copy_store(db, dst)
+    assert counts["run_metrics"] == 2500 and "resolutions" not in counts
+    assert [n for sql, n in calls if "INTO run_metrics" in sql] == [1000, 1000, 500]
+    t = SentinelStore(dst)
+    assert t._fetchall("SELECT COUNT(*) FROM run_metrics")[0][0] == 2500 and not t._has_table("resolutions")
+    t.close()
+
+
 def test_copy_refuses_a_missing_file(tmp_path, db):
     with pytest.raises(ValueError, match="no such file"):
         copy_store(str(tmp_path / "typo.duckdb"), db)
