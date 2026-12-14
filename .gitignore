@@ -35,3 +35,10 @@ task.md
 examples/*/dbt/target/
 examples/*/dbt/logs/
 examples/*/dbt/.user.yml
+
+# Website
+site/node_modules/
+site/dist/
+site/.astro/
+site/test-results/
+site/playwright-report/
