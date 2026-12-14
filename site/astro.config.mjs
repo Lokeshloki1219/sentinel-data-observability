@@ -1,6 +1,6 @@
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
-import react from "@astrojs/react";
+import preact from "@astrojs/preact";
 import starlightLinksValidator from "starlight-links-validator";
 
 // Code blocks that scroll sideways must be reachable by keyboard (axe: scrollable-region-focusable).
@@ -17,11 +17,22 @@ const focusableCode = {
   },
 };
 
+// client:onscreen: like client:visible, but still hydrates where IntersectionObserver is missing.
+const onscreen = {
+  name: "client-onscreen",
+  hooks: {
+    "astro:config:setup": ({ addClientDirective }) =>
+      addClientDirective({ name: "onscreen", entrypoint: new URL("./src/directives/onscreen.js", import.meta.url) }),
+  },
+};
+
 export default defineConfig({
   site: "https://lokeshloki1219.github.io",
   base: "/sentinel-data-observability",
   integrations: [
-    react(),
+    // Preact with React compatibility: the card is written against React's API at a fraction of its size.
+    preact({ compat: true }),
+    onscreen,
     starlight({
       title: "Sentinel",
       customCss: ["../design/tokens.css", "./src/styles/starlight.css"],

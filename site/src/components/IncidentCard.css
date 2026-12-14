@@ -1,0 +1,107 @@
+/* IncidentCard.tsx. Plain CSS (React has no scoped styles); every class starts with sn-card. */
+.sn-card {
+  max-width: 40rem;
+  margin-top: var(--sn-space-5);
+  padding: var(--sn-space-5);
+  background: var(--sn-surface);
+  border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  border-radius: var(--sn-radius);
+}
+.sn-card p,
+.sn-card h3 {
+  margin: var(--sn-space-2) 0 0;
+}
+.sn-card h3 {
+  margin-top: var(--sn-space-3);
+  font-size: 1.2rem;
+}
+.sn-card code {
+  font-size: 0.95em;
+}
+.sn-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sn-space-3);
+}
+.sn-card-top p {
+  margin: 0;
+}
+.sn-card-muted {
+  color: var(--sn-text-muted);
+}
+.sn-card-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sn-space-1);
+  padding: 0 var(--sn-space-2);
+  border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  border-radius: 999px;
+}
+.sn-card-chip svg {
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.sn-sev-critical {
+  fill: var(--sn-sev-critical);
+  stroke: var(--sn-sev-critical);
+}
+.sn-sev-high {
+  fill: var(--sn-sev-high);
+  stroke: var(--sn-sev-high);
+}
+.sn-sev-medium {
+  fill: var(--sn-sev-medium);
+  stroke: var(--sn-sev-medium);
+}
+.sn-sev-low {
+  fill: none;
+  stroke: var(--sn-sev-low);
+}
+.sn-card-fix {
+  padding-top: var(--sn-space-3);
+  margin-top: var(--sn-space-4) !important;
+  border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+}
+.sn-card-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sn-space-2);
+  margin-top: var(--sn-space-4);
+}
+.sn-card-choices button {
+  min-height: 2.75rem;
+  padding: 0 var(--sn-space-4);
+  font: inherit;
+  font-weight: 700;
+  color: var(--sn-text);
+  background: var(--sn-surface);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  cursor: pointer;
+  transition: background-color var(--sn-motion-fast) var(--sn-ease);
+}
+.sn-card-choices button:hover {
+  background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+}
+.sn-card-choices .primary {
+  color: var(--sn-bg);
+  background: var(--sn-accent);
+  border-color: var(--sn-accent);
+}
+.sn-card-choices .primary:hover {
+  background: color-mix(in srgb, var(--sn-accent) 88%, var(--sn-text));
+}
+.sn-card-said {
+  display: grid;
+  margin-top: var(--sn-space-3);
+}
+.sn-card-said > p {
+  grid-area: 1 / 1;
+  margin: 0;
+}
+.sn-card-sizer {
+  visibility: hidden;
+}

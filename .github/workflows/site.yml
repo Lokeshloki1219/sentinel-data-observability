@@ -25,6 +25,8 @@ jobs:
         working-directory: site
       - run: npm run build
         working-directory: site
+      - run: npm run budget
+        working-directory: site
       - run: npx playwright install --with-deps chromium
         working-directory: site
       - run: npm test

@@ -3,6 +3,9 @@ import Front from "../layouts/Front.astro";
 import Catches from "../components/Catches.astro";
 import Loop from "../components/Loop.astro";
 import InstallTabs from "../components/InstallTabs.astro";
+import MetricChart from "../components/MetricChart.astro";
+import IncidentCard from "../components/IncidentCard.tsx";
+import incident from "../data/sample-incident.json";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const pitch =
@@ -20,6 +23,14 @@ const pitch =
   </div>
 
   <Loop slot="loop" />
+
+  <MetricChart slot="chart" />
+
+  <section slot="card" aria-labelledby="card-heading">
+    <h2 id="card-heading">Decide on an incident</h2>
+    <p class="lead">This is the card Sentinel opens for that run. Choose what to do, and see what would happen.</p>
+    <IncidentCard client:onscreen incident={incident} />
+  </section>
 
   <Catches />
 

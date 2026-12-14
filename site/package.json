@@ -6,21 +6,19 @@
   "scripts": {
     "build": "astro build",
     "preview": "astro preview",
-    "test": "playwright test"
+    "test": "playwright test",
+    "budget": "node scripts/js-budget.mjs"
   },
   "dependencies": {
-    "@astrojs/react": "^7.1.10",
+    "@astrojs/preact": "^6.1.7",
     "@astrojs/starlight": "^0.43.3",
     "astro": "^7.5.1",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
+    "preact": "^11.3.0",
     "starlight-links-validator": "^0.27.2"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.66.0",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
     "typescript": "^7.0.2"
   }
 }
