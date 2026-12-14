@@ -1,6 +1,7 @@
 ---
 // The metric behind the loop's incident: rows reaching `cleaned` with a borough, one point per nightly
-// run, against the normal band. Drawn at build time; without JavaScript, under reduced motion or
+// run, against the normal band. Sentinel has no such metric: it records each run's row count (volume)
+// and borough's null rate, and the series is derived from them, as the note under the caption says. Drawn at build time; without JavaScript, under reduced motion or
 // without IntersectionObserver it shows in full. The script below only replays the drawing once, on view.
 // Text sits in HTML over the SVG, so it keeps its size at every width (the SVG stretches, the text doesn't).
 const runs: [string, number][] = [
@@ -47,6 +48,9 @@ const octagon = "M5.2 1.5h5.6l3.7 3.7v5.6l-3.7 3.7H5.2L1.5 10.8V5.2z";
     <figcaption>
       <span>Rows with a borough in <code>cleaned</code>, per nightly run</span>
       <span class="muted">Sample data</span>
+      <span class="note-line muted">
+        Derived from Sentinel’s row count and <code>borough</code> null rate: rows minus blank boroughs.
+      </span>
     </figcaption>
     <div class="frame">
       <div class="plot" data-plot>
@@ -157,6 +161,9 @@ const octagon = "M5.2 1.5h5.6l3.7 3.7v5.6l-3.7 3.7H5.2L1.5 10.8V5.2z";
   figcaption .muted {
     font-weight: 400;
     font-size: 0.833rem;
+  }
+  .note-line {
+    flex-basis: 100%;
   }
   /* Fixed height: the chart's space is reserved before anything draws (no layout shift). */
   .frame {
