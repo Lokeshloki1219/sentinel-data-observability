@@ -225,7 +225,8 @@ class SentinelStore:
         with self._lock:
             try:
                 if self.pg:
-                    self.con.cursor().executemany(sql, rows)
+                    with self.con.cursor() as cur:
+                        cur.executemany(sql, rows)
                 else:
                     self.con.executemany(sql, rows)
             except Exception:

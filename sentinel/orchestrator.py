@@ -147,7 +147,7 @@ def process_run(
     2. With a reporter, each new incident's report is written outside any transaction (a DuckDB
        file is let go meanwhile), then stored by :func:`_apply_report`. A failed report never
        removes the saved incident.
-    3. Slack posts, after the commit.
+    3. Slack posts, after the commit (also when the store can't be reopened after phase 2).
 
     Called inside an outer transaction (a rerun from an approval), nothing is released and
     phases 2-3 run inside it.
@@ -161,23 +161,35 @@ def process_run(
         if nested:
             results = [_generate(reporter, inc) for inc, _, _ in pending]
         else:
-            with store.released(wait_seconds=60):  # Airflow callers wait as long to open the store
-                results = [_generate(reporter, inc) for inc, _, _ in pending]
+            try:  # the run is committed: this process must get back in, so wait longer than open() does
+                with store.released(wait_seconds=300):
+                    results = [_generate(reporter, inc) for inc, _, _ in pending]
+            except Exception:  # _generate catches the reporter's errors: this is the release or reconnect
+                # A retry of this delivery is "already recorded", so this is the incidents' only alert.
+                logger.error("Could not reopen the store after the reports; incidents %s stay saved without "
+                             "them; posting Slack with the rules-only severity",
+                             [inc.incident_id for inc in incidents])
+                _post_to_slack(incidents, slack_webhook)
+                raise
         with store.transaction():  # pending holds every new incident, in order
             incidents = [_apply_report(inc.incident_id, report, valid, store=store, intent=intent,
                                        allowed_stages=allowed, kept_stages=kept)
                          for (inc, allowed, kept), (report, valid) in zip(pending, results)]
 
+    _post_to_slack(incidents, slack_webhook)
+    return incidents
+
+
+def _post_to_slack(incidents: List[Incident], slack_webhook: str) -> None:
     if slack_webhook:  # high/critical only (no-op for low severity)
         for incident in incidents:
             try:
                 send_incident_to_slack(incident, slack_webhook)
             except Exception:
                 logger.exception("Slack routing failed for incident %s", incident.incident_id)
-    return incidents
 
 
-def _generate(reporter: Reporter, incident: Incident):
+def _generate(reporter: Reporter, incident: Incident) -> Tuple[Optional[ReasoningOutput], bool]:
     """The reporter's ``(report, valid)``; an exception (network, rate limit) is an invalid report."""
     try:
         return reporter.generate_report(incident.context_used)

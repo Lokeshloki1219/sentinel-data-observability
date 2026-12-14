@@ -66,6 +66,8 @@ def _process_resolution(resolution: Resolution, incident: Incident, store, memor
     if stored is not None and stored.status != incident.status:  # e.g. another session acted on it
         raise StaleIncident(f"Incident {incident.incident_id} is now `{stored.status.value}`; "
                             f"reload it before deciding.")
+    if stored is not None:  # a report stored after the caller's copy was read (status still open) stays
+        incident.report = stored.report
     incident.resolution = resolution
     store.save_resolution(resolution)
 
