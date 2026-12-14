@@ -87,6 +87,7 @@ from sentinel.schemas import (  # noqa: E402
     SeverityLevel,
     SuggestedAction,
 )
+from tests.test_store_backends import db, pg_url  # noqa: E402, F401  (the two-database fixtures)
 
 
 class FakeReporter:
@@ -118,11 +119,24 @@ def _faulty(store, intent, **kw):
     return process_run(run_pipeline(6, fault, num_rows=2000), store, intent, auto_resolve=False, **kw)
 
 
-@pytest.fixture
-def file_store(tmp_path):
-    path = str(tmp_path / "sentinel.duckdb")
+def _opened(path):
     store = SentinelStore(path)
     _baseline(store, load_intent("transactions"))
+    return store, path
+
+
+@pytest.fixture
+def file_store(tmp_path):
+    """DuckDB only: what the release of the file does."""
+    store, path = _opened(str(tmp_path / "sentinel.duckdb"))
+    yield store, path
+    store.close()
+
+
+@pytest.fixture
+def any_store(db):  # noqa: F811
+    """A DuckDB file, and Postgres when SENTINEL_TEST_PG_URL is set."""
+    store, path = _opened(db)
     yield store, path
     store.close()
 
@@ -138,16 +152,16 @@ def test_report_written_outside_transaction(file_store):
         assert inc.status == IncidentStatus.awaiting_approval and inc.report is not None
 
 
-def test_report_exception_marks_report_invalid(file_store):
-    store, _ = file_store
+def test_report_exception_marks_report_invalid(any_store):
+    store, _ = any_store
     incs = _faulty(store, load_intent("transactions"), reporter=FakeReporter(store, error=RuntimeError("down")))
     assert incs
     for inc in incs:
         assert store.get_incident(inc.incident_id).status == IncidentStatus.report_invalid
 
 
-def test_decision_during_report_is_kept(file_store):
-    store, path = file_store
+def test_decision_during_report_is_kept(any_store):
+    store, path = any_store
 
     def snooze_all():
         other = SentinelStore(path)  # the file is free while the report is written
@@ -182,8 +196,8 @@ def test_slack_posts_after_commit(file_store, monkeypatch):
     assert incs and seen == [(0, True)] * len(incs)
 
 
-def test_rerun_inside_outer_transaction_does_not_release(file_store):
-    store, _ = file_store
+def test_rerun_inside_outer_transaction_does_not_release(any_store):
+    store, _ = any_store
     fake = FakeReporter(store)
     with store.transaction():
         incs = _faulty(store, load_intent("transactions"), reporter=fake)
@@ -193,8 +207,8 @@ def test_rerun_inside_outer_transaction_does_not_release(file_store):
         assert stored.report is not None and stored.status == IncidentStatus.awaiting_approval
 
 
-def test_audit_report_generated_has_severity(file_store):
-    store, _ = file_store
+def test_audit_report_generated_has_severity(any_store):
+    store, _ = any_store
     incs = _faulty(store, load_intent("transactions"), reporter=FakeReporter(store))
     assert incs
     rows = [r for r in store.get_audit_chain() if r["event"] == "report_generated"]
