@@ -147,29 +147,52 @@ class SentinelStore:
         else:
             if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
                 Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-            try:
-                self.con = duckdb.connect(db_path)
-            except duckdb.IOException as exc:
-                # DuckDB allows one writing process per file (e.g. the dashboard
-                # holds it while seed/eval scripts try to open it).
-                raise StoreBusy(
-                    f"Cannot open Sentinel DB '{db_path}'. If another process holds it, stop the "
-                    f"dashboard or the running script first. {exc}"
-                ) from exc
+            self.con = self._connect_file()
         self._init_tables()
+
+    def _connect_file(self):
+        try:
+            return duckdb.connect(self.db_path)
+        except duckdb.IOException as exc:
+            # DuckDB allows one writing process per file (e.g. the dashboard
+            # holds it while seed/eval scripts try to open it).
+            raise StoreBusy(
+                f"Cannot open Sentinel DB '{self.db_path}'. If another process holds it, stop the "
+                f"dashboard or the running script first. {exc}"
+            ) from exc
+
+    @staticmethod
+    def _wait_while_busy(connect, wait_seconds: float):
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                return connect()
+            except StoreBusy:  # a wrong address or password fails at once
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
 
     @classmethod
     def open(cls, db_path: str, wait_seconds: float = 5.0) -> "SentinelStore":
         """Open the store, waiting while another process (an Airflow task, a script) holds the file.
         DuckDB lets one process at a time open a file for writing."""
-        deadline = time.monotonic() + wait_seconds
-        while True:
+        return cls._wait_while_busy(lambda: cls(db_path), wait_seconds)
+
+    @contextmanager
+    def released(self, wait_seconds: float = 5.0):
+        """Let go of a DuckDB file for the block (a slow LLM call), so the dashboard and other
+        processes can use it; reconnect after, waiting like ``open``. No-op for ``:memory:`` and Postgres."""
+        if self._tx_depth:
+            raise RuntimeError("cannot release the store inside a transaction")
+        if self.pg or self.db_path == ":memory:":
+            yield
+            return
+        with self._lock:
+            self.con.close()
             try:
-                return cls(db_path)
-            except StoreBusy:  # a wrong address or password fails at once
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.25)
+                yield
+            finally:
+                self.con = self._wait_while_busy(self._connect_file, wait_seconds)
 
     def close(self) -> None:
         """Release the file, so another process can open it."""
