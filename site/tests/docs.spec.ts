@@ -37,3 +37,11 @@ test("no page fails axe", async ({ page }) => {
     expect(violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`), path).toEqual([]);
   }
 });
+
+test("docs pages with wide tables or code never scroll sideways at 320px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const path of ["guides/dbt", "reference/cli", "guides/airflow"]) {
+    await page.goto(`${BASE}/docs/${path}/`);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(320);
+  }
+});

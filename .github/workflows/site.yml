@@ -31,3 +31,5 @@ jobs:
         working-directory: site
       - run: npm test
         working-directory: site
+      - run: npm run lighthouse
+        working-directory: site

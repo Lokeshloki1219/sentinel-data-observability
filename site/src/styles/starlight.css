@@ -47,5 +47,17 @@
   width: 100%;
 }
 .sl-markdown-content :is(th, td) {
+  overflow-wrap: break-word; /* "anywhere" lets the auto table layout squeeze a column to one letter wide */
+}
+.sl-markdown-content :is(th, td) code {
   overflow-wrap: anywhere;
+}
+
+/* On a phone the words alone are wider than the screen, so there cells may break anywhere. */
+@media (max-width: 30rem) {
+  .sl-markdown-content :is(th, td) {
+    overflow-wrap: anywhere;
+    padding-inline: 0.25rem;
+    font-size: 0.8125rem;
+  }
 }
