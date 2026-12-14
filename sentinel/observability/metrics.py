@@ -90,6 +90,8 @@ def compute_metrics(
     for col in key_columns:
         if col in batch.columns and pd.api.types.is_numeric_dtype(batch[col]):
             series = batch[col].dropna()
+            if pd.api.types.is_bool_dtype(series):
+                series = series.astype(float)  # mean = share of true
             if len(series) == 0:
                 continue
             numeric_stats[col] = NumericStats(
