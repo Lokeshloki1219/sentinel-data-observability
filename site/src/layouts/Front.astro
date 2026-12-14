@@ -19,7 +19,11 @@ const github = "https://github.com/Lokeshloki1219/sentinel-data-observability";
     <meta name="description" content={description} />
     <!-- Before first paint, so the page never flashes the wrong theme. -->
     <script is:inline>
-      document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      // The docs' theme switch stores its choice here ("auto" or missing: follow the system).
+      let stored;
+      try { stored = localStorage.getItem("starlight-theme"); } catch {} // storage can be blocked
+      document.documentElement.dataset.theme =
+        stored === "dark" || stored === "light" ? stored : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     </script>
   </head>
   <body>

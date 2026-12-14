@@ -6,6 +6,7 @@ const PIP = "pip install sentinel-observability";
 const INSTALL_COMMANDS = [
   PIP,
   "git clone https://github.com/Lokeshloki1219/sentinel-data-observability",
+  "cd sentinel-data-observability/examples/nyc311_airflow_dbt",
   "docker compose up -d --build",
   "sentinel_airflow.observe(",
 ];
@@ -87,5 +88,25 @@ for (const colorScheme of ["light", "dark"] as const) {
       .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
       .analyze();
     expect(violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
+  });
+}
+
+test("front page follows the theme stored by the docs' switch", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.addInitScript(() => localStorage.setItem("starlight-theme", "dark"));
+  await page.goto(`${BASE}/`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
+// Starlight stores "" for "auto".
+for (const stored of ["", null]) {
+  test(`stored theme ${stored === null ? "missing" : "auto"} follows the system`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.addInitScript((value) => {
+      if (value === null) localStorage.removeItem("starlight-theme");
+      else localStorage.setItem("starlight-theme", value);
+    }, stored);
+    await page.goto(`${BASE}/`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   });
 }
