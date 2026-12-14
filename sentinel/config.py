@@ -44,6 +44,9 @@ class Config:
 
     # dbt models are read whole into pandas: a model over either cap is skipped (a low "too large"
     # warning on it), so the rest of the run is still recorded.
+    # observe-dbt's warehouse when --warehouse is left out: a URL with a password belongs here,
+    # not on the command line (shell history, the process list and task logs keep that).
+    WAREHOUSE_URL: str = os.getenv("SENTINEL_WAREHOUSE_URL", "")
     DBT_MAX_ROWS: int = int(os.getenv("SENTINEL_DBT_MAX_ROWS", "5000000"))
     BIGQUERY_MAX_BYTES: int = int(os.getenv("SENTINEL_BIGQUERY_MAX_BYTES", str(10 * 10**9)))
 

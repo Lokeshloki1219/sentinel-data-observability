@@ -157,3 +157,22 @@ def test_observe_dbt_command_takes_the_day_in_the_contracts_time_zone(warehouse,
     store.con.close()
     with pytest.raises(SystemExit):  # a time without an offset is ambiguous
         cli.main([*args, "--period-end", "2026-12-02T00:00:00"])
+
+
+def test_observe_dbt_command_reads_the_warehouse_from_the_environment(warehouse, tmp_path, monkeypatch):
+    """A URL with a password stays off the command line (shell history, process list, task logs)."""
+    import sentinel.memory.store as memory
+    from sentinel.config import config
+
+    monkeypatch.setattr(config, "DB_URL", str(tmp_path / "sentinel.duckdb"))
+    monkeypatch.setattr(config, "SLACK_WEBHOOK_URL", "")
+    monkeypatch.setattr(memory, "chromadb", None)
+    contract = tmp_path / "nyc311_dbt.yaml"
+    contract.write_text("dataset: nyc311_dbt\nowner: t\n", encoding="utf-8")
+    args = ["observe-dbt", "--contract", str(contract), "--target", str(FIXTURES / "pass"),
+            "--day", "2026-12-01", "--dbt-exit", "0"]
+    monkeypatch.setattr(config, "WAREHOUSE_URL", "")
+    with pytest.raises(SystemExit):  # neither given
+        cli.main(args)
+    monkeypatch.setattr(config, "WAREHOUSE_URL", str(warehouse))
+    assert cli.main(args) == 0
