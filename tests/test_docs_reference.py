@@ -50,12 +50,18 @@ def commands_of_cli() -> set[str]:
 def test_every_setting_is_documented():
     page = (REF / "settings.md").read_text(encoding="utf-8")
     documented = set(re.findall(r"^\|\s*`([^`]+)`\s*\|", page, re.M))  # first cell of a table row
-    missing = sorted(settings_read_by_package() - documented)
+    scanned = settings_read_by_package()
+    assert scanned, "scan found no settings"
+    assert documented, "settings.md has no table rows"
+    missing = sorted(scanned - documented)
     assert not missing, f"settings missing from reference/settings.md: {missing}"
 
 
 def test_every_command_is_documented():
     page = (REF / "cli.md").read_text(encoding="utf-8")
     documented = set(re.findall(r"^## sentinel (\S+)\s*$", page, re.M))
-    missing = sorted(commands_of_cli() - documented)
+    scanned = commands_of_cli()
+    assert scanned, "scan found no commands"
+    assert documented, "cli.md has no sentinel headings"
+    missing = sorted(scanned - documented)
     assert not missing, f"commands missing from reference/cli.md: {missing}"
