@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -130,12 +130,72 @@ def observe_run(
     return process_run(manifest, store, intent, **kwargs)
 
 
-def process_run(manifest: Dict[str, Any], store, *args, **kwargs) -> List[Incident]:
-    """:func:`_process_run` as one transaction: a run that stops part-way leaves no metrics,
-    rows, incidents or audit entries behind, so its retry starts clean. (Slack messages and
-    memory records already written are not undone.)"""
+def process_run(
+    manifest: Dict[str, Any],
+    store,
+    intent: IntentConfig,
+    memory_store=None,
+    reporter: Optional[Reporter] = None,
+    slack_webhook: str = "",
+    auto_resolve: bool = True,
+) -> List[Incident]:
+    """Process one run in three phases (see :func:`_process_run` for the parameters):
+
+    1. :func:`_process_run` as one transaction: a run that stops part-way leaves no metrics,
+       rows, incidents or audit entries behind, so its retry starts clean. New incidents are
+       saved ``open`` with no report. (Memory records already written are not undone.)
+    2. With a reporter, each new incident's report is written outside any transaction (a DuckDB
+       file is let go meanwhile), then stored by :func:`_apply_report`. A failed report never
+       removes the saved incident.
+    3. Slack posts, after the commit (also when the store can't be reopened after phase 2).
+
+    Called inside an outer transaction (a rerun from an approval), nothing is released and
+    phases 2-3 run inside it.
+    """
+    nested = store._tx_depth > 0
     with store.transaction():
-        return _process_run(manifest, store, *args, **kwargs)
+        incidents, pending = _process_run(manifest, store, intent, memory_store, reporter,
+                                          slack_webhook, auto_resolve)
+
+    if reporter is not None and pending:
+        if nested:
+            results = [_generate(reporter, inc) for inc, _, _ in pending]
+        else:
+            try:  # the run is committed: this process must get back in, so wait longer than open() does
+                with store.released(wait_seconds=300):
+                    results = [_generate(reporter, inc) for inc, _, _ in pending]
+            except Exception:  # _generate catches the reporter's errors: this is the release or reconnect
+                # A retry of this delivery is "already recorded", so this is the incidents' only alert.
+                logger.error("Could not reopen the store after the reports; incidents %s stay saved without "
+                             "them; posting Slack with the rules-only severity",
+                             [inc.incident_id for inc in incidents])
+                _post_to_slack(incidents, slack_webhook)
+                raise
+        with store.transaction():  # pending holds every new incident, in order
+            incidents = [_apply_report(inc.incident_id, report, valid, store=store, intent=intent,
+                                       allowed_stages=allowed, kept_stages=kept)
+                         for (inc, allowed, kept), (report, valid) in zip(pending, results)]
+
+    _post_to_slack(incidents, slack_webhook)
+    return incidents
+
+
+def _post_to_slack(incidents: List[Incident], slack_webhook: str) -> None:
+    if slack_webhook:  # high/critical only (no-op for low severity)
+        for incident in incidents:
+            try:
+                send_incident_to_slack(incident, slack_webhook)
+            except Exception:
+                logger.exception("Slack routing failed for incident %s", incident.incident_id)
+
+
+def _generate(reporter: Reporter, incident: Incident) -> Tuple[Optional[ReasoningOutput], bool]:
+    """The reporter's ``(report, valid)``; an exception (network, rate limit) is an invalid report."""
+    try:
+        return reporter.generate_report(incident.context_used)
+    except Exception:
+        logger.exception("Report generation failed for incident %s", incident.incident_id)
+        return None, False
 
 
 def _process_run(
@@ -146,8 +206,8 @@ def _process_run(
     reporter: Optional[Reporter] = None,
     slack_webhook: str = "",
     auto_resolve: bool = True,
-) -> List[Incident]:
-    """Process one completed pipeline run end-to-end (spec §10).
+) -> Tuple[List[Incident], List[tuple]]:
+    """Process one completed pipeline run (spec §10), up to saving its incidents.
 
     Parameters
     ----------
@@ -160,19 +220,20 @@ def _process_run(
     memory_store:
         Optional :class:`~sentinel.memory.store.MemoryStore` for retrieval/writing.
     reporter:
-        Optional :class:`~sentinel.reasoning.reporter.Reporter`.  When ``None`` the
-        LLM is skipped and incidents carry a rules-only severity with no
-        report (useful for fast, offline evaluation).
+        Optional :class:`~sentinel.reasoning.reporter.Reporter`, used by :func:`process_run`
+        after this returns.  When ``None`` the LLM is skipped and incidents carry a
+        rules-only severity with no report (useful for fast, offline evaluation).
     slack_webhook:
-        Slack incoming-webhook URL; high/critical incidents are routed here.
+        Slack incoming-webhook URL; :func:`process_run` routes high/critical incidents here.
     auto_resolve:
         When ``True`` (default) the auto-resolution detector runs after the
         cycle.
 
     Returns
     -------
-    list[Incident]
-        The incidents created during this cycle.
+    (incidents, pending)
+        The incidents created during this cycle (saved ``open``, no report), and for each one
+        ``(incident, allowed_stages, kept_stages)`` for :func:`_apply_report`.
     """
     run_id: str = manifest["run_id"]
     dataset = intent.dataset
@@ -192,7 +253,7 @@ def _process_run(
                             stages={"data": data_stages, "signals": jobs, "kept": keep_rows}):
         logger.info("Delivery %s for %s at %s is already recorded; nothing to do",
                     manifest.get("delivery_id"), dataset, reference_now.isoformat())
-        return []
+        return [], []
 
     # A delivered run of a later period is stored: this one is a backfill (or a late day).
     backfill = not probe and store.has_period(dataset, reference_now)
@@ -285,6 +346,7 @@ def _process_run(
     # ── 3. Reason + create incidents (one per run) ──────────────────────────
     open_by_key = _open_incident_index(store, dataset, run_id) if all_anomalies else {}
     incidents: List[Incident] = []
+    pending: List[tuple] = []
     for group in group_related(all_anomalies, stage_order):
         # A symptom already tracked by an open incident is attached to it —
         # a sustained fault must not open a new incident (and LLM call) per run.
@@ -292,18 +354,11 @@ def _process_run(
         if not group:
             continue
         incident = _build_incident(
-            group, dataset, run_id, reference_now, store, intent, memory_store, reporter,
-            current=current, allowed_stages=data_stages + jobs, kept_stages=kept,
-            pipeline_version=manifest.get("pipeline_version", ""),
+            group, dataset, run_id, reference_now, store, intent, memory_store,
+            current=current, pipeline_version=manifest.get("pipeline_version", ""),
         )
         incidents.append(incident)
-
-        # Route high/critical to Slack (no-op if webhook unset / low severity).
-        if slack_webhook:
-            try:
-                send_incident_to_slack(incident, slack_webhook)
-            except Exception:
-                logger.exception("Slack routing failed for incident %s", incident.incident_id)
+        pending.append((incident, data_stages + jobs, kept))
 
     # ── 4. Auto-resolution sweep ────────────────────────────────────────────
     if auto_resolve:
@@ -314,7 +369,7 @@ def _process_run(
         except Exception:
             logger.exception("Auto-resolution sweep failed")
 
-    return incidents
+    return incidents, pending
 
 
 def _stage_order(data_stages: List[str], signals) -> List[str]:
@@ -441,13 +496,10 @@ def _build_incident(
     store,
     intent: IntentConfig,
     memory_store,
-    reporter: Optional[Reporter],
     current: Optional[Dict[str, Any]] = None,
-    allowed_stages: Optional[List[str]] = None,
     pipeline_version: str = "",
-    kept_stages: frozenset = frozenset(),
 ) -> Incident:
-    """Assemble context, run reasoning, and persist one incident (spec §10)."""
+    """Assemble context and persist one incident, ``open`` with no report (spec §10)."""
     primary = group[0]
     stage = primary.stage
 
@@ -479,31 +531,6 @@ def _build_incident(
         code_version=pipeline_version,
     )
 
-    report: Optional[ReasoningOutput] = None
-    status = IncidentStatus.open
-    target_rewrite: Optional[Dict[str, str]] = None
-
-    if reporter is not None:
-        report, valid = reporter.generate_report(ctx)
-        if not valid:
-            # Spec §7.6/§9: invalid LLM output → report_invalid + rules-only severity.
-            status = IncidentStatus.report_invalid
-            logger.warning("Incident for %s/%s marked report_invalid", dataset, stage)
-        elif report is not None:
-            # Trust boundary: the LLM's free-text target later names a warehouse
-            # table, so only a known pipeline stage may survive.
-            allowed = set(allowed_stages if allowed_stages is not None else [stage])
-            action = report.suggested_action
-            if action.type not in _NON_ACTIONABLE and action.target not in allowed:
-                # A check's stage need not be one of the run's: then no action can target it.
-                to = stage if stage in allowed else None
-                target_rewrite = {"from": action.target[:200], "to": to or "manual"}
-                action.target = stage
-                if to is None:
-                    action.type = ActionType.manual
-                logger.warning("LLM action target %r not a pipeline stage; using %r",
-                               target_rewrite["from"], target_rewrite["to"])
-
     incident = Incident(
         incident_id=uuid.uuid4().hex[:12],
         created_at=reference_now,
@@ -512,19 +539,67 @@ def _build_incident(
         run_id=run_id,
         anomalies=group,
         context_used=ctx,
-        report=report,
-        status=status,
+        status=IncidentStatus.open,
     )
+    store.save_incident(incident)
+    log_event(
+        store,
+        event=AuditEvent.incident_created,
+        incident_id=incident.incident_id,
+        detail={
+            "anomaly_count": len(group),
+            "anomaly_ids": [a.anomaly_id for a in group],
+            "severity": max_severity(group).value,
+            "status": incident.status.value,
+        },
+    )
+    return incident
 
-    # ── Gate evaluation ─────────────────────────────────────────────────────
-    if report is not None and status != IncidentStatus.report_invalid:
+
+def _apply_report(
+    incident_id: str,
+    report: Optional[ReasoningOutput],
+    valid: bool,
+    *,
+    store,
+    intent: IntentConfig,
+    allowed_stages: List[str],
+    kept_stages,
+) -> Incident:
+    """Store one incident's report. Its status and gate change only while it is still ``open``
+    with no report: a decision made while the report was being written stands."""
+    incident = store.get_incident(incident_id)
+    undecided = incident.status == IncidentStatus.open and incident.report is None
+    stage = incident.stage
+    target_rewrite: Optional[Dict[str, str]] = None
+
+    if valid and report is not None:
+        # Trust boundary: the LLM's free-text target later names a warehouse
+        # table, so only a known pipeline stage may survive.
+        allowed = set(allowed_stages)
+        action = report.suggested_action
+        if action.type not in _NON_ACTIONABLE and action.target not in allowed:
+            # A check's stage need not be one of the run's: then no action can target it.
+            to = stage if stage in allowed else None
+            target_rewrite = {"from": action.target[:200], "to": to or "manual"}
+            action.target = stage
+            if to is None:
+                action.type = ActionType.manual
+            logger.warning("LLM action target %r not a pipeline stage; using %r",
+                           target_rewrite["from"], target_rewrite["to"])
+
+    if report is not None:
+        incident.report = report
+    if undecided and not valid:
+        # Spec §7.6/§9: invalid LLM output → report_invalid + rules-only severity.
+        incident.status = IncidentStatus.report_invalid
+        logger.warning("Incident for %s/%s marked report_invalid", incident.dataset, stage)
+    elif undecided and report is not None:  # gate evaluation
         action = report.suggested_action
         # The target's rows weren't stored (none kept, empty, or not insertable): a quarantine
         # has nothing to act on, so it stays a diagnosis.
         no_rows = action.type == ActionType.quarantine_batch and action.target not in kept_stages
-        if action.type in _NON_ACTIONABLE or is_blocked(action.type) or no_rows:
-            incident.status = IncidentStatus.open  # report-only, no action proposed
-        else:
+        if action.type not in _NON_ACTIONABLE and not is_blocked(action.type) and not no_rows:
             action_def = get_action(action.type)
             if action_def is not None:
                 gate = evaluate_gate(action_def, intent.criticality)
@@ -534,26 +609,20 @@ def _build_incident(
                     detail={"action": action.type.value, "gate": gate.value},
                 )
                 incident.status = IncidentStatus.awaiting_approval
+        # otherwise report-only: no action proposed, it stays open
 
-    store.save_incident(incident)
-    log_event(
-        store,
-        event=AuditEvent.incident_created,
-        incident_id=incident.incident_id,
-        detail={
-            "anomaly_count": len(group),
-            "anomaly_ids": [a.anomaly_id for a in group],
-            "severity": (report.severity.value if report else max_severity(group).value),
-            "status": incident.status.value,
-            **({"llm_target_rewritten": target_rewrite} if target_rewrite else {}),
-        },
-    )
+    store.update_incident(incident)
     if report is not None:
         log_event(
             store,
             event=AuditEvent.report_generated,
             incident_id=incident.incident_id,
-            detail={"caused_by": report.caused_by.value, "confidence": report.confidence},
+            detail={
+                "caused_by": report.caused_by.value,
+                "confidence": report.confidence,
+                "severity": report.severity.value,
+                "status_after": incident.status.value,
+                **({"llm_target_rewritten": target_rewrite} if target_rewrite else {}),
+            },
         )
-
     return incident

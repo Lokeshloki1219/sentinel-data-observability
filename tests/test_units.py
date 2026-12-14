@@ -319,3 +319,34 @@ def test_a_same_named_table_in_another_schema_is_not_a_stage_table():
     with s.transaction():  # the read must not fail (DuckDB 2 would abort the transaction)
         assert s.get_batch("orders", "r1").empty
         assert s.count_batch_rows("orders", "r1") == 0
+
+
+# ── Boolean key columns ──────────────────────────────────────────────────
+
+def _bool_stats(series):
+    import pandas as pd
+
+    from sentinel.observability.metrics import compute_metrics
+
+    m = compute_metrics("r1", "d", "s", pd.DataFrame({"flag": series}), ["flag"])
+    return m.numeric_stats.get("flag")
+
+
+def test_bool_key_column_mean_is_share_true():
+    import pandas as pd
+
+    st = _bool_stats(pd.Series([True, True, False, True]))
+    assert (st.mean, st.min, st.max) == (0.75, 0.0, 1.0)
+
+
+def test_nullable_bool_ignores_missing():
+    import pandas as pd
+
+    st = _bool_stats(pd.Series([True, None, False, True], dtype="boolean"))
+    assert st.mean == 2 / 3
+
+
+def test_all_missing_bool_has_no_stats():
+    import pandas as pd
+
+    assert _bool_stats(pd.Series([None, None], dtype="boolean")) is None

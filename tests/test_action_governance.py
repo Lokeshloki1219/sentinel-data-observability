@@ -87,6 +87,21 @@ def test_gate_and_suppression():
     print(f"  not_a_problem -> suppressed, {len(rules)} rule(s) created")
 
 
+def test_not_a_problem_does_not_list_all_incidents(monkeypatch):
+    store = SentinelStore(":memory:")
+    memory = MemoryStore("data/test_chroma_ext")
+    incident, run_id = _seed_incident(store, memory, load_intent("transactions"))
+
+    def boom(*a, **k):
+        raise AssertionError("list_incidents must not be called")
+    monkeypatch.setattr(store, "list_incidents", boom)
+    updated = process_resolution(Resolution(incident_id=incident.incident_id, decision=DecisionType.rejected,
+                                            reason=ReasonCode.not_a_problem), incident, store, memory)
+    assert updated.status == IncidentStatus.suppressed
+    assert store.get_active_suppressions("transactions")
+    assert all(ok for (ok,) in store._fetchall("SELECT baseline_ok FROM run_metrics WHERE run_id = ?", [run_id]))
+
+
 def test_debounce_requires_two_runs():
     """A low/medium anomaly must persist 2 consecutive runs before escalating."""
     store = SentinelStore(":memory:")

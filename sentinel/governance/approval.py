@@ -66,6 +66,8 @@ def _process_resolution(resolution: Resolution, incident: Incident, store, memor
     if stored is not None and stored.status != incident.status:  # e.g. another session acted on it
         raise StaleIncident(f"Incident {incident.incident_id} is now `{stored.status.value}`; "
                             f"reload it before deciding.")
+    if stored is not None:  # a report stored after the caller's copy was read (status still open) stays
+        incident.report = stored.report
     incident.resolution = resolution
     store.save_resolution(resolution)
 
@@ -220,7 +222,8 @@ def _route_rejection(
         # The pattern is accepted as normal: let these runs back into the baseline, unless
         # another incident still holds a (non-contract) symptom on the same run and stage.
         from sentinel.orchestrator import _CONTRACT_CHECKS  # lazy: orchestrator imports governance
-        held = {(a.run_id, a.stage) for other in store.list_incidents(100_000)
+        held = {(a.run_id, a.stage) for run_id in {a.run_id for a in incident.anomalies}
+                for other in store.get_incidents_with_run(run_id)
                 if other.incident_id != incident.incident_id and other.status != IncidentStatus.suppressed
                 for a in other.anomalies if a.check_type not in _CONTRACT_CHECKS}
         for run_id, stage in {(a.run_id, a.stage) for a in incident.anomalies} - held:

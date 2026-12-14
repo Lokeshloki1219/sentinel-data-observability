@@ -147,29 +147,52 @@ class SentinelStore:
         else:
             if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
                 Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-            try:
-                self.con = duckdb.connect(db_path)
-            except duckdb.IOException as exc:
-                # DuckDB allows one writing process per file (e.g. the dashboard
-                # holds it while seed/eval scripts try to open it).
-                raise StoreBusy(
-                    f"Cannot open Sentinel DB '{db_path}'. If another process holds it, stop the "
-                    f"dashboard or the running script first. {exc}"
-                ) from exc
+            self.con = self._connect_file()
         self._init_tables()
+
+    def _connect_file(self):
+        try:
+            return duckdb.connect(self.db_path)
+        except duckdb.IOException as exc:
+            # DuckDB allows one writing process per file (e.g. the dashboard
+            # holds it while seed/eval scripts try to open it).
+            raise StoreBusy(
+                f"Cannot open Sentinel DB '{self.db_path}'. If another process holds it, stop the "
+                f"dashboard or the running script first. {exc}"
+            ) from exc
+
+    @staticmethod
+    def _wait_while_busy(connect, wait_seconds: float):
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                return connect()
+            except StoreBusy:  # a wrong address or password fails at once
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
 
     @classmethod
     def open(cls, db_path: str, wait_seconds: float = 5.0) -> "SentinelStore":
         """Open the store, waiting while another process (an Airflow task, a script) holds the file.
         DuckDB lets one process at a time open a file for writing."""
-        deadline = time.monotonic() + wait_seconds
-        while True:
+        return cls._wait_while_busy(lambda: cls(db_path), wait_seconds)
+
+    @contextmanager
+    def released(self, wait_seconds: float = 5.0):
+        """Let go of a DuckDB file for the block (a slow LLM call), so the dashboard and other
+        processes can use it; reconnect after, waiting like ``open``. No-op for ``:memory:`` and Postgres."""
+        if self._tx_depth:
+            raise RuntimeError("cannot release the store inside a transaction")
+        if self.pg or self.db_path == ":memory:":
+            yield
+            return
+        with self._lock:
+            self.con.close()
             try:
-                return cls(db_path)
-            except StoreBusy:  # a wrong address or password fails at once
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.25)
+                yield
+            finally:
+                self.con = self._wait_while_busy(self._connect_file, wait_seconds)
 
     def close(self) -> None:
         """Release the file, so another process can open it."""
@@ -190,6 +213,22 @@ class SentinelStore:
         with self._lock:
             try:
                 return self.con.execute(sql, params) if params is not None else self.con.execute(sql)
+            except Exception:
+                if self._tx_depth:
+                    self._tx_failed = True
+                raise
+
+    def _executemany(self, sql: str, rows: List[Sequence[Any]]) -> None:
+        """Run one statement for many rows, with the same lock and failure rules as ``_execute``."""
+        if self.pg:
+            sql = sql.replace("%", "%%").replace("?", "%s")
+        with self._lock:
+            try:
+                if self.pg:
+                    with self.con.cursor() as cur:
+                        cur.executemany(sql, rows)
+                else:
+                    self.con.executemany(sql, rows)
             except Exception:
                 if self._tx_depth:
                     self._tx_failed = True
@@ -231,7 +270,7 @@ class SentinelStore:
             try:
                 if self.pg:  # other processes write too: one writer at a time (seq, attempts, audit chain)
                     # shortcut: one lock for all of Sentinel's writes, held for a whole run's transaction
-                    # (LLM report and Slack post included); runs of all datasets queue behind each other,
+                    # (the LLM report and Slack post come after it); runs of all datasets queue behind each other,
                     # split it per dataset if they wait too long.
                     self._execute("SELECT pg_advisory_xact_lock(?)", [_PG_LOCK])
                 yield
@@ -323,15 +362,6 @@ class SentinelStore:
                 data       JSON NOT NULL
             )
             """,
-            # 6. resolutions
-            """
-            CREATE TABLE IF NOT EXISTS resolutions (
-                incident_id VARCHAR NOT NULL PRIMARY KEY,
-                decision    VARCHAR NOT NULL,
-                reason      VARCHAR NOT NULL,
-                data        JSON NOT NULL
-            )
-            """,
             # 7. outcomes
             """
             CREATE TABLE IF NOT EXISTS outcomes (
@@ -340,7 +370,7 @@ class SentinelStore:
                 data        JSON NOT NULL
             )
             """,
-            # 6b. resolution_log — full decision history (replaces one-row `resolutions`)
+            # 6. resolution_log — full decision history (replaced the one-row `resolutions`, which old stores keep)
             """
             CREATE TABLE IF NOT EXISTS resolution_log (
                 resolution_id VARCHAR NOT NULL PRIMARY KEY,
@@ -1250,7 +1280,7 @@ def copy_store(src: str, dst: str) -> Dict[str, int]:
         counts: Dict[str, int] = {}
         with target.transaction():
             for table in sorted(_OWN_TABLES - {"sentinel_schema"}):
-                if not source._has_table(table):
+                if not source._has_table(table) or not target._has_table(table):
                     continue
                 columns = "SELECT column_name FROM information_schema.columns WHERE table_name = ? " \
                           "AND table_schema = current_schema() ORDER BY ordinal_position"
@@ -1262,9 +1292,9 @@ def copy_store(src: str, dst: str) -> Dict[str, int]:
                     at = cols.index("stages")
                     rows = [(*r[:at], json.dumps({**json.loads(r[at]), "kept": False}) if r[at] else r[at],
                              *r[at + 1:]) for r in rows]
-                for row in rows:
-                    target._execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})",
-                                    list(row))
+                insert = f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(cols))})"
+                for i in range(0, len(rows), 1000):
+                    target._executemany(insert, [list(r) for r in rows[i:i + 1000]])
                 counts[table] = len(rows)
         return counts
     finally:
