@@ -40,7 +40,7 @@ from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract, load_intent
 from sentinel.memory.store import MemoryStore
 from sentinel.observability.detection.engine import max_severity
-from sentinel.observability.store import SentinelStore
+from sentinel.observability.store import SentinelStore, StoreBusy
 from sentinel.orchestrator import process_run
 from sentinel.pipeline.faults import FaultSpec
 from sentinel.pipeline.flows import run_pipeline
@@ -306,7 +306,7 @@ def main():
     with _render_lock():
         try:
             store = SentinelStore.open(config.DB_URL)
-        except RuntimeError:
+        except StoreBusy:  # DuckDB's one-writer lock; any other error (e.g. a wrong password) shows
             st.info("Sentinel is recording a run. Refresh in a moment.")
             st.stop()
         try:

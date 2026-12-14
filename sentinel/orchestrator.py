@@ -109,6 +109,8 @@ def observe_run(
             raise ValueError(f"{what} names must be unique in a run: "
                              f"{sorted({n for n in names if names.count(n) > 1})}")
     if keep_rows:  # refuse up front: a stored-but-rowless delivery couldn't be retried
+        if store.pg:
+            raise ValueError("keep_rows needs a DuckDB store; on Postgres, rows stay in your own warehouse")
         for name in stages or {}:
             store._safe_table(name)
     intent = contract if isinstance(contract, IntentConfig) else load_intent(contract)
@@ -181,7 +183,7 @@ def _process_run(
     data_stages = list(manifest["batches"])
     stage_order = _stage_order(data_stages, signals.values())  # upstream jobs before what they feed
     jobs = [j for j in stage_order if j not in data_stages]  # jobs with no data stage
-    keep_rows = manifest.get("keep_rows", True)
+    keep_rows = manifest.get("keep_rows", True) and not store.pg  # Postgres keeps no rows: no quarantine
 
     # ── 0. Run identity: the store alone decides attempts (one transaction with the rest) ──
     if not store.record_run(run_id, dataset, reference_now, delivery_id=manifest.get("delivery_id"),
