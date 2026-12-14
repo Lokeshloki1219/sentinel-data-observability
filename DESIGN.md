@@ -1,0 +1,217 @@
+# Sentinel design system
+
+One system for the public website (`site/`) and the self-hosted web app. The values live in
+[`design/tokens.css`](design/tokens.css); this file says why they are what they are and how to use
+them. Change a colour here and in the tokens together, then run:
+
+```sh
+node design/check-contrast.mjs   # prints "contrast ok (light, dark)" or names each failing pair
+```
+
+## Direction: the gauge station
+
+Sentinel watches data the way a river gauging station watches water: it records a level every
+run, knows the normal band for this time of day, and raises a flag with a clear grade when the
+level leaves it. The visual world comes from that station's paperwork, not from a terminal or a
+control room: cool survey-film paper, blue-black ink, one blue recording line, a pale normal band,
+and graded warning marks that are shapes and words before they are colours.
+
+- **Thesis.** The record is the hero. Every page leads with the thing itself (a run's line and its
+  normal band, an incident and its evidence, a command that installs it), never a mood picture,
+  a stat strip or a card grid about it.
+- **Scene.** An on-call data engineer opens Sentinel from a page: at a desk in daylight most of the
+  time, in a dark room at 3 a.m. some of the time. So light is the default (`:root`) and dark
+  follows the system setting or the visitor's toggle; both themes are designed and checked, neither
+  is an automatic flip.
+- **Mode.** The front page persuades; the docs are read; the app is operated. They share one ink,
+  one type family and one spacing rhythm. The front page spends its boldness in one place, the
+  animated pipeline loop; the docs and app spend it on precision and calm.
+- **What it refuses.** The observability-dashboard look (near-black with neon), the SaaS kit (card
+  grids, gradients, eyebrows), and the editorial look (cream, serif, terracotta).
+
+## Anti-goals (never ship)
+
+Copied from the plan's Global Constraints; both the site and the app hold to these.
+
+- purple gradients
+- glows
+- floating blobs
+- emoji labels
+- a three-step trio
+- a grid of identical rounded icon cards
+- all-caps labels over headings
+- monospace micro-labels
+- arrows on every link
+- cream with terracotta
+- near-black with one acid accent
+
+Also from the spec: animation that only decorates or ignores "reduce motion"; text that waits on
+JavaScript or animation; motion longer than five seconds that cannot be paused.
+
+## Colour
+
+Strategy: **restrained**. Tinted neutrals carry the page; the blue accent marks actions, links,
+the current selection and Sentinel's own recording line, nothing else. Severity colours appear
+only where there is a severity. Values are hex; contrast is WCAG 2.x against `--sn-bg` unless noted.
+
+| Token | Role | Light | Dark |
+|---|---|---|---|
+| `--sn-bg` | page ground (survey film) | `#f3f6f7` | `#121a21` |
+| `--sn-surface` | panels, cards, code, chart plot | `#ffffff` | `#1a242d` |
+| `--sn-text` | body and headings | `#14212d` (15.1:1; 16.3 on surface) | `#e4eaef` (14.5; 13.0) |
+| `--sn-text-muted` | secondary text, captions, axis ticks | `#4b5966` (6.6; 7.2) | `#9aa7b3` (7.2; 6.4) |
+| `--sn-border` | control edges, table rules, input outlines | `#7a8794` (3.4) | `#64727f` (3.6) |
+| `--sn-accent` | links, primary buttons, selection, Sentinel's line | `#1f55c0` (6.2) | `#7ea2f2` (7.0) |
+| `--sn-focus` | focus ring | `#173e94` (9.0) | `#a9c1ff` (9.8) |
+
+Rules:
+
+- Text uses only `--sn-text` and `--sn-text-muted`. Values, labels and legends never take a series
+  or severity colour; a coloured mark beside them carries the identity.
+- Primary button: `--sn-bg` text on `--sn-accent` (6.2:1 light, 7.0:1 dark). Secondary button:
+  `--sn-text` on `--sn-surface` with a `--sn-border` edge.
+- Links are `--sn-accent` and underlined in running text (`text-underline-offset: 0.18em`).
+  No arrow glyphs after links.
+- Hairlines that only separate (not control edges) may be lighter:
+  `color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface))`.
+- Tints for selection, hover and the chart's normal band:
+  `color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface))`. No gradients.
+- Theme the browser surfaces too: `::selection` uses the accent tint, `accent-color` and
+  `caret-color` use `--sn-accent`.
+
+### Severity
+
+Severity is never colour alone. Each level has a fixed shape (drawn as inline SVG, one 1.5px stroke
+weight, filled with the colour) and its word, set in `--sn-text`. Each shape has its own
+silhouette, so the grade reads in greyscale, in print and in forced-colours mode. Ratios are on
+`--sn-bg` / `--sn-surface`.
+
+| Level | Shape | Word | Light | Dark |
+|---|---|---|---|---|
+| `--sn-sev-critical` | octagon (stop sign) | Critical | `#853125` (7.9 / 8.5) | `#dc7c7e` (6.1 / 5.4) |
+| `--sn-sev-high` | triangle | High | `#c77849` (3.1 / 3.4) | `#b65105` (3.5 / 3.1) |
+| `--sn-sev-medium` | diamond | Medium | `#786909` (5.1 / 5.5) | `#ab9e09` (6.4 / 5.7) |
+| `--sn-sev-low` | circle, outline only | Low | `#882baf` (6.4 / 7.0) | `#a773ef` (5.3 / 4.8) |
+| `--sn-ok` | check mark | OK / Resolved | `#0c9794` (3.3 / 3.6) | `#21adae` (6.4 / 5.7) |
+
+- Severity colours are reserved: never used for chart series, decoration or brand. `--sn-ok` and
+  `--sn-chart-3` are both teals; the check mark keeps a status from passing for a series.
+- In light, critical is the darkest mark (heaviest on paper); in dark it is among the brightest.
+  High and medium trade lightness between themes so all five stay apart for colour-blind readers;
+  the shape and word, not brightness, carry the ranking.
+- `--sn-sev-high` and light `--sn-ok` clear 3:1 with little margin: marks only, never text, and
+  never on a tint lower in contrast than `--sn-bg` / `--sn-surface`.
+
+### Chart series
+
+Six categorical slots in **fixed order**; assign by entity and never cycle or repaint when a
+filter changes the count. A seventh series folds into "Other".
+
+| Slot | Hue | Light | Dark |
+|---|---|---|---|
+| `--sn-chart-1` | blue (Sentinel's own metric) | `#2a64c8` (5.2) | `#5b8def` (5.4) |
+| `--sn-chart-2` | orange | `#c45a12` (4.0) | `#e07a3a` (5.9) |
+| `--sn-chart-3` | teal | `#00866f` (4.2) | `#1fae94` (6.3) |
+| `--sn-chart-4` | ochre | `#9a7300` (4.0) | `#c29316` (6.3) |
+| `--sn-chart-5` | magenta | `#c03c7a` (4.6) | `#e06aa0` (5.6) |
+| `--sn-chart-6` | green | `#4e7a12` (4.7) | `#6fae3a` (6.5) |
+
+Chart rules (from the `dataviz` method): one y-axis; 2px lines, markers at least 8px; recessive
+grid in the hairline colour; a legend for two or more series and direct labels for up to four;
+a table view or visible values for every chart. The metric chart's anomaly is marked by colour,
+shape and a text label. Scatter-like charts, where every series touches every other, use slots
+1 to 3 only.
+
+### Validation
+
+`dataviz`'s `validate_palette.js` (lightness band, chroma floor, CVD separation as OKLab ΔE×100
+under protan/deutan simulation, normal-vision floor, 3:1 contrast), run against `--sn-bg`:
+
+| Set | Light | Dark |
+|---|---|---|
+| chart 1–6, adjacent pairs | pass; worst CVD 9.9, normal 16.0 | pass; worst CVD 11.5, normal 18.5 |
+| chart 1–3, all pairs | pass; worst CVD 10.8, normal 19.3 | pass; worst CVD 12.4, normal 19.1 |
+| severity 4 + ok, all pairs | pass; worst CVD 9.1, normal 15.3 | pass; worst CVD 8.9, normal 15.5 |
+
+The dark sets were validated against `--sn-surface` as well as `--sn-bg` (the lighter dark ground
+is the harder one). `design/check-contrast.mjs` re-checks the WCAG ratios on every run (text
+≥ 4.5:1, and accent, focus, border, severity, ok and chart ≥ 3:1, each on both `--sn-bg` and
+`--sn-surface`) and that both dark blocks carry the same values.
+
+## Type
+
+One family, chosen for reading under stress: **Atkinson Hyperlegible Next** (body, headings,
+UI) and **Atkinson Hyperlegible Mono** (code, commands, identifiers), both by the Braille
+Institute under the SIL Open Font License. Its letterforms keep `Il1`, `O0` and `rn/m` apart,
+which matters when the text is a column name or a run id read at 3 a.m.
+
+- **Loading.** `tokens.css` names the families but declares no `@font-face`; each consumer
+  self-hosts the woff2 files (Latin subset, variable weight axis, `font-display: swap`) from the
+  official release. No font CDN. Until a file arrives, or if it never does, the system stack in
+  the token takes over, so the tokens work offline and in the app with no font files at all.
+- **Stacks.** Body/display: `"Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI",
+  Roboto, "Helvetica Neue", Arial, sans-serif`. Mono: `"Atkinson Hyperlegible Mono", ui-monospace,
+  SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace`.
+  `--sn-font-display` points at the body stack; headings differ by size and weight, not face.
+- **Scale.** rem, ratio 1.2: 0.833, 1, 1.2, 1.44, 1.728, 2.074rem. The app and docs stay on this
+  fixed scale. Only the front-page headline goes larger: `clamp(2.25rem, 1.6rem + 3vw, 3.5rem)`.
+- **Weights.** 400 body, 700 headings and buttons, 800 for the front-page headline only.
+  No italics for emphasis in headings; no single accented word in a headline.
+- **Setting.** Body 1rem / 1.6, measure 65–72ch. Headings line-height 1.15, tracking
+  `-0.01em` from 1.728rem up and `-0.02em` on the front-page headline; `text-wrap: balance` on
+  headings, `pretty` on paragraphs. More space above a heading than below it.
+- **Case.** Sentence case everywhere: headings, buttons, labels, table headers. No all-caps labels.
+- **Numbers.** `font-variant-numeric: tabular-nums` in tables, axes, timestamps and counts that
+  align; proportional elsewhere.
+- **Mono** is for things a user types or copies (commands, code, column names, run ids). Never for
+  decoration, small labels or "technical" flavour.
+
+## Space, shape, depth
+
+- **Space.** 4px base: `--sn-space-1` 0.25rem, 2 0.5rem, 3 0.75rem, 4 1rem, 5 1.5rem, 6 2rem,
+  7 3rem, 8 4rem. Tight inside a group (1–3), clear between groups (5–6), sections apart (7–8).
+- **Radius.** One small radius, `--sn-radius` 0.25rem, on controls, code blocks and panels. Pills
+  only for severity chips (full round).
+- **Depth.** Flat by default: a surface sits on the ground by colour and a hairline, not a shadow.
+  The one raised thing is an overlay (menu, the incident card when it slides in):
+  `0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12)` in light, a hairline only in dark.
+- **Layout.** Left-aligned text; one content column with a right rail where there is something to
+  put in it (docs table of contents, incident evidence). No card grids as page structure.
+
+## Motion
+
+Motion explains a change of state; it never decorates (spec, "Rules for motion and interaction").
+
+- `--sn-motion-fast` 160ms: hover, press, focus, toggles, tab switch, copy confirmation.
+- `--sn-motion-slow` 320ms: something entering or leaving (the incident card sliding in, a panel
+  opening, the chart line drawing a segment).
+- `--sn-ease`: `cubic-bezier(0.16, 1, 0.3, 1)`, a fast start that settles. No bounce, no elastic.
+- Animate `transform`, `opacity` and `clip-path`/stroke-dashoffset only; nothing that moves layout.
+- **Reduced motion.** Under `prefers-reduced-motion: reduce` the tokens set both durations to 0ms,
+  so token-driven transitions become instant; longer pieces (the front-page loop, the chart draw)
+  check the media query themselves and show their final, still state.
+- **Order.** Text and layout render first, without JavaScript; animation starts after, inside
+  space already reserved, and never shifts what the reader is reading. No page-load choreography
+  and no fade-up on every section.
+- **Length.** Anything that runs longer than five seconds has a visible, keyboard-operable pause
+  control from the start (WCAG 2.2.2), plays only while on screen, and stops when the tab is
+  hidden.
+- **One moment per page.** The front page's loop is its one authored sequence; the docs have none;
+  the app moves only in answer to the user.
+
+## Components (shared basics)
+
+- **Focus.** `outline: 2px solid var(--sn-focus); outline-offset: 2px` on every focusable thing,
+  shown for keyboard focus (`:focus-visible`). Never removed.
+- **Buttons.** Label is a verb naming the result ("Copy command", "Approve fix"). Heights 2.25rem
+  (app) and 2.75rem (touch targets on the site). States: default, hover (accent tint or 8% darker
+  fill), active, focus, disabled (`--sn-text-muted` on surface, no fill), loading (label stays,
+  a small inline indicator replaces nothing).
+- **Code and commands.** `--sn-font-mono` on `--sn-surface` with a hairline and `--sn-radius`;
+  long lines scroll inside their own box (`overflow-x: auto`), never the page. Copy buttons say
+  what happened ("Copied") and, when the clipboard is unavailable, select the text and say
+  "Press Ctrl+C to copy".
+- **Severity chip.** Shape + word, `--sn-text` on `--sn-surface`, hairline edge. Colour sits in
+  the shape only.
+- **Sample data.** Anything showing made-up incidents, rows or metrics carries a visible
+  "Sample data" label in `--sn-text-muted`.
