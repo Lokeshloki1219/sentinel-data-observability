@@ -7,10 +7,10 @@ const PHASES: [number, string, number][] = [
   [0, "flow", 1],
   [2000, "fault", 2],
   [3600, "card", 3],
-  [5600, "preview", 4],
-  [7200, "approve", 4],
-  [8800, "resolved", 5],
-  [10400, "resolved", 5],
+  [7100, "preview", 4],
+  [8700, "approve", 4],
+  [10300, "resolved", 5],
+  [11900, "resolved", 5],
 ];
 
 export function startLoop(root: HTMLElement): () => void {
@@ -61,6 +61,8 @@ export function startLoop(root: HTMLElement): () => void {
     animations().forEach((a) => a.cancel());
     delete root.dataset.run;
     delete root.dataset.state;
+    delete root.dataset.step;
+    delete root.dataset.hold;
     steps.forEach((li) => li.removeAttribute("aria-current"));
     pause.hidden = replay.hidden = true;
   };
@@ -81,11 +83,13 @@ export function startLoop(root: HTMLElement): () => void {
     elapsed = at;
     since = Date.now();
     root.dataset.state = state;
+    root.dataset.step = String(step);
     steps.forEach((li, i) => (i === step - 1 ? li.setAttribute("aria-current", "step") : li.removeAttribute("aria-current")));
     if (next < PHASES.length) return schedule();
     // The end: rest on this frame.
     ended = true;
     running = false;
+    root.dataset.hold = "";
     animations().forEach((a) => a.pause());
     const refocus = document.activeElement === pause;
     pause.hidden = true;
@@ -99,6 +103,8 @@ export function startLoop(root: HTMLElement): () => void {
   // Play while nothing holds it, stand still otherwise.
   const update = () => {
     const go = holds.size === 0 && !ended;
+    // CSS holds animations the browser creates later (a resize swaps the rows' keyframes).
+    root.toggleAttribute("data-hold", !go);
     if (go === running) return;
     running = go;
     if (go) {
@@ -120,12 +126,15 @@ export function startLoop(root: HTMLElement): () => void {
     if (document.visibilityState === "hidden") holds.add("hidden");
     pause.hidden = false;
     observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.intersectionRatio >= 0.5) holds.delete("offscreen");
+      (entries) => {
+        // Half the stage, or half the viewport when the stage is taller than that (zoom, landscape phones).
+        const { intersectionRect, boundingClientRect, rootBounds } = entries[entries.length - 1];
+        const enough = Math.min(boundingClientRect.height, rootBounds?.height ?? innerHeight) / 2;
+        if (intersectionRect.height > 0 && intersectionRect.height >= enough) holds.delete("offscreen");
         else holds.add("offscreen");
         guard(update);
       },
-      { threshold: [0, 0.5] },
+      { threshold: Array.from({ length: 21 }, (_, i) => i / 20) },
     );
     observer.observe(stage);
     document.addEventListener("visibilitychange", onVisibility);

@@ -6,6 +6,13 @@
 // the start, so nothing changes size when it plays.
 const octagon = "M5.2 1.5h5.6l3.7 3.7v5.6l-3.7 3.7H5.2L1.5 10.8V5.2z";
 const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
+const steps = [
+  "Your pipeline runs, and rows move from raw to cleaned to enriched.",
+  "A column goes blank: every borough arrives empty, and Sentinel marks the cleaned stage critical.",
+  "Sentinel opens an incident with the AI’s likely cause and how confident it is.",
+  "You preview the fix to see which rows would move, then approve it by typing the confirmation phrase.",
+  "The fix runs, the stage is back to OK, and the audit log records who approved what.",
+];
 ---
 
 <section class="loop" aria-labelledby="loop-heading" data-loop>
@@ -13,11 +20,17 @@ const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
   <p class="lead">Sentinel never changes your data on its own. Here is one incident, start to finish.</p>
   <div class="bar">
     <p class="sample">Sample data</p>
-    <button type="button" class="control" aria-pressed="false" data-pause hidden>Pause</button>
+    <button type="button" class="control" aria-pressed="false" data-pause hidden>
+      <svg viewBox="0 0 16 16" data-glyph="pause"><path class="glyph" d="M5.5 3v10M10.5 3v10" /></svg>
+      <svg viewBox="0 0 16 16" data-glyph="play"><path class="glyph filled" d="M4.5 2.5l9 5.5-9 5.5z" /></svg>
+      Pause
+    </button>
     <button type="button" class="control" data-replay hidden>Replay</button>
   </div>
 
   <div class="stage" aria-hidden="true" data-stage>
+    <!-- Narrow screens: the current step's words, next to the picture (the list is far below). -->
+    <p class="now">{steps.map((text, i) => <span><b>{i + 1}.</b> {text}</span>)}</p>
     <div class="pipe">
       <div class="node">
         <span class="name">raw</span>
@@ -76,11 +89,7 @@ const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
   </div>
 
   <ol class="sn-loop">
-    <li>Your pipeline runs, and rows move from raw to cleaned to enriched.</li>
-    <li>A column goes blank: every borough arrives empty, and Sentinel marks the cleaned stage critical.</li>
-    <li>Sentinel opens an incident with the AI’s likely cause and how confident it is.</li>
-    <li>You preview the fix to see which rows would move, then approve it by typing the confirmation phrase.</li>
-    <li>The fix runs, the stage is back to OK, and the audit log records who approved what.</li>
+    {steps.map((text) => <li>{text}</li>)}
   </ol>
 </section>
 
@@ -112,6 +121,22 @@ const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
     min-height: 2.75rem;
     margin-top: var(--sn-space-5);
   }
+  /* Narrow screens: while it plays, the controls stay in view over the tall stage (WCAG 2.2.2). */
+  @media (max-width: 51.99rem) {
+    .loop[data-state] .bar {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: var(--sn-bg);
+    }
+    /* The current step sticks just under the controls (the bar is 2.75rem tall). */
+    .loop[data-state] .now {
+      position: sticky;
+      top: 2.75rem;
+      z-index: 1;
+      background: var(--sn-bg);
+    }
+  }
   .sample {
     margin: 0;
     color: var(--sn-text-muted);
@@ -127,6 +152,25 @@ const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
     border: 1px solid var(--sn-border);
     border-radius: var(--sn-radius);
     cursor: pointer;
+  }
+  .control {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sn-space-2);
+  }
+  .glyph {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+  }
+  .glyph.filled {
+    fill: currentColor;
+    stroke-width: 1.5;
+  }
+  /* Paused shows the play glyph as well as the tint, so the state is not colour alone. */
+  [aria-pressed="true"] [data-glyph="pause"],
+  [aria-pressed="false"] [data-glyph="play"] {
+    display: none;
   }
   .control:hover,
   .control[aria-pressed="true"] {
@@ -188,6 +232,33 @@ const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
   }
   .stack > * {
     grid-area: 1 / 1;
+  }
+
+  /* Current step, narrow screens only. Every step's text is stacked in one cell, so the height never
+     changes; without the script it shows the last step, matching the last frame. */
+  .now {
+    display: grid;
+    margin: 0;
+    padding: var(--sn-space-1) 0 var(--sn-space-1) var(--sn-space-3);
+    border-left: 3px solid var(--sn-accent);
+    font-size: 1rem;
+  }
+  .now > span {
+    grid-area: 1 / 1;
+    opacity: 0;
+  }
+  .loop:not([data-step]) .now > span:nth-child(5),
+  .loop[data-step="1"] .now > span:nth-child(1),
+  .loop[data-step="2"] .now > span:nth-child(2),
+  .loop[data-step="3"] .now > span:nth-child(3),
+  .loop[data-step="4"] .now > span:nth-child(4),
+  .loop[data-step="5"] .now > span:nth-child(5) {
+    opacity: 1;
+  }
+  @media (min-width: 52rem) {
+    .now {
+      display: none;
+    }
   }
 
   /* Pipeline: stages top to bottom on phones, left to right from 30rem. */
@@ -449,7 +520,11 @@ const check = "M2.5 8.5l3.5 3.5 7.5-7.5";
       opacity var(--sn-motion-slow) var(--sn-ease),
       transform var(--sn-motion-slow) var(--sn-ease);
   }
-  .loop[data-run] :is(.is-ok, .is-bad, .d-preview, .d-confirm) {
+  /* Beats the animation shorthand below (.loop[data-run] .track i). */
+  .loop[data-run][data-hold] .stage * {
+    animation-play-state: paused;
+  }
+  .loop[data-run] :is(.is-ok, .is-bad, .d-preview, .d-confirm, .now > span) {
     transition: opacity var(--sn-motion-fast) var(--sn-ease);
   }
   .loop[data-run] .track i {

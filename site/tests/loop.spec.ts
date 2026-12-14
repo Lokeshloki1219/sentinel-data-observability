@@ -16,6 +16,11 @@ async function scrollToStage(page: Page) {
   await page.locator("[data-stage]").scrollIntoViewIfNeeded();
 }
 
+// After page.clock.install() fake time still follows real time; freeze it so only runFor moves the story.
+async function freezeClock(page: Page) {
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+}
+
 async function expectAllPaused(page: Page) {
   const states = await playStates(page);
   expect(states.length).toBeGreaterThan(0);
@@ -36,6 +41,7 @@ test("reduced motion: still steps, nothing animates", async ({ page }) => {
 test("pause stops every animation", async ({ page }) => {
   await page.clock.install();
   await page.goto(`${BASE}/`);
+  await freezeClock(page);
   await scrollToStage(page);
   await expect(steps(page).first()).toHaveAttribute("aria-current", "step");
   // Start sequential focus at the loop's heading, then Tab to the control.
@@ -113,7 +119,7 @@ test("no JavaScript: the steps and a still final frame", async ({ browser }) => 
   await context.close();
 });
 
-test("ends on the last frame with replay", async ({ page }) => {
+test("ends on the last frame with replay, about 12 s in", async ({ page }) => {
   await page.addInitScript(() => {
     (window as { cls?: number }).cls = 0;
     new PerformanceObserver((list) => {
@@ -123,10 +129,11 @@ test("ends on the last frame with replay", async ({ page }) => {
   });
   await page.clock.install();
   await page.goto(`${BASE}/`);
+  await freezeClock(page);
   await scrollToStage(page);
   await expect(steps(page).first()).toHaveAttribute("aria-current", "step");
   const box = await loop(page).boundingBox();
-  await page.clock.runFor(11_000);
+  await page.clock.runFor(13_000);
   await expect(replayButton(page)).toBeVisible();
   await expect(pauseButton(page)).toBeHidden();
   await expect(steps(page).nth(4)).toHaveAttribute("aria-current", "step");
@@ -137,4 +144,38 @@ test("ends on the last frame with replay", async ({ page }) => {
   await expect(steps(page).first()).toHaveAttribute("aria-current", "step");
   await expect(pauseButton(page)).toBeVisible();
   await expect(pauseButton(page)).toBeFocused();
+});
+
+test("pause holds across a resize past the phone breakpoint", async ({ page }) => {
+  await page.clock.install();
+  await page.goto(`${BASE}/`);
+  await freezeClock(page);
+  await scrollToStage(page);
+  await expect(steps(page).first()).toHaveAttribute("aria-current", "step");
+  await pauseButton(page).click();
+  await expectAllPaused(page);
+  // The rows switch from the vertical to the horizontal keyframes at 30rem: new animations, still paused.
+  await page.setViewportSize({ width: 375, height: 720 });
+  await expectAllPaused(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expectAllPaused(page);
+  await pauseButton(page).click();
+  expect((await playStates(page)).some((s) => s === "running")).toBe(true);
+});
+
+test("starts on a stage taller than twice the viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 256 });
+  await page.goto(`${BASE}/`);
+  await scrollToStage(page);
+  await expect(steps(page).first()).toHaveAttribute("aria-current", "step");
+  expect((await playStates(page)).some((s) => s === "running")).toBe(true);
+});
+
+test("paused is visible without colour: the glyph changes", async ({ page }) => {
+  await page.goto(`${BASE}/`);
+  await scrollToStage(page);
+  const glyph = () => pauseButton(page).locator("svg:visible").getAttribute("data-glyph");
+  expect(await glyph()).toBe("pause");
+  await pauseButton(page).click();
+  expect(await glyph()).toBe("play");
 });
