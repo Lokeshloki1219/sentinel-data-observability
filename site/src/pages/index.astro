@@ -1,6 +1,7 @@
 ---
 import Front from "../layouts/Front.astro";
 import Catches from "../components/Catches.astro";
+import Loop from "../components/Loop.astro";
 import InstallTabs from "../components/InstallTabs.astro";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
@@ -17,6 +18,8 @@ const pitch =
       <a class="button" href="https://github.com/Lokeshloki1219/sentinel-data-observability">See the code on GitHub</a>
     </div>
   </div>
+
+  <Loop slot="loop" />
 
   <Catches />
 
