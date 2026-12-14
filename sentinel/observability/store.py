@@ -254,7 +254,7 @@ class SentinelStore:
             try:
                 if self.pg:  # other processes write too: one writer at a time (seq, attempts, audit chain)
                     # shortcut: one lock for all of Sentinel's writes, held for a whole run's transaction
-                    # (LLM report and Slack post included); runs of all datasets queue behind each other,
+                    # (the LLM report and Slack post come after it); runs of all datasets queue behind each other,
                     # split it per dataset if they wait too long.
                     self._execute("SELECT pg_advisory_xact_lock(?)", [_PG_LOCK])
                 yield

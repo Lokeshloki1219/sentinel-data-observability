@@ -67,3 +67,138 @@ def test_smoke_control_loop() -> None:
 
 if __name__ == "__main__":
     test_smoke_control_loop()
+
+
+# ── The AI report and the Slack post come after the run is saved ───────────
+
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+from sentinel import orchestrator  # noqa: E402
+from sentinel.governance.approval import process_resolution  # noqa: E402
+from sentinel.schemas import (  # noqa: E402
+    ActionType,
+    CausedBy,
+    DecisionType,
+    IncidentStatus,
+    ReasoningOutput,
+    Resolution,
+    SeverityLevel,
+    SuggestedAction,
+)
+
+
+class FakeReporter:
+    """Proposes a rerun of the incident's stage; records whether a transaction was open."""
+
+    def __init__(self, store, during=None, error=None):
+        self.store, self.during, self.error = store, during, error
+        self.outside_tx: list = []
+
+    def generate_report(self, ctx):
+        self.outside_tx.append(self.store._tx_depth == 0)
+        if self.during:
+            self.during()
+        if self.error:
+            raise self.error
+        stage = ctx.anomaly.stage
+        return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
+                               caused_by=CausedBy.data_source, confidence=0.7,
+                               suggested_action=SuggestedAction(type=ActionType.rerun_job, target=stage)), True
+
+
+def _baseline(store, intent):
+    for day in range(6):
+        process_run(run_pipeline(day, num_rows=2000), store, intent, auto_resolve=False)
+
+
+def _faulty(store, intent, **kw):
+    fault = FaultSpec("row_drop", "", {"drop_pct": 0.6}, seed=1)
+    return process_run(run_pipeline(6, fault, num_rows=2000), store, intent, auto_resolve=False, **kw)
+
+
+@pytest.fixture
+def file_store(tmp_path):
+    path = str(tmp_path / "sentinel.duckdb")
+    store = SentinelStore(path)
+    _baseline(store, load_intent("transactions"))
+    yield store, path
+    store.close()
+
+
+def test_report_written_outside_transaction(file_store):
+    store, _ = file_store
+    fake = FakeReporter(store)
+    incs = _faulty(store, load_intent("transactions"), reporter=fake)
+    assert incs and fake.outside_tx and all(fake.outside_tx)
+    for inc in incs:
+        stored = store.get_incident(inc.incident_id)
+        assert stored.status == IncidentStatus.awaiting_approval and stored.report is not None
+        assert inc.status == IncidentStatus.awaiting_approval and inc.report is not None
+
+
+def test_report_exception_marks_report_invalid(file_store):
+    store, _ = file_store
+    incs = _faulty(store, load_intent("transactions"), reporter=FakeReporter(store, error=RuntimeError("down")))
+    assert incs
+    for inc in incs:
+        assert store.get_incident(inc.incident_id).status == IncidentStatus.report_invalid
+
+
+def test_decision_during_report_is_kept(file_store):
+    store, path = file_store
+
+    def snooze_all():
+        other = SentinelStore(path)  # the file is free while the report is written
+        try:
+            for inc in other.get_open_incidents():
+                if inc.report is None:
+                    process_resolution(Resolution(incident_id=inc.incident_id, decision=DecisionType.snoozed),
+                                       inc, other, None)
+        finally:
+            other.close()
+
+    incs = _faulty(store, load_intent("transactions"), reporter=FakeReporter(store, during=snooze_all))
+    assert incs
+    for inc in incs:
+        stored = store.get_incident(inc.incident_id)
+        assert stored.status == IncidentStatus.snoozed and stored.report is not None
+
+
+def test_slack_posts_after_commit(file_store, monkeypatch):
+    store, path = file_store
+    seen = []
+
+    def fake_slack(incident, webhook):
+        fresh = SentinelStore(path)
+        try:
+            seen.append((store._tx_depth, fresh.get_incident(incident.incident_id) is not None))
+        finally:
+            fresh.close()
+
+    monkeypatch.setattr(orchestrator, "send_incident_to_slack", fake_slack)
+    incs = _faulty(store, load_intent("transactions"), reporter=FakeReporter(store), slack_webhook="https://x")
+    assert incs and seen == [(0, True)] * len(incs)
+
+
+def test_rerun_inside_outer_transaction_does_not_release(file_store):
+    store, _ = file_store
+    fake = FakeReporter(store)
+    with store.transaction():
+        incs = _faulty(store, load_intent("transactions"), reporter=fake)
+    assert incs and fake.outside_tx == [False] * len(incs)
+    for inc in incs:
+        stored = store.get_incident(inc.incident_id)
+        assert stored.report is not None and stored.status == IncidentStatus.awaiting_approval
+
+
+def test_audit_report_generated_has_severity(file_store):
+    store, _ = file_store
+    incs = _faulty(store, load_intent("transactions"), reporter=FakeReporter(store))
+    assert incs
+    rows = [r for r in store.get_audit_chain() if r["event"] == "report_generated"]
+    assert len(rows) == len(incs)
+    for r in rows:
+        detail = json.loads(r["detail"])["detail"]  # the column holds the whole entry
+        assert detail["severity"] == "high" and detail["status_after"] == "awaiting_approval"
