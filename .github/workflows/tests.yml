@@ -66,7 +66,7 @@ jobs:
           python-version: "3.12"
       - name: Install under the Airflow 3.4.0 constraints
         run: >-
-          pip install -e ".[memory,dashboard,llm,gemini,openai,postgres]" pytest
+          pip install -e ".[memory,dashboard,llm,gemini,openai,postgres,snowflake,bigquery]" pytest
           -c https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
       - name: Run tests
         run: pytest -q
