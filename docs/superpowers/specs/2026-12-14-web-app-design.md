@@ -187,7 +187,8 @@ page at once.
   wheel; it is not committed to git.
 - Design, using the skills the user named:
   - `frontend-design` and `impeccable`: the visual direction and a `DESIGN.md` design system
-    (colours, type, spacing, components), decided before screens are built;
+    (colours, type, spacing, components), decided before screens are built and shared with the
+    public website (`2026-12-14-website-design.md`), so both read as one product;
   - `dataviz`: the metric charts, baseline bands, anomaly markers, severity colours, light and dark;
   - `interaction-design`: the approval flow, the confirmation phrase, and the loading, empty and
     error states of every page (including "store busy, retrying");
