@@ -17,7 +17,8 @@ system so they read as one product.
 2. Docs in Markdown with search, sidebar and dark mode: quick start, one guide per setup, settings
    reference, security, limitations.
 3. Fast on a phone, readable without JavaScript, usable by keyboard and screen reader.
-4. Built and published by CI to GitHub Pages whenever the docs change on `main`.
+4. Built and published by CI to GitHub Pages when a release is tagged (and by hand), so the site
+   always describes the version people can install.
 
 ## Non-goals
 
@@ -28,9 +29,13 @@ system so they read as one product.
 
 ## Anti-goals
 
-- A template look (purple gradients, glows, floating blobs, emoji labels).
+- A template look: purple gradients, glows, floating blobs, emoji labels, the stock SaaS page
+  (a three-step trio, a grid of identical rounded icon cards, all-caps labels over headings,
+  monospace micro-labels, arrows on every link), cream with terracotta, near-black with one acid
+  accent.
 - Animation that only decorates, or that ignores the system's "reduce motion" setting.
 - A front page whose text waits on JavaScript or animation to load.
+- Motion longer than five seconds that can't be paused (WCAG 2.2.2).
 - Docs that drift from the package: an install line or setting on the site that no longer works.
 
 ## Approaches considered
@@ -51,13 +56,14 @@ system so they read as one product.
 ### Pages
 
 - **Front page:** headline and one-line pitch; the animated loop; the clickable incident card; a
-  "what it catches" section (schema, volume, nulls, drift, freshness, failed jobs, the client's own
-  rules); install tabs (pip / Docker / Airflow) with copy buttons; links to the quick start and
-  GitHub.
+  "what it catches" section where each item is a tiny real example (a column going blank, a day
+  arriving half-empty, a renamed column), not an icon card; install tabs (pip / Docker / Airflow)
+  with copy buttons; links to the quick start and GitHub.
 - **Docs** (from the README, split into pages and kept in sync):
   - Quick start (`sentinel try`, then your own contract);
   - Guides: plain Python, dbt (DuckDB, Postgres, Snowflake, BigQuery), Airflow, Postgres store,
-    AI providers and local models (Ollama, vLLM), the web app;
+    AI providers and local models (Ollama, vLLM); the web app's guide is added in the release that
+    ships the web app;
   - Concepts: the six layers, what it detects, contracts, actions and approval gates, the audit log;
   - Reference: settings (environment variables), CLI commands, contract fields;
   - Security and operations, Limitations, Changelog.
@@ -71,13 +77,17 @@ system so they read as one product.
 4. "Preview fix" shows the rows that would move; "Approve" asks for the confirmation phrase.
 5. The stage turns green and the audit log gains an entry.
 
-About ten seconds, then it rests on the final frame with a "replay" button. Built from SVG and CSS
-(or a small React piece where steps need state), no video file. With "reduce motion" on, the five
-steps show as a still sequence with their text.
+About ten seconds, then it rests on the final frame. It has a pause/play control from the start,
+plays only while on screen, and stops when the tab is hidden; "replay" at the end. The base markup
+is the five steps as a plain ordered list with their text; the animation is drawn on top of it, so
+visitors without JavaScript, with "reduce motion" on, or using a screen reader get the same story
+as still steps. Built from SVG and CSS (or a small React piece where steps need state), no video.
 
 Also: the metric chart draws itself when scrolled into view (line, normal band, one anomaly that
-pulses once); the clickable incident card is a React piece built from the web app's components with
-sample data, so visitors can try approve / snooze / not a problem and see what each does.
+pulses once, marked by shape and label as well as colour). The clickable incident card is a
+stand-alone React piece in `site/` with sample data, labelled "sample data", so visitors can try
+approve / snooze / not a problem and see what each does. It follows `DESIGN.md`; it does not import
+the web app's code (the website ships before the web app), and can switch to shared components later.
 
 ### Rules for motion and interaction
 
@@ -85,7 +95,11 @@ sample data, so visitors can try approve / snooze / not a problem and see what e
 - `prefers-reduced-motion` respected everywhere.
 - Text and layout load first; animations start after, and never shift the page while reading.
 - Everything clickable works by keyboard, with visible focus and text for screen readers.
-- Targets: the front page scores 90+ on Lighthouse performance and accessibility on a mobile profile.
+- Targets: the front page scores 90+ on Lighthouse performance and accessibility on a mobile profile;
+  WCAG 2.2 AA everywhere.
+- JavaScript budget: at most 60 KB (gzipped) for the front page's interactive pieces together,
+  loaded only when scrolled into view.
+- Starlight's docs pages use the `DESIGN.md` colours and type, not the theme's defaults.
 
 ### Design and checking (skills and tools)
 
@@ -103,14 +117,17 @@ sample data, so visitors can try approve / snooze / not a problem and see what e
 ### Where it lives and how it ships
 
 - `site/` at the top of the repository (Astro + Starlight, TypeScript).
-- A GitHub Actions workflow builds it on every push to `main` that touches `site/` or the docs, and
-  publishes to GitHub Pages (`https://lokeshloki1219.github.io/sentinel-data-observability/`).
-  Actions pinned to commit SHAs, as the release work requires.
+- A GitHub Actions workflow builds it and publishes to GitHub Pages
+  (`https://lokeshloki1219.github.io/sentinel-data-observability/`) when a release is tagged, and by
+  hand; pull requests that touch `site/` only build it, to catch errors. Astro's `base` is set to
+  `/sentinel-data-observability` so links work on that address. Actions pinned to commit SHAs, as
+  the release work requires.
 - **Needs the user once:** turn on GitHub Pages for the repository with "GitHub Actions" as the
   source.
-- Install lines and settings on the site are checked in CI against the package (my call): a test
-  reads the settings table and CLI commands from the code and fails if the reference page is
-  missing one.
+- Install lines and settings on the site are checked against the package (my call): a test in the
+  normal test run (`tests.yml`, so a pull request that adds a setting in the package is checked)
+  finds every `SENTINEL_*` environment variable the package reads and every command `sentinel`
+  accepts, and fails if the reference page is missing one.
 
 ## Left to the builder
 
@@ -123,6 +140,7 @@ sample data, so visitors can try approve / snooze / not a problem and see what e
 - The site builds in CI and is published; every page opens on GitHub Pages.
 - Lighthouse mobile: performance and accessibility 90+ on the front page.
 - With JavaScript off, every docs page and the front page's text are readable.
-- With "reduce motion" on, nothing moves and the loop shows as still steps.
+- With "reduce motion" on, nothing moves and the loop shows as still steps; the pause control
+  works by keyboard; the front page's interactive JavaScript stays within 60 KB gzipped.
 - Keyboard only: every link, tab, copy button and the incident card can be used.
 - The settings/CLI reference check passes, and fails when a setting is added without its docs line.
