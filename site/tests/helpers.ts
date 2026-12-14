@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
@@ -19,4 +20,16 @@ export async function allDocPaths(): Promise<string[]> {
   };
   walk(root);
   return paths.sort();
+}
+
+// Resolve --sn-bg in the page itself, so tests never hard-code the hex.
+export async function backgrounds(page: Page) {
+  return page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--sn-bg)";
+    document.body.appendChild(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { actual: getComputedStyle(document.body).backgroundColor, expected };
+  });
 }

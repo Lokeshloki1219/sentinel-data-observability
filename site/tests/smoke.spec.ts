@@ -1,17 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
-import { BASE } from "./helpers";
-
-// Resolve --sn-bg in the page itself, so the test never hard-codes the hex.
-async function backgrounds(page: Page) {
-  return page.evaluate(() => {
-    const probe = document.createElement("div");
-    probe.style.backgroundColor = "var(--sn-bg)";
-    document.body.appendChild(probe);
-    const expected = getComputedStyle(probe).backgroundColor;
-    probe.remove();
-    return { actual: getComputedStyle(document.body).backgroundColor, expected };
-  });
-}
+import { test, expect } from "@playwright/test";
+import { BASE, backgrounds } from "./helpers";
 
 test("front page and docs index load under the base path", async ({ page }) => {
   for (const path of [`${BASE}/`, `${BASE}/docs/`]) {
