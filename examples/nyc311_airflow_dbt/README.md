@@ -98,7 +98,9 @@ run and Sentinel doesn't read the old dbt results; approving the re-run clears
 
 Sentinel's results live in Postgres (the `postgres-db-volume` volume); the dbt warehouse, the
 311 cache and incident memory live in the `sentinel-home` volume. `docker compose down -v`
-deletes them with the rest.
+deletes them with the rest. For your own DAG on another warehouse, pass `warehouse=` a
+`postgresql://`, `snowflake://` or `bigquery://` URL instead of the DuckDB file (see the main
+README's dbt section).
 
 ## Limits
 

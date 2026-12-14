@@ -129,7 +129,8 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     from sentinel.samples import run_kwargs
 
     if dbt_task_id and (dbt_target is None or warehouse is None):
-        raise ValueError("dbt_task_id needs dbt_target (dbt's target/ folder) and warehouse (its DuckDB file)")
+        raise ValueError("dbt_task_id needs dbt_target (dbt's target/ folder) and warehouse "
+                         "(its DuckDB file, or a postgresql://, snowflake:// or bigquery:// URL)")
     dag_run, me = context["dag_run"], context["ti"].task_id
     client = client or AirflowClient()
     tis = client.task_instances(dag_run.dag_id, dag_run.run_id)

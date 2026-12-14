@@ -32,11 +32,16 @@ dashboard = [
 gemini = ["google-genai>=2.34,<3"]
 # Any OpenAI-style API: OpenAI, Azure, Groq, OpenRouter, Ollama, vLLM. Airflow 3.4 pins 2.54.0.
 openai = ["openai>=2.54,<3"]
-# Keep Sentinel's results in Postgres (SENTINEL_DB_URL=postgresql://...). Airflow 3.4 pins 3.3.6.
+# Keep Sentinel's results in Postgres (SENTINEL_DB_URL=postgresql://...), or read a dbt build's
+# Postgres warehouse (--warehouse postgresql://...). Airflow 3.4 pins 3.3.6.
 postgres = ["psycopg[binary]>=3.2,<4"]
+# Read a dbt build's Snowflake or BigQuery warehouse (Airflow 3.4 pins 4.8.1 and 3.47.0). Results
+# come as Arrow tables: the drivers' own [pandas] extras aren't needed (Snowflake's wants pandas<3).
+snowflake = ["snowflake-connector-python>=4.0,<5", "pyarrow>=14"]
+bigquery = ["google-cloud-bigquery>=3.30,<4", "pyarrow>=14"]
 all = ["sentinel-observability[memory,llm,dashboard,postgres]"]
 dev = [
-    "sentinel-observability[all]",
+    "sentinel-observability[all,snowflake,bigquery]",  # CI then shows they install beside chromadb
     "pytest>=8.2,<9",
     "ruff>=0.5,<1",
 ]

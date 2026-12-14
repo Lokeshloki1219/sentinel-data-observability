@@ -202,8 +202,7 @@ for incident in incidents:
 Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
-**dbt (DuckDB warehouses).** Run `sentinel observe-dbt` right after each build, from the dbt
-project folder:
+**dbt.** Run `sentinel observe-dbt` right after each build, from the dbt project folder:
 
 ```bash
 dbt build --vars '{day: "2026-12-10"}'
@@ -218,6 +217,27 @@ writes no results and leaves the previous build's in `target/`, so Sentinel read
 records the `dbt` job as failed. It does the same for results whose `invocation_id` is already
 recorded for another day. From Python: `sentinel.integrations.dbt.observe_dbt(...)`, which also
 takes `not_before` (the build's start time) to refuse older results.
+
+`--warehouse` is where dbt builds: a DuckDB file, or one of these URLs. Give Sentinel a role that
+can only read the models.
+
+| Warehouse | `--warehouse` | Install | Read-only access |
+|---|---|---|---|
+| DuckDB | `warehouse.duckdb` | (included) | opened read-only |
+| Postgres | `postgresql://user:password@host/db` (the database dbt builds into) | `[postgres]` | a role with `SELECT` on the models' schemas; Sentinel's session is read-only too |
+| Snowflake | `snowflake://user:password@account/database?warehouse=WH&role=READER` (other query keys go to `snowflake.connector.connect`) | `[snowflake]` | a role with `USAGE` and `SELECT` on the models |
+| BigQuery | `bigquery://project?location=EU` (signs in with Google's default credentials) | `[bigquery]` | BigQuery Data Viewer and Job User |
+
+Snowflake and BigQuery are tested against fake drivers, not live accounts: please report what
+breaks. Each column is typed from its declared warehouse type, so a column's type doesn't
+change with its values, its NULLs or the computer's time zone, which would raise a false schema
+alarm. A model over `SENTINEL_DBT_MAX_ROWS` rows (or, on BigQuery, over
+`SENTINEL_BIGQUERY_MAX_BYTES` billed) isn't measured: it gets a low `sentinel_model_too_large.<model>`
+warning, and the rest of the build is recorded.
+
+*Upgrading:* models observed from a DuckDB warehouse before this version get **one schema alarm**
+on their next build, because their columns are now typed consistently (for example `int32` →
+`Int64`, `datetime64[us, <your time zone>]` → `datetime64[us, UTC]`). Dismiss that one.
 
 **Airflow 3.** Install Sentinel in the Airflow image (under Airflow's constraints file) and add
 one last task to the DAG that runs whatever happened before it:
@@ -600,6 +620,8 @@ Known limits:
 | `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
 | `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
 | `SENTINEL_DB_URL` | where Sentinel keeps its results: a DuckDB file (relative paths resolve from the home folder) or a `postgresql://` (or `postgresql+psycopg://`) URL | `data/sentinel.duckdb` |
+| `SENTINEL_DBT_MAX_ROWS` | the most rows of one dbt model read into memory; a bigger model isn't measured (a low warning instead) | `5000000` |
+| `SENTINEL_BIGQUERY_MAX_BYTES` | the most bytes one BigQuery model read may bill; a bigger model isn't read | `10000000000` (10 GB) |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
 | `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
 | `AIRFLOW_API_URL` / `AIRFLOW_USERNAME` / `AIRFLOW_PASSWORD` | the Airflow adapter: read task states, clear a task on an approved re-run | — |
@@ -619,8 +641,11 @@ Known limits:
   still take turns, one run at a time across all datasets, and a run holds its turn while it
   writes its LLM report, so a dashboard decision can wait that long. The dashboard is a
   Streamlit app, not a multi-user service.
-- **dbt: DuckDB warehouses only.** Model tables are read whole into pandas, which is fine up to
-  a few million rows a model.
+- **dbt: whole tables.** Each built model's table is read whole into pandas, on every warehouse.
+  An incremental model's table holds its whole history, so each build reads all of it, and on
+  BigQuery that is billed every build. The caps (`SENTINEL_DBT_MAX_ROWS`,
+  `SENTINEL_BIGQUERY_MAX_BYTES`) skip a model that is too big instead of failing the run.
+  Computing the numbers inside the warehouse would remove this limit.
 - **No changes in your warehouse.** Quarantine moves rows only in Sentinel's own store, so it
   needs `keep_rows=True`; Sentinel never deletes or moves rows in a dbt warehouse.
 - **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's re-run,
