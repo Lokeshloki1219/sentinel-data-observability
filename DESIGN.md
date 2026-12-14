@@ -134,9 +134,10 @@ under protan/deutan simulation, normal-vision floor, 3:1 contrast), run against 
 | severity 4 + ok, all pairs | pass; worst CVD 9.1, normal 15.3 | pass; worst CVD 8.9, normal 15.5 |
 
 The dark sets were validated against `--sn-surface` as well as `--sn-bg` (the lighter dark ground
-is the harder one). `design/check-contrast.mjs` re-checks the WCAG ratios on every run (text
-≥ 4.5:1, and accent, focus, border, severity, ok and chart ≥ 3:1, each on both `--sn-bg` and
-`--sn-surface`) and that both dark blocks carry the same values.
+is the harder one). `design/check-contrast.mjs` re-checks the WCAG ratios on every run (text and
+accent ≥ 4.5:1, plus `--sn-bg` on `--sn-accent` ≥ 4.5:1; focus, border, severity, ok and chart
+≥ 3:1; each on both `--sn-bg` and `--sn-surface`) and that both dark blocks define every colour
+with the same values.
 
 ## Type
 

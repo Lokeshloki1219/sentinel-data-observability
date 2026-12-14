@@ -62,10 +62,18 @@ for (const name of new Set([...Object.keys(darkAttr), ...Object.keys(darkMedia)]
     failures.push(`dark: ${name} differs between [data-theme="dark"] (${darkAttr[name]}) and prefers-color-scheme (${darkMedia[name]})`);
 }
 
+// Each dark block must define every colour, or dark silently falls back to light values unchecked.
+for (const [label, block] of [['[data-theme="dark"]', darkAttr], ["prefers-color-scheme: dark", darkMedia]]) {
+  const missing = COLOURS.filter((n) => !block[n]);
+  if (missing.length) failures.push(`dark: ${label} block is missing ${missing.join(", ")}`);
+}
+
 const pairs = [
   ...["--sn-text", "--sn-text-muted"].flatMap((fg) => ["--sn-bg", "--sn-surface"].map((bg) => [fg, bg, 4.5])),
+  // Accent is link text and the primary-button fill behind --sn-bg text, so it needs text contrast.
+  ["--sn-accent", "--sn-bg", 4.5], ["--sn-accent", "--sn-surface", 4.5], ["--sn-bg", "--sn-accent", 4.5],
   // Marks sit on cards and chart plots as well as on the page, so check both grounds.
-  ...COLOURS.filter((n) => /accent|focus|border|sev-|ok|chart-/.test(n))
+  ...COLOURS.filter((n) => /focus|border|sev-|ok|chart-/.test(n))
     .flatMap((fg) => ["--sn-bg", "--sn-surface"].map((bg) => [fg, bg, 3])),
 ];
 
