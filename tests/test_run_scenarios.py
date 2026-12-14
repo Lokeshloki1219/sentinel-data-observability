@@ -768,8 +768,8 @@ def test_a_stage_may_not_take_the_name_of_a_sentinel_table():
     from sentinel.observability.store import _OWN_TABLES
     s = SentinelStore(":memory:")
     tables = {r[0] for r in s._fetchall("SELECT table_name FROM information_schema.tables")}
-    assert tables == _OWN_TABLES - {"sentinel_schema"}  # Postgres-only: when its tables were last set up
-    for name in ("runs", "Incidents", "orders_quarantine"):
+    assert tables == _OWN_TABLES - {"sentinel_schema", "resolutions"}  # resolutions: only old stores have it
+    for name in ("runs", "Incidents", "resolutions", "orders_quarantine"):
         with pytest.raises(ValueError, match="reserved"):
             s.save_batch(name, "r", pd.DataFrame({"id": [1]}))
     assert s._fetchall("SELECT COUNT(*) FROM runs")[0][0] == 0
