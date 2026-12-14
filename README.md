@@ -346,7 +346,12 @@ the audit chain afterwards. What changes on Postgres:
   Viewing the dashboard doesn't wait for a run, but a decision there (approve, snooze, dismiss)
   is a save too: during a long report it waits for the run, and that dashboard's other page
   loads wait behind it.
-- Incident memory stays in local files (`chroma_data/` in the home folder).
+- Incident memory stays in local files (`chroma_data/` in the home folder), so each machine
+  has its own: a worker on another machine doesn't see the memories this one writes.
+  Chroma, which keeps them, supports one writing process per folder. The dashboard and
+  the runs both write to it (on a decision, and when an incident closes itself), so two
+  processes writing at once can lose a memory. A failed memory write is logged and the
+  decision or run still goes through.
 - Sentinel keeps no copy of your rows, so quarantine isn't offered (`keep_rows=True` is refused,
   and the PaySim demo runs without it). Copied runs lose it too: their rows stay in the file.
 

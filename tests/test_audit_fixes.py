@@ -536,6 +536,27 @@ def test_resolution_routing(decision, reason, status):
     assert s.get_incident("i").status == status
 
 
+@pytest.mark.parametrize("reason,status", [
+    (ReasonCode.will_fix_manually, IncidentStatus.acknowledged_manual),
+    (ReasonCode.wrong_diagnosis, IncidentStatus.open),
+])
+def test_memory_error_does_not_cancel_the_decision(reason, status):
+    """Memory is an extra: a broken memory folder must not undo a person's decision."""
+    class BrokenMemory:
+        def add_record(self, *a, **kw):
+            raise RuntimeError("database is locked")
+
+    s = SentinelStore(":memory:")
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[_anom(4.0)])
+    s.save_incident(inc)
+    out = process_resolution(Resolution(incident_id="i", decision=DecisionType.rejected, reason=reason,
+                                        decided_by="op", manual_fix_note="n"), inc, s, BrokenMemory())
+    assert out.status == status
+    assert s.get_incident("i").status == status
+    assert [r.reason for r in s.get_resolutions("i")] == [reason]
+
+
 def test_slack_routes_rules_only_critical_and_escapes_llm_text(monkeypatch):
     import sentinel.routing.slack as slack
     sent = []
