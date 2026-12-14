@@ -1,0 +1,148 @@
+---
+// "What it catches": one tiny example per check, from docs/concepts/what-it-detects.md.
+// `text` is trusted HTML (inline <code> only). The rows are sample data in the shape of the NYC 311 and PaySim demos.
+const items = [
+  {
+    title: "A column goes blank",
+    text: "Every <code>borough</code> arrives empty. dbt’s accepted-values test still passes, because it skips nulls. Sentinel compares the null rate with the limit in your contract.",
+    before: "borough   null 0.4%",
+    after: "borough   null 100%   (limit 2%)",
+  },
+  {
+    title: "A day arrives half-empty",
+    text: "The source published only part of the day. The row count falls outside the normal band for that weekday.",
+    before: "Wed 2 Dec   41,382 rows",
+    after: "Wed 9 Dec   19,507 rows",
+  },
+  {
+    title: "A column is renamed",
+    text: "An upstream change renames <code>complaint_type</code>. The schema check reports one column removed and one added.",
+    before: "complaint_type, borough, created_date",
+    after: "complaint, borough, created_date",
+  },
+  {
+    title: "A job keeps retrying",
+    text: "The fetch task ends green, but only after six retries against a throttled API. Retries over the ceiling are flagged even though the run passed.",
+    before: "fetch_311_day   success   retries 0   2 min",
+    after: "fetch_311_day   success   retries 6   15 min   HTTP 429",
+  },
+  {
+    title: "One of your rules breaks",
+    text: "Your contract’s rule <code>dest_balance_consistent</code> says money can’t vanish between accounts. A broken rule is flagged high on its first bad run, with no history needed.",
+    before: "amount 900   old balance 500   new balance 1,400",
+    after: "amount 900   old balance 500   new balance 500",
+  },
+];
+---
+
+<section aria-labelledby="catches-heading">
+  <h2 id="catches-heading">What it catches</h2>
+  <p class="intro">
+    Sentinel compares each run with the runs before it and with the rules in your contract. Some of what that
+    catches, including faults that leave the pipeline green:
+  </p>
+  <p class="sample">Sample data</p>
+  <ul>
+    {
+      items.map((item) => (
+        <li>
+          <div>
+            <h3>{item.title}</h3>
+            <p set:html={item.text} />
+          </div>
+          <table>
+            <tbody>
+              <tr>
+                <th scope="row">Before</th>
+                <td>
+                  <code>{item.before}</code>
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">After</th>
+                <td>
+                  <code>{item.after}</code>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </li>
+      ))
+    }
+  </ul>
+</section>
+
+<style>
+  h2 {
+    font-size: 1.728rem;
+    letter-spacing: -0.01em;
+  }
+  .intro {
+    max-width: 68ch;
+    margin: var(--sn-space-3) 0 0;
+  }
+  .sample {
+    margin: var(--sn-space-5) 0 0;
+    color: var(--sn-text-muted);
+    font-size: 0.833rem;
+  }
+  ul {
+    list-style: none;
+    margin: var(--sn-space-2) 0 0;
+    padding: 0;
+  }
+  li {
+    display: grid;
+    gap: var(--sn-space-3) var(--sn-space-6);
+    padding: var(--sn-space-5) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  @media (min-width: 52rem) {
+    li {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+      align-items: start;
+    }
+  }
+  h3 {
+    font-size: 1.2rem;
+  }
+  li p {
+    margin: var(--sn-space-2) 0 0;
+    color: var(--sn-text-muted);
+    max-width: 60ch;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--sn-surface);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-radius: var(--sn-radius);
+  }
+  th,
+  td {
+    padding: var(--sn-space-2) var(--sn-space-3);
+    text-align: left;
+    vertical-align: baseline;
+  }
+  tr + tr :is(th, td) {
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  th {
+    width: 4.5rem;
+    font-weight: 400;
+    font-size: 0.833rem;
+    color: var(--sn-text-muted);
+  }
+  tr + tr th {
+    color: var(--sn-text);
+    font-weight: 700;
+  }
+  li p code {
+    font-size: 0.9em;
+  }
+  td code {
+    font-size: 0.833rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+</style>

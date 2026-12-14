@@ -1,0 +1,135 @@
+---
+// Layout for the front page. Tasks 6 and 7 fill the `loop`, `chart` and `card` slots.
+import "../../../design/tokens.css";
+
+interface Props {
+  title: string;
+  description: string;
+}
+const { title, description } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const github = "https://github.com/Lokeshloki1219/sentinel-data-observability";
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <!-- Before first paint, so the page never flashes the wrong theme. -->
+    <script is:inline>
+      document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    </script>
+  </head>
+  <body>
+    <header class="bar">
+      <a class="name" href={base}>Sentinel</a>
+      <nav aria-label="Site">
+        <a href={`${base}docs/`}>Docs</a>
+        <a href={github}>GitHub</a>
+      </nav>
+    </header>
+    <main>
+      <slot name="intro" />
+      <slot name="loop" />
+      <slot name="chart" />
+      <slot name="card" />
+      <slot />
+    </main>
+    <footer class="bar">
+      <p>Sentinel is open source under the MIT license.</p>
+      <nav aria-label="Footer">
+        <a href={`${base}docs/quick-start/`}>Quick start</a>
+        <a href={github}>Source on GitHub</a>
+      </nav>
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    background: var(--sn-bg);
+    color: var(--sn-text);
+    font-family: var(--sn-font-body);
+    font-size: 1rem;
+    line-height: 1.6;
+    accent-color: var(--sn-accent);
+    caret-color: var(--sn-accent);
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  }
+  :focus-visible {
+    outline: 2px solid var(--sn-focus);
+    outline-offset: 2px;
+  }
+  h1,
+  h2,
+  h3 {
+    line-height: 1.15;
+    text-wrap: balance;
+    margin: 0;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  a {
+    color: var(--sn-accent);
+    text-underline-offset: 0.18em;
+  }
+  code,
+  pre {
+    font-family: var(--sn-font-mono);
+  }
+  main {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 0 var(--sn-space-5) var(--sn-space-8);
+  }
+  main > section {
+    margin-top: var(--sn-space-8);
+  }
+</style>
+
+<style>
+  /* Same width as main's content, so the footer rule lines up with the text. */
+  .bar {
+    width: min(100% - 2 * var(--sn-space-5), 72rem - 2 * var(--sn-space-5));
+    margin: 0 auto;
+    padding: var(--sn-space-4) 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sn-space-3) var(--sn-space-5);
+    align-items: center;
+    justify-content: space-between;
+  }
+  footer {
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    color: var(--sn-text-muted);
+  }
+  footer p {
+    margin: 0;
+  }
+  nav {
+    display: flex;
+    gap: var(--sn-space-5);
+  }
+  .name {
+    color: var(--sn-text);
+    font-weight: 700;
+    font-size: 1.2rem;
+    text-decoration: none;
+  }
+  /* Touch targets: at least 24px (WCAG 2.5.8), padded towards 44px. */
+  .bar a {
+    display: inline-block;
+    padding: var(--sn-space-2) 0;
+  }
+</style>

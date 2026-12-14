@@ -1,24 +1,82 @@
 ---
-import "../../../design/tokens.css";
+import Front from "../layouts/Front.astro";
+import Catches from "../components/Catches.astro";
+import InstallTabs from "../components/InstallTabs.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const pitch =
+  "Sentinel watches every run of your Python, dbt or Airflow pipeline. When the data looks wrong, it shows what changed, has an AI explain the likely cause, and offers a fix that runs only after you approve it.";
 ---
 
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Sentinel</title>
-    <style>
-      body {
-        margin: 0;
-        background: var(--sn-bg);
-        color: var(--sn-text);
-        font-family: var(--sn-font-body);
-      }
-    </style>
-  </head>
-  <body>
-    <main>
-      <h1>Sentinel</h1>
-    </main>
-  </body>
-</html>
+<Front title="Sentinel: know what broke in your data, and why" description={pitch}>
+  <div class="intro" slot="intro">
+    <h1>Know what broke in last night’s data, and why</h1>
+    <p>{pitch}</p>
+    <div class="actions">
+      <a class="button primary" href={`${base}docs/quick-start/`}>Read the quick start</a>
+      <a class="button" href="https://github.com/Lokeshloki1219/sentinel-data-observability">See the code on GitHub</a>
+    </div>
+  </div>
+
+  <Catches />
+
+  <section aria-labelledby="install-heading">
+    <h2 id="install-heading">Install it</h2>
+    <p class="lead">Three ways in, depending on where your pipeline runs.</p>
+    <InstallTabs />
+  </section>
+</Front>
+
+<style>
+  .intro {
+    padding: var(--sn-space-8) 0 var(--sn-space-6);
+    max-width: 46rem;
+  }
+  h1 {
+    font-size: clamp(2.25rem, 1.6rem + 3vw, 3.5rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .intro p {
+    font-size: 1.2rem;
+    max-width: 60ch;
+    margin: var(--sn-space-5) 0 0;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sn-space-3);
+    margin-top: var(--sn-space-6);
+  }
+  .button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 var(--sn-space-5);
+    border-radius: var(--sn-radius);
+    border: 1px solid var(--sn-border);
+    background: var(--sn-surface);
+    color: var(--sn-text);
+    font-weight: 700;
+    text-decoration: none;
+    transition: background-color var(--sn-motion-fast) var(--sn-ease);
+  }
+  .button:hover {
+    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  }
+  .primary {
+    border-color: var(--sn-accent);
+    background: var(--sn-accent);
+    color: var(--sn-bg);
+  }
+  .primary:hover {
+    background: color-mix(in srgb, var(--sn-accent) 88%, var(--sn-text));
+  }
+  h2 {
+    font-size: 1.728rem;
+    letter-spacing: -0.01em;
+  }
+  .lead {
+    margin: var(--sn-space-3) 0 var(--sn-space-5);
+  }
+</style>

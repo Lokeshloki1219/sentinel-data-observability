@@ -1,0 +1,191 @@
+---
+// Install commands in WAI-ARIA tabs. Without JavaScript all three panels show, stacked, each with
+// its own heading; the script turns them into tabs.
+import CopyButton from "./CopyButton.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const repo = "https://github.com/Lokeshloki1219/sentinel-data-observability";
+
+// Commands as the docs give them: quick start, the Airflow guide and examples/nyc311_airflow_dbt.
+const panels = [
+  {
+    id: "pip",
+    name: "pip",
+    heading: "Install with pip",
+    command: "pip install sentinel-observability",
+    note: "Needs Python 3.11 or 3.12.",
+    link: { href: `${base}docs/quick-start/`, text: "The quick start", after: " shows what to run next." },
+    copy: "Copy command",
+  },
+  {
+    id: "docker",
+    name: "Docker",
+    heading: "Run the Docker example",
+    command: `git clone ${repo}
+cd sentinel-data-observability/examples/nyc311_airflow_dbt
+docker compose up -d --build`,
+    note: "Airflow, dbt and Sentinel’s dashboard on real NYC 311 data, with a fault you can approve away. Needs Docker with about 4 GB of memory.",
+    link: { href: `${repo}/tree/main/examples/nyc311_airflow_dbt`, text: "The example’s guide", after: " shows how to break it and approve the fix." },
+    copy: "Copy commands",
+  },
+  {
+    id: "airflow",
+    name: "Airflow",
+    heading: "Add it to an Airflow DAG",
+    command: `from airflow.sdk import get_current_context, task
+from sentinel.integrations import airflow as sentinel_airflow
+
+@task(trigger_rule="all_done", retries=3)
+def sentinel_check():
+    context = get_current_context()
+    sentinel_airflow.observe(
+        context, "orders",                         # contract
+        # end of the data this DAG run covers (a manual run has no interval: its trigger time)
+        period_end=context["data_interval_end"] or context["dag_run"].run_after,
+        dbt_task_id="dbt_build",                   # optional: the task that ran \`dbt build\`
+        dbt_target="/opt/airflow/dbt/target", warehouse="/opt/airflow/warehouse.duckdb")`,
+    note: "Make it the DAG’s last task, so it records every run, failed ones too.",
+    link: { href: `${base}docs/guides/airflow/`, text: "The Airflow guide", after: " explains each argument." },
+    copy: "Copy code",
+  },
+];
+---
+
+<div class="tabs" data-tabs>
+  <div role="tablist" aria-label="How to install" hidden>
+    {
+      panels.map((p, i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`tab-${p.id}`}
+          aria-controls={`panel-${p.id}`}
+          aria-selected={i === 0 ? "true" : "false"}
+          tabindex={i === 0 ? 0 : -1}
+        >
+          {p.name}
+        </button>
+      ))
+    }
+  </div>
+  {
+    panels.map((p) => (
+      <section class="panel" id={`panel-${p.id}`} aria-labelledby={`heading-${p.id}`} data-panel>
+        <h3 id={`heading-${p.id}`}>{p.heading}</h3>
+        <div class="command">
+          <pre id={`code-${p.id}`} tabindex="0"><code>{p.command}</code></pre>
+          <CopyButton target={`code-${p.id}`} label={p.copy} />
+        </div>
+        <p>
+          {p.note} <a href={p.link.href}>{p.link.text}</a>
+          {p.link.after}
+        </p>
+      </section>
+    ))
+  }
+</div>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
+    const tablist = root.querySelector<HTMLElement>('[role="tablist"]')!;
+    const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const panels = tabs.map((t) => document.getElementById(t.getAttribute("aria-controls")!)!);
+    const select = (index: number, focus = false) => {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        panels[i].hidden = i !== index;
+      });
+      if (focus) tabs[index].focus();
+    };
+    tabs.forEach((tab, i) => {
+      panels[i].setAttribute("role", "tabpanel");
+      panels[i].setAttribute("aria-labelledby", tab.id);
+      tab.addEventListener("click", () => select(i));
+      tab.addEventListener("keydown", (e) => {
+        const n = tabs.length;
+        const next = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        select(next % n, true);
+      });
+    });
+    root.dataset.enhanced = "";
+    tablist.hidden = false;
+    select(0);
+  }
+</script>
+
+<style>
+  [role="tablist"] {
+    display: flex;
+    gap: var(--sn-space-1);
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    margin-bottom: var(--sn-space-5);
+  }
+  [role="tablist"][hidden] {
+    display: none;
+  }
+  [role="tab"] {
+    min-height: 2.75rem;
+    padding: 0 var(--sn-space-4);
+    font: inherit;
+    color: var(--sn-text-muted);
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    cursor: pointer;
+    transition: color var(--sn-motion-fast) var(--sn-ease), border-color var(--sn-motion-fast) var(--sn-ease);
+  }
+  [role="tab"]:hover {
+    color: var(--sn-text);
+  }
+  [role="tab"][aria-selected="true"] {
+    color: var(--sn-text);
+    font-weight: 700;
+    border-bottom-color: var(--sn-accent);
+  }
+  .panel + .panel {
+    margin-top: var(--sn-space-6);
+  }
+  /* As tabs, the tab names the panel, so its heading would only repeat it. */
+  [data-enhanced] .panel + .panel {
+    margin-top: 0;
+  }
+  [data-enhanced] .panel h3 {
+    display: none;
+  }
+  .panel h3 {
+    font-size: 1.2rem;
+    margin-bottom: var(--sn-space-3);
+  }
+  .command {
+    display: flex;
+    gap: var(--sn-space-3);
+    align-items: flex-start;
+  }
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--sn-space-3) var(--sn-space-4);
+    overflow-x: auto;
+    background: var(--sn-surface);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-radius: var(--sn-radius);
+    font-size: 0.833rem;
+    line-height: 1.6;
+  }
+  .panel p {
+    margin: var(--sn-space-3) 0 0;
+    color: var(--sn-text-muted);
+    max-width: 68ch;
+  }
+  @media (max-width: 40rem) {
+    .command {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>

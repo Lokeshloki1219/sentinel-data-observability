@@ -1,0 +1,54 @@
+---
+// Copies the text of the element whose id is `target`. Without JavaScript the button stays hidden.
+interface Props {
+  target: string;
+  label?: string;
+}
+const { target, label = "Copy command" } = Astro.props;
+---
+
+<button type="button" class="copy" data-copy={target} data-label={label} hidden>
+  <span aria-live="polite">{label}</span>
+</button>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-copy]")) {
+    const status = button.firstElementChild as HTMLElement;
+    const source = document.getElementById(button.dataset.copy!)!;
+    let reset: ReturnType<typeof setTimeout>;
+    const say = (text: string) => {
+      status.textContent = text;
+      clearTimeout(reset);
+      reset = setTimeout(() => (status.textContent = button.dataset.label!), 4000);
+    };
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(source.textContent!);
+        say("Copied");
+      } catch {
+        // No clipboard (plain http, denied, old browser): select the text so the visitor can copy it.
+        getSelection()!.selectAllChildren(source);
+        say(`Press ${/Mac|iP/.test(navigator.platform) ? "Cmd" : "Ctrl"}+C to copy`);
+      }
+    });
+    button.hidden = false;
+  }
+</script>
+
+<style>
+  .copy {
+    min-height: 2.75rem;
+    padding: 0 var(--sn-space-4);
+    font: inherit;
+    font-weight: 700;
+    color: var(--sn-text);
+    background: var(--sn-surface);
+    border: 1px solid var(--sn-border);
+    border-radius: var(--sn-radius);
+    cursor: pointer;
+    transition: background-color var(--sn-motion-fast) var(--sn-ease);
+  }
+  .copy:hover {
+    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  }
+</style>
