@@ -219,7 +219,9 @@ recorded for another day. From Python: `sentinel.integrations.dbt.observe_dbt(..
 takes `not_before` (the build's start time) to refuse older results.
 
 `--warehouse` is where dbt builds: a DuckDB file, or one of these URLs. Give Sentinel a role that
-can only read the models.
+can only read the models. Put a URL with a password in `SENTINEL_WAREHOUSE_URL` (for example in
+`.env`) and leave `--warehouse` out: a command line is kept in shell history, shown in the process
+list, and printed in Airflow's task log.
 
 | Warehouse | `--warehouse` | Install | Read-only access |
 |---|---|---|---|
@@ -344,7 +346,12 @@ the audit chain afterwards. What changes on Postgres:
   Viewing the dashboard doesn't wait for a run, but a decision there (approve, snooze, dismiss)
   is a save too: during a long report it waits for the run, and that dashboard's other page
   loads wait behind it.
-- Incident memory stays in local files (`chroma_data/` in the home folder).
+- Incident memory stays in local files (`chroma_data/` in the home folder), so each machine
+  has its own: a worker on another machine doesn't see the memories this one writes.
+  Chroma, which keeps them, supports one writing process per folder. The dashboard and
+  the runs both write to it (on a decision, and when an incident closes itself), so two
+  processes writing at once can lose a memory. A failed memory write is logged and the
+  decision or run still goes through.
 - Sentinel keeps no copy of your rows, so quarantine isn't offered (`keep_rows=True` is refused,
   and the PaySim demo runs without it). Copied runs lose it too: their rows stay in the file.
 
@@ -620,6 +627,7 @@ Known limits:
 | `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
 | `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
 | `SENTINEL_DB_URL` | where Sentinel keeps its results: a DuckDB file (relative paths resolve from the home folder) or a `postgresql://` (or `postgresql+psycopg://`) URL | `data/sentinel.duckdb` |
+| `SENTINEL_WAREHOUSE_URL` | `sentinel observe-dbt`'s warehouse when `--warehouse` is left out; keeps a password off the command line | — |
 | `SENTINEL_DBT_MAX_ROWS` | the most rows of one dbt model read into memory; a bigger model isn't measured (a low warning instead) | `5000000` |
 | `SENTINEL_BIGQUERY_MAX_BYTES` | the most bytes one BigQuery model read may bill; a bigger model isn't read | `10000000000` (10 GB) |
 | `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |

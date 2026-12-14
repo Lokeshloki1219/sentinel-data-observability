@@ -172,8 +172,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="sentinel observe-dbt", description="Observe one dbt build; run it after "
                                  "`dbt build` and pass --dbt-exit $?.")
     ap.add_argument("--contract", required=True, help="contract name or .yaml path")
-    ap.add_argument("--warehouse", required=True, help="where dbt builds: a DuckDB file, or a postgresql://, "
-                    "snowflake:// or bigquery:// URL")
+    ap.add_argument("--warehouse", help="where dbt builds: a DuckDB file, or a postgresql://, snowflake:// or "
+                    "bigquery:// URL (default: SENTINEL_WAREHOUSE_URL; put a URL with a password there)")
     ap.add_argument("--target", default="target", help="dbt's target folder (default: ./target)")
     when = ap.add_mutually_exclusive_group(required=True)
     when.add_argument("--day", type=date.fromisoformat,
@@ -190,6 +190,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     from sentinel.pipeline.real_sources import day_end_utc
     from sentinel.samples import run_kwargs
 
+    warehouse = args.warehouse or config.WAREHOUSE_URL
+    if not warehouse:
+        ap.error("give --warehouse, or set SENTINEL_WAREHOUSE_URL")
     intent = load_intent(args.contract)
     if args.day:
         period_end = day_end_utc(args.day, intent.weekend_baseline_tz or "UTC")
@@ -197,7 +200,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ap.error("--period-end needs a UTC offset, e.g. 2026-12-02T00:00:00-05:00")
     else:
         period_end = args.period_end
-    incidents = observe_dbt(SentinelStore.open(config.DB_URL, wait_seconds=60), intent, args.target, args.warehouse,
+    incidents = observe_dbt(SentinelStore.open(config.DB_URL, wait_seconds=60), intent, args.target, warehouse,
                             period_end=period_end, dbt_exit=args.dbt_exit, **run_kwargs(args.llm, ap.error))
     print(f"{intent.dataset} at {period_end.isoformat()}: {len(incidents)} new incident(s)", file=sys.stderr)
     for i in incidents:

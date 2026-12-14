@@ -200,6 +200,16 @@ def _memory_record(incident: Incident, summary: str) -> MemoryRecord:
     )
 
 
+def _remember(memory_store, incident: Incident, summary: str, **kw) -> None:
+    """Best-effort: a memory error (e.g. a locked Chroma folder) must not cancel the decision."""
+    if memory_store is None:
+        return
+    try:
+        memory_store.add_record(_memory_record(incident, summary), **kw)
+    except Exception:
+        logger.exception("Memory write failed for %s", incident.incident_id)
+
+
 def _route_rejection(
     resolution: Resolution,
     incident: Incident,
@@ -236,15 +246,13 @@ def _route_rejection(
         summary = build_summary_text(incident)
         if resolution.manual_fix_note:
             summary += f"\n\nManual fix note: {resolution.manual_fix_note}"
-        if memory_store is not None:
-            memory_store.add_record(_memory_record(incident, summary))
+        _remember(memory_store, incident, summary)
 
     elif reason == ReasonCode.wrong_diagnosis:
         incident.status = IncidentStatus.open  # keep open; a new decision can follow
         summary = build_summary_text(incident)
         summary += "\n\n[NEGATIVE SIGNAL] This diagnosis was marked as WRONG by a human reviewer."
-        if memory_store is not None:
-            memory_store.add_record(_memory_record(incident, summary), is_negative=True)
+        _remember(memory_store, incident, summary, is_negative=True)
 
     elif reason == ReasonCode.defer:
         _snooze(incident)

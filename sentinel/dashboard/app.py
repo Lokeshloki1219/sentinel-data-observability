@@ -11,6 +11,7 @@ import hmac
 import html
 import logging
 import os
+import re
 import threading
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -161,8 +162,11 @@ _CSS = """
 
 
 def _e(x) -> str:
-    """Escape anything that reaches raw HTML (incident data and LLM text are untrusted)."""
-    return html.escape(str(x), quote=True)
+    """Escape anything that reaches raw HTML (incident data and LLM text are untrusted).
+
+    Line breaks become <br>: a blank line would end the HTML block, and Markdown would then
+    turn the rest of the text into live links and images."""
+    return re.sub(r"\r\n|\r|\n", "<br>", html.escape(str(x), quote=True))
 
 
 def _or_dash(x) -> str:
@@ -773,9 +777,10 @@ def _render_incident_card(
                 with st.container(border=True):
                     st.markdown('<div class="sn-h" style="margin-top:0">Suggested action</div>',
                                 unsafe_allow_html=True)
-                    st.markdown(f"**{act.type.value.replace('_', ' ')}**"
-                                + (f" → `{act.target}`" if act.target else ""))
-                    st.caption(act.rationale)
+                    st.markdown(f"<div><b>{_e(act.type.value.replace('_', ' '))}</b>"
+                                + (f" → <code>{_e(act.target)}</code>" if act.target else "") + "</div>"
+                                + (f"<div class='sn-side'>{_e(act.rationale)}</div>" if act.rationale else ""),
+                                unsafe_allow_html=True)  # LLM text: never rendered as Markdown
                 if report.evidence:
                     st.markdown('<div class="sn-h">Evidence</div>', unsafe_allow_html=True)
                     st.markdown("".join(f"<div class='sn-side'>• {_e(ev)}</div>" for ev in report.evidence),

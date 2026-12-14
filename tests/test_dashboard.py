@@ -98,3 +98,28 @@ def test_a_store_that_cannot_open_shows_its_error_not_busy(monkeypatch, tmp_path
     assert not any("recording a run" in i.value for i in at.info)
     assert at.exception and "Cannot open Sentinel DB" in at.exception[0].message
     assert "Secret1" not in at.exception[0].message
+
+
+def test_llm_text_is_never_rendered_as_markdown(monkeypatch, tmp_path):
+    """LLM text comes from pipeline data: a crafted value must not become a live link or image."""
+    from datetime import datetime, timezone
+
+    from sentinel.schemas import Incident
+    from tests.test_audit_fixes import _anom, _good_report
+
+    path = str(tmp_path / "s.duckdb")
+    store = SentinelStore(path)
+    store.record_run("t1", "transactions", DAY_END, source={"kind": "demo", "day": 0})
+    bad = "fine\n\n[click](http://evil.example) ![x](http://evil.example/p.png)"
+    report = _good_report()
+    report.likely_root_cause = bad
+    report.evidence = [bad]
+    report.suggested_action.rationale = bad
+    store.save_incident(Incident(incident_id="i1", created_at=datetime.now(timezone.utc), dataset="transactions",
+                                 stage="raw_transactions", run_id="t1", anomalies=[_anom(4.0)], report=report))
+    store.close()
+    at = _render(path, monkeypatch, tmp_path)
+    shown = [e.value for e in [*at.markdown, *at.caption] if "evil.example" in str(e.value)]
+    assert len(shown) == 3  # root cause, rationale, evidence
+    for value in shown:  # inside an HTML block that no blank line can end, so Markdown never parses it
+        assert value.startswith("<div") and "\n" not in value
