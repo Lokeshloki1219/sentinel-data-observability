@@ -6,11 +6,12 @@ import { Split } from "./shell/Split";
 
 function Inbox() {
   const { id } = useParams();
+  // one h1 at every width: the chosen incident's (the list is hidden below 64rem), else the list's
   return (
     <Split
-      list={<Placeholder title="Incidents" text="Incidents load here." />}
+      list={<Placeholder level={id ? 2 : 1} title="Incidents" text="Incidents load here." />}
       incident={id
-        ? <Placeholder level={2} title="Incident" text="The incident loads here." />
+        ? <Placeholder title={`Incident ${id}`} text="The incident loads here." />
         : <Placeholder level={2} title="No incident selected" text="Choose an incident from the list." />}
     />
   );

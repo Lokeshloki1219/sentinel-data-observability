@@ -10,7 +10,14 @@ export type Dataset = { dataset: string; last_run_id: string; last_run_at: strin
 /** What every page gets from useOutletContext(): who is signed in, and a count that rises when the store changes. */
 export type ShellContext = { me: Me | null; changes: number };
 
-export const THEME_KEY = "sentinel-theme";
+export const THEME_KEY = "sentinel-theme"; // public/theme.js reads the same key before the first paint
+
+/** "<title> · Sentinel" in the tab; null leaves it to another component. */
+export function useTitle(title: string | null) {
+  useEffect(() => {
+    if (title !== null) document.title = `${title} · Sentinel`;
+  }, [title]);
+}
 
 const PAGES = [
   ["/", "Incidents"],

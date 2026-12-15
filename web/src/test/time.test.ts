@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ago, formatTime } from "../time";
+import { ago, clock, formatTime } from "../time";
 
 describe("formatTime", () => {
   it("shows the viewer's zone by name and UTC in the title (TZ=Asia/Kolkata)", () => {
-    const t = formatTime("2026-12-14T20:40:00Z");
+    const t = formatTime("2026-12-14T20:40:00Z", "en-GB"); // a fixed locale too: fr-FR or ar-EG machines differ
     expect(t.text).toContain("02:10");
     expect(t.text).toMatch(/IST|GMT\+5:30/);
     expect(t.title).toContain("20:40 UTC");
@@ -12,6 +12,12 @@ describe("formatTime", () => {
 
   it("reads an explicit offset", () => {
     expect(formatTime("2026-12-14T21:40:00+01:00").title).toBe("2026-12-14 20:40 UTC");
+  });
+});
+
+describe("clock", () => {
+  it("is the viewer's HH:MM on a 24-hour clock", () => {
+    expect(clock(new Date("2026-12-14T20:40:00Z"), "en-US")).toBe("02:10");
   });
 });
 

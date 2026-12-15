@@ -1,18 +1,18 @@
 /** Times: the viewer's own zone, named, with UTC in the title; ages for lists. */
 
-const LOCAL = new Intl.DateTimeFormat(undefined, {
-  year: "numeric", month: "short", day: "numeric",
-  hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short",
-});
-
-export function formatTime(iso: string): { text: string; title: string } {
+// locale: the viewer's by default; tests pass one so they read the same on any machine
+export function formatTime(iso: string, locale?: string): { text: string; title: string } {
   const d = new Date(iso);
-  return { text: LOCAL.format(d), title: d.toISOString().slice(0, 16).replace("T", " ") + " UTC" };
+  const text = d.toLocaleString(locale, {
+    year: "numeric", month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short",
+  });
+  return { text, title: d.toISOString().slice(0, 16).replace("T", " ") + " UTC" };
 }
 
 /** "Updated 14:02": the viewer's clock, no zone (the title carries UTC). */
-export function clock(d: Date): string {
-  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export function clock(d: Date, locale?: string): string {
+  return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 export function ago(iso: string, now: Date = new Date()): string {

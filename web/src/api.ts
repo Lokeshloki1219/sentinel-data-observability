@@ -32,8 +32,8 @@ export async function api<T>(path: string, init: { method?: "GET" | "POST"; body
   } catch {
     throw new ApiError(0, { error: "Could not reach Sentinel. Check that it is running, then try again." });
   }
-  // a failed sign-in is a 401 too: that one is the form's error, not a reason to leave the page
-  if (res.status === 401 && path !== "/api/sign-in") {
+  // a failed sign-in is a 401 too: that one is the form's error, and the sign-in page never redirects to itself
+  if (res.status === 401 && path !== "/api/sign-in" && location.pathname !== "/sign-in") {
     location.assign(`/sign-in?next=${encodeURIComponent(location.pathname + location.search)}`);
     return new Promise<T>(() => {}); // the page is going away
   }

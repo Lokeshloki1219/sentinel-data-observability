@@ -75,7 +75,7 @@ describe("Shell", () => {
 
   it("shows when it last checked for changes", async () => {
     renderAt("/");
-    expect(await screen.findByText(/^Updated \d\d:\d\d$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Updated \S+$/)).toBeInTheDocument(); // digits depend on the machine's locale
   });
 
   it("says the store is busy instead of showing an error page", async () => {
@@ -97,8 +97,23 @@ describe("Shell", () => {
     expect(screen.getByRole("link", { name: "Back to incidents" })).toHaveAttribute("href", "/?dataset=orders");
   });
 
-  it("renders a placeholder for each later page", () => {
+  it("renders a titled placeholder for each later page", () => {
     renderAt("/flow?run=r1");
     expect(screen.getByRole("heading", { level: 1, name: "Flow" })).toBeInTheDocument();
+    expect(document.title).toBe("Flow · Sentinel");
+  });
+
+  it("titles the inbox and gives it one h1 at any width", () => {
+    renderAt("/");
+    expect(document.title).toBe("Incidents · Sentinel");
+    expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Incidents"]);
+  });
+
+  it("makes the incident the h1 when one is chosen, so the narrow layout still has one", () => {
+    renderAt("/incidents/abc");
+    expect(document.title).toBe("Incident abc · Sentinel");
+    expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Incident abc"]);
+    const list = screen.getByRole("region", { name: "Incidents" });
+    expect(within(list).getByRole("heading", { level: 2, name: "Incidents" })).toBeInTheDocument();
   });
 });

@@ -42,7 +42,7 @@ describe("SignIn", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ name: "ana", password: "correct horse battery" });
   });
 
-  it.each(["//evil.example/x", "https://evil.example/x", "/\\evil.example", "javascript:alert(1)", "incidents/abc"])(
+  it.each(["//evil.example/x", "/.//evil.com", "/a/..//evil.com", "/sign-in", "https://evil.example/x", "/\\evil.example", "javascript:alert(1)", "incidents/abc"])(
     "goes home instead of next=%s",
     async (next) => {
       vi.stubGlobal("fetch", fakeFetch({ "POST /api/sign-in": [200, { name: "ana" }] }));
@@ -51,6 +51,11 @@ describe("SignIn", () => {
       expect(await screen.findByText("home page")).toBeInTheDocument();
     },
   );
+
+  it("is titled", () => {
+    renderAt("/sign-in");
+    expect(document.title).toBe("Sign in · Sentinel");
+  });
 
   it("shows the server's sentence as-is in a live region", async () => {
     vi.stubGlobal("fetch", fakeFetch({ "POST /api/sign-in": [401, { error: "Wrong name or password." }] }));
@@ -79,6 +84,13 @@ describe("safeNext", () => {
     ["/\\evil.example", "/"],
     ["https://evil.example/", "/"],
     ["/\t/evil.example", "/"],
+    ["/.//evil.com", "/"],
+    ["/..//evil.com", "/"],
+    ["/a/..//evil.com", "/"],
+    ["/./\\evil.com", "/"],
+    ["/sign-in", "/"],
+    ["/sign-in?next=%2Fhealth", "/"],
+    ["/Sign-In/", "/"],
   ])("%s -> %s", (next, want) => {
     expect(safeNext(next)).toBe(want);
   });

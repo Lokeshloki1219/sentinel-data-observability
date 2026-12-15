@@ -1,13 +1,17 @@
 import { type FormEvent, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
+import { useTitle } from "./Shell";
 
-/** Where to go after signing in: a path on this site, never another site (an open redirect). */
+/** Where to go after signing in: a path on this site, never another site (an open redirect), never sign-in. */
 export function safeNext(next: string | null): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
+  if (!next || !next.startsWith("/")) return "/";
   try {
-    const url = new URL(next, location.origin); // also catches "/\t/host", which parses as "//host"
-    return url.origin === location.origin ? url.pathname + url.search + url.hash : "/";
+    // parse first: "/\t/host", "/.//host" and "/a/..//host" only show their "//" once normalised
+    const url = new URL(next, location.origin);
+    const out = url.pathname + url.search + url.hash;
+    const signIn = url.pathname.replace(/\/+$/, "").toLowerCase() === "/sign-in";
+    return url.origin === location.origin && !out.startsWith("//") && !signIn ? out : "/";
   } catch {
     return "/";
   }
@@ -20,6 +24,7 @@ export function SignIn() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  useTitle("Sign in");
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -30,6 +35,7 @@ export function SignIn() {
       navigate(safeNext(params.get("next")), { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.error : "Sign-in failed. Try again.");
+    } finally {
       setPending(false);
     }
   }

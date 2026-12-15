@@ -50,6 +50,14 @@ describe("api", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
+  it("does not send the sign-in page to sign-in again", async () => {
+    vi.stubGlobal("fetch", fakeFetch({ "/api/me": [401, { error: "Sign in first." }] }));
+    const assign = vi.fn();
+    vi.stubGlobal("location", { pathname: "/sign-in", search: "?next=%2F", assign });
+    await expect(api("/api/me")).rejects.toMatchObject({ status: 401, error: "Sign in first." });
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   it("turns a 409 with stale into ApiError.stale", async () => {
     vi.stubGlobal("fetch", fakeFetch({
       "POST /api/decide": [409, { error: "This incident changed. Reload it.", stale: true }],
