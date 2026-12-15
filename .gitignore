@@ -35,3 +35,6 @@ task.md
 examples/*/dbt/target/
 examples/*/dbt/logs/
 examples/*/dbt/.user.yml
+
+# Stranger-tester rounds stay on this machine
+stranger_tests/rounds/
