@@ -974,15 +974,24 @@ class SentinelStore:
                 logger.warning("Skipping unreadable incident row")
         return out
 
-    def list_incidents(self, limit: int = 500) -> List[Incident]:
-        """Return the newest *limit* incidents (by ``created_at``), newest first."""
+    def list_incidents(self, limit: int = 500, *, dataset: Optional[str] = None,
+                       statuses: Optional[Sequence[str]] = None, id_prefix: Optional[str] = None) -> List[Incident]:
+        """Return the newest *limit* incidents (by ``created_at``), newest first; optionally only
+        *dataset*'s, those in *statuses*, or those whose id starts with *id_prefix*."""
+        where, params = ["TRUE"], []
+        if dataset is not None:
+            where.append("dataset = ?")
+            params.append(dataset)
+        if statuses:
+            where.append(f"status IN ({', '.join('?' * len(statuses))})")
+            params += list(statuses)
+        if id_prefix:
+            where.append("starts_with(incident_id, ?)")
+            params.append(id_prefix)
         rows = self._fetchall(
-            """
-            SELECT data FROM incidents
-            ORDER BY CAST(data->>'created_at' AS TIMESTAMPTZ) DESC
-            LIMIT ?
-            """,
-            [limit],
+            f"SELECT data FROM incidents WHERE {' AND '.join(where)} "
+            "ORDER BY CAST(data->>'created_at' AS TIMESTAMPTZ) DESC LIMIT ?",
+            [*params, limit],
         )
         out: List[Incident] = []
         for (data,) in rows:
@@ -1045,14 +1054,31 @@ class SentinelStore:
         """Rows written before the hash chain existed (seq NULL): the chain can't vouch for them."""
         return self._fetchall("SELECT count(*) FROM audit_log WHERE seq IS NULL")[0][0]
 
-    def get_audit_rows(self, limit: int = 100) -> list:
-        """Newest audit rows for display: (entry_id, ts in UTC, incident_id, event, actor, detail)."""
+    def get_audit_rows(self, limit: int = 100, incident_id: Optional[str] = None) -> list:
+        """Newest audit rows for display (of one incident if given):
+        (entry_id, ts in UTC, incident_id, event, actor, detail)."""
         rows = self._fetchall(
-            "SELECT entry_id, ts, incident_id, event, actor, detail "
-            "FROM audit_log ORDER BY seq DESC NULLS LAST, ts DESC LIMIT ?",
-            [limit],
+            "SELECT entry_id, ts, incident_id, event, actor, detail FROM audit_log "
+            + ("WHERE incident_id = ? " if incident_id is not None else "")
+            + "ORDER BY seq DESC NULLS LAST, ts DESC LIMIT ?",
+            [incident_id, limit] if incident_id is not None else [limit],
         )
         return [(r[0], to_utc(r[1]), *r[2:]) for r in rows]  # DuckDB returns this computer's zone
+
+    def last_audit_hash(self) -> Optional[str]:
+        """The hash of the newest chained audit entry; None before the first."""
+        rows = self._fetchall("SELECT hash FROM audit_log WHERE seq IS NOT NULL ORDER BY seq DESC LIMIT 1")
+        return rows[0][0] if rows else None
+
+    def change_token(self) -> str:
+        """Changes whenever a screen would: a new audit entry (decisions, reports, actions), run,
+        metric, or open-incident count. (No ``created_at`` is stored with metrics, so their count
+        and newest ``ts_run`` stand in for "the newest metric".)"""
+        parts = self._fetchall(
+            "SELECT (SELECT COUNT(*) FROM runs), "
+            "(SELECT COUNT(*) FROM incidents WHERE status NOT IN ('resolved', 'suppressed', 'rejected')), "
+            "(SELECT COUNT(*) FROM run_metrics), (SELECT MAX(ts_run) FROM run_metrics)")[0]
+        return hashlib.sha256(repr((self.last_audit_hash(), *parts)).encode()).hexdigest()[:16]
 
     # ── SuppressionRules ───────────────────────────────────────────────────
 
@@ -1172,6 +1198,24 @@ class SentinelStore:
         run["source"] = json.loads(run["source"]) if run["source"] else {}
         run["period_end"] = run["period_end"] and to_utc(run["period_end"])
         return run
+
+    def last_runs(self) -> List[Dict[str, Any]]:
+        """Each dataset's newest run (probes left out), the dataset with the newest run first:
+        ``{dataset, run_id, recorded_at}``. *recorded_at* is the newest time the run's metrics and
+        job signals carry (no write time is stored), else its period end."""
+        rows = self._fetchall(
+            "SELECT dataset, run_id, period_end FROM (SELECT dataset, run_id, period_end, seq, "
+            "ROW_NUMBER() OVER (PARTITION BY dataset ORDER BY seq DESC NULLS LAST) AS n FROM runs "
+            "WHERE COALESCE(probe, FALSE) = FALSE) x WHERE n = 1 ORDER BY seq DESC NULLS LAST, dataset")
+        out = []
+        for dataset, run_id, period_end in rows:
+            times = [t for (t,) in self._fetchall("SELECT MAX(ts_run) FROM run_metrics WHERE run_id = ?", [run_id])
+                     if t is not None]
+            times += [t for s in self.get_ops_signals(run_id) for t in (s.started_at, s.ended_at) if t is not None]
+            times = [to_utc(t) for t in times]
+            out.append({"dataset": dataset, "run_id": run_id,
+                        "recorded_at": max(times) if times else period_end and to_utc(period_end)})
+        return out
 
     def max_run_day(self, dataset: str) -> Optional[int]:
         """The highest demo day recorded (``source.day``): the dashboard's next PaySim day follows it."""

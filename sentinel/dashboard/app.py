@@ -12,7 +12,6 @@ import html
 import logging
 import os
 import re
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
@@ -32,10 +31,8 @@ from sentinel.governance.approval import (
 from sentinel.governance.audit import verify_audit_chain
 from sentinel.governance.decisions import DecisionRefused, approve, check_approval, decide, undo
 from sentinel.governance.resolution import WATCHABLE, unreported
-from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract, load_intent
 from sentinel.memory.store import MemoryStore
-from sentinel.observability.detection.engine import max_severity
 from sentinel.observability.store import SentinelStore, StoreBusy
 from sentinel.orchestrator import process_run
 from sentinel.pipeline.faults import FaultSpec
@@ -47,32 +44,21 @@ from sentinel.schemas import (
     IncidentStatus,
     ReasonCode,
 )
+from sentinel.views import CLOSED as _CLOSED
+from sentinel.views import DATA_CHECKS as _DATA_CHECKS
+from sentinel.views import NEEDS_ATTENTION as _NEEDS_ATTENTION
+from sentinel.views import NOT_OK as _NOT_OK
+from sentinel.views import SEVERITY_RANK, airflow_links  # noqa: F401 - airflow_links: tests read it here
+from sentinel.views import STAGE_LABELS as _STAGE_LABELS
+from sentinel.views import STAGE_ORDER as _STAGE_ORDER
+from sentinel.views import data_stages as _data_stages
+from sentinel.views import flow_order as _flow_order
+from sentinel.views import headline as _headline
+from sentinel.views import needs_attention as _needs_attention
+from sentinel.views import op_badge as _op_badge
+from sentinel.views import severity as _severity
 
 logger = logging.getLogger(__name__)
-
-# Pipeline lineage (stage order + display labels) for the flow graph.
-_STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
-_STAGE_LABELS = {
-    "raw_transactions": "raw",
-    "cleaned_typed": "cleaned",
-    "enriched": "enriched",
-    "fraud_scoring_features": "fraud_features",
-}
-_DATA_CHECKS = {"freshness", "volume", "null_rate", "schema", "distribution",
-                "validity", "uniqueness"}
-
-
-def _op_badge(a) -> str:
-    """Human-readable badge for an operational anomaly (reason from metric)."""
-    reason = a.metric.split(".")[-1]
-    return {
-        "oom": "OOM (exit 137)",
-        "timeout": "timeout",
-        "slow": "slow job",
-        "job_failed": "job failed",
-        "retry_storm": f"retry ×{a.observed}",
-    }.get(reason, reason)
-
 
 # ── Initialise singletons ────────────────────────────────────────────────
 
@@ -96,7 +82,6 @@ SEVERITY_COLORS = {
     "high": "#f97316",
     "critical": "#ef4444",
 }
-SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 STATUS_COLORS = {
     "open": "#3b82f6",
@@ -180,10 +165,6 @@ def _status_pill(status: str) -> str:
     return _pill(STATUS_LABELS.get(status, status), STATUS_COLORS.get(status, "#94a3b8"))
 
 
-def _severity(inc: Incident) -> str:
-    return (inc.report.severity if inc.report else max_severity(inc.anomalies)).value
-
-
 def _access_gate() -> bool:
     """Optional shared-password gate (SENTINEL_DASHBOARD_PASSWORD) + required operator name."""
     expected = os.getenv("SENTINEL_DASHBOARD_PASSWORD", "")
@@ -214,10 +195,6 @@ def _access_gate() -> bool:
 
 def _operator() -> str:
     return st.session_state.get("operator", "")
-
-
-def _needs_attention(i: Incident) -> bool:
-    return i.status in _NEEDS_ATTENTION or snooze_expired(i)
 
 
 def _render_header(store: SentinelStore, incidents: list[Incident], dataset: str, elsewhere: int):
@@ -368,15 +345,6 @@ def _run_label(store: SentinelStore, run_id: str, tz: str | None = None) -> str:
     return f"period ends {when}{attempt} · {run_id}"
 
 
-def _flow_order(store: SentinelStore, run_id: str) -> list[str]:
-    """A run's jobs and data stages in the order they ran.
-
-    shortcut: ordered by start time; a task that never started is drawn last; one row of boxes,
-    draw parallel branches side by side if teams run wide DAGs."""
-    order = [s.job_name for s in sorted(store.get_ops_signals(run_id), key=lambda s: s.started_at)]
-    return order + [d for d in (store.run_stages(run_id) or {}).get("data", []) if d not in order]
-
-
 def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
     """Run a PaySim batch, optionally with an injected fault (the demo dataset only)."""
     intent = load_intent("transactions")
@@ -510,16 +478,6 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
 
 # ── Health Timeline ──────────────────────────────────────────────────────
 
-def _data_stages(store: SentinelStore, dataset: str) -> list[str]:
-    """The dataset's data stages, from its newest run that read any."""
-    if dataset == "transactions":
-        return _STAGE_ORDER
-    for run_id in store.list_runs(dataset, 10):
-        if data := (store.run_stages(run_id) or {}).get("data"):
-            return list(data)
-    return []
-
-
 def _render_health_timeline(store: SentinelStore, dataset: str):
     tz = load_contract(store, dataset).weekend_baseline_tz
     stages = _data_stages(store, dataset)
@@ -591,9 +549,6 @@ def _render_metric_chart(store: SentinelStore, dataset: str, stage: str, tz: str
                "coloured by severity.")
 
 
-_NOT_OK = {"failed", "skipped", "upstream_failed"}
-
-
 def _render_job_chart(store: SentinelStore, dataset: str, tz: str | None):
     """Each job's duration over the dataset's recent runs; runs where it didn't succeed in red."""
     ops = store.get_recent_ops(dataset, 60)
@@ -645,9 +600,6 @@ def _render_check_strip(store: SentinelStore, dataset: str):
 
 # ── Incidents ────────────────────────────────────────────────────────────
 
-_NEEDS_ATTENTION = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.report_invalid}
-_CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected,
-           IncidentStatus.acknowledged_manual}
 _VIEWS = {
     "Needs attention": lambda i: i.status in _NEEDS_ATTENTION or snooze_expired(i),
     "Confirming": lambda i: i.status == IncidentStatus.acted,
@@ -698,14 +650,6 @@ def _fmt(v) -> str:
     if isinstance(v, float):
         return f"{v:,.4g}"
     return str(v)
-
-
-def _headline(inc: Incident) -> str:
-    """Short, data-derived summary for the card title (no LLM text)."""
-    a = inc.anomalies[0] if inc.anomalies else None
-    what = f"{a.check_type.value} · {a.metric}" if a else "no signals"
-    more = f" +{len(inc.anomalies) - 1}" if len(inc.anomalies) > 1 else ""
-    return what + more
 
 
 def _render_incident_card(
@@ -813,19 +757,6 @@ def _render_incident_card(
                 + f"<span>Fix worked <b>{_e(worked)}</b></span>"
                 + f"<span>Time to resolve <b>{_e(ttr)}</b></span></div>",
                 unsafe_allow_html=True)
-
-
-def airflow_links(run: dict, stage: str, jobs, base: str) -> list[tuple[str, str]]:
-    """``(label, url)`` for the run's DAG run in Airflow's UI, and the task behind *stage*."""
-    src = run.get("source") or {}
-    if src.get("kind") != "airflow" or not base:
-        return []
-    q = lambda x: quote(str(x), safe="")  # noqa: E731 - run ids hold ':' and '+'
-    url = f"{base.rstrip('/')}/dags/{q(src['dag_id'])}/runs/{q(src['dag_run_id'])}"
-    links = [("Open DAG run in Airflow", url)]
-    if src.get("tasks") and (task := task_for(stage, set(jobs), set(src["tasks"]), src.get("dbt_task_id"))):
-        links.append((f"Open task {task}", f"{url}/tasks/{q(task)}"))
-    return links
 
 
 def _render_run_context(incident: Incident, store: SentinelStore, ns: str):

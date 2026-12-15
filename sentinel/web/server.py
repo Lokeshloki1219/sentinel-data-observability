@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sentinel.schemas import AuditEvent
 from sentinel.web.accounts import NAME_RE, SESSION_HOURS, Accounts, Session
+from sentinel.web.api_read import router as read_router
 from sentinel.web.deps import clean, current_session, raw_session_id
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,8 @@ def create_app(settings: WebSettings) -> FastAPI:
         except ValueError:
             raise HTTPException(422, BAD_NAME) from None
         return {"name": name}
+
+    app.include_router(read_router)  # before the catch-all page route below
 
     static = settings.static_dir.resolve() if settings.static_dir else None
 
