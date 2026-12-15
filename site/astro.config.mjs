@@ -35,7 +35,7 @@ export default defineConfig({
     onscreen,
     starlight({
       title: "Sentinel",
-      customCss: ["../design/tokens.css", "./src/styles/starlight.css"],
+      customCss: ["../design/tokens.css", "./src/styles/fonts.css", "./src/styles/starlight.css"],
       plugins: [starlightLinksValidator()],
       expressiveCode: { plugins: [focusableCode] },
       sidebar: [

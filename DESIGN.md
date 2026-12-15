@@ -24,8 +24,10 @@ and graded warning marks that are shapes and words before they are colours.
   follows the system setting or the visitor's toggle; both themes are designed and checked, neither
   is an automatic flip.
 - **Mode.** The front page persuades; the docs are read; the app is operated. They share one ink,
-  one type family and one spacing rhythm. The front page spends its boldness in one place, the
-  animated pipeline loop; the docs and app spend it on precision and calm.
+  one type family and one spacing rhythm. The front page leads with a real record (NYC 311
+  around Hurricane Ida, replayed through Sentinel: its line, its normal range per day and the
+  alerts it raised) and spends its motion in one place, the animated pipeline loop; the docs and
+  app spend it on precision and calm.
 - **What it refuses.** The observability-dashboard look (near-black with neon), the SaaS kit (card
   grids, gradients, eyebrows), and the editorial look (cream, serif, terracotta).
 
@@ -118,9 +120,11 @@ filter changes the count. A seventh series folds into "Other".
 
 Chart rules (from the `dataviz` method): one y-axis; 2px lines, markers at least 8px; recessive
 grid in the hairline colour; a legend for two or more series and direct labels for up to four;
-a table view or visible values for every chart. The metric chart's anomaly is marked by colour,
-shape and a text label. Scatter-like charts, where every series touches every other, use slots
-1 to 3 only.
+a table view or visible values for every chart. Alerts on a chart are marked by their severity
+shape and colour, named in the legend, and given an accessible label with the measured and
+expected values. A normal range is drawn only from Sentinel's own baseline, day by day; where
+there was none yet, nothing is drawn. Scatter-like charts, where every series touches every
+other, use slots 1 to 3 only.
 
 ### Validation
 
@@ -189,8 +193,8 @@ Motion explains a change of state; it never decorates (spec, "Rules for motion a
 - `--sn-ease`: `cubic-bezier(0.16, 1, 0.3, 1)`, a fast start that settles. No bounce, no elastic.
 - Animate `transform`, `opacity` and `clip-path`/stroke-dashoffset only; nothing that moves layout.
 - **Reduced motion.** Under `prefers-reduced-motion: reduce` the tokens set both durations to 0ms,
-  so token-driven transitions become instant; longer pieces (the front-page loop, the chart draw)
-  check the media query themselves and show their final, still state.
+  so token-driven transitions become instant; longer pieces (the front-page loop) check the
+  media query themselves and show their final, still state.
 - **Order.** Text and layout render first, without JavaScript; animation starts after, inside
   space already reserved, and never shifts what the reader is reading. No page-load choreography
   and no fade-up on every section.
@@ -215,4 +219,4 @@ Motion explains a change of state; it never decorates (spec, "Rules for motion a
 - **Severity chip.** Shape + word, `--sn-text` on `--sn-surface`, hairline edge. Colour sits in
   the shape only.
 - **Sample data.** Anything showing made-up incidents, rows or metrics carries a visible
-  "Sample data" label in `--sn-text-muted`.
+  "Sample data" label in `--sn-text-muted`. Real data says where it came from instead.

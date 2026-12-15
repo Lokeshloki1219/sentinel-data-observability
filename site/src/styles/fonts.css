@@ -1,0 +1,17 @@
+/* Atkinson Hyperlegible Next and Mono (SIL OFL 1.1, licences beside the files), self-hosted as
+   DESIGN.md asks: Latin subset, variable weight axis, no font CDN. Until a file arrives, the
+   system stack in tokens.css shows. */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../assets/fonts/atkinson-hyperlegible-next-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Atkinson Hyperlegible Mono";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../assets/fonts/atkinson-hyperlegible-mono-latin.woff2") format("woff2");
+}

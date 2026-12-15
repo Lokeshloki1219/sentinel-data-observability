@@ -1,0 +1,410 @@
+{
+ "source": "NYC Open Data, 311 Service Requests, replayed with `sentinel try nyc311 --from 2021-07-25 --to 2021-09-08`",
+ "alerts": [
+  {
+   "date": "2021-08-22",
+   "severity": "critical",
+   "check": "mix"
+  },
+  {
+   "date": "2021-08-30",
+   "severity": "high",
+   "check": "rule"
+  },
+  {
+   "date": "2021-09-01",
+   "severity": "critical",
+   "check": "mix"
+  },
+  {
+   "date": "2021-09-02",
+   "severity": "critical",
+   "check": "count"
+  },
+  {
+   "date": "2021-09-07",
+   "severity": "medium",
+   "check": "count"
+  }
+ ],
+ "days": [
+  {
+   "date": "2021-07-25",
+   "requests": 9736,
+   "weekend": true
+  },
+  {
+   "date": "2021-07-26",
+   "requests": 9997,
+   "weekend": false
+  },
+  {
+   "date": "2021-07-27",
+   "requests": 8975,
+   "weekend": false
+  },
+  {
+   "date": "2021-07-28",
+   "requests": 8990,
+   "weekend": false
+  },
+  {
+   "date": "2021-07-29",
+   "requests": 8444,
+   "weekend": false
+  },
+  {
+   "date": "2021-07-30",
+   "requests": 9437,
+   "weekend": false
+  },
+  {
+   "date": "2021-07-31",
+   "requests": 9934,
+   "weekend": true
+  },
+  {
+   "date": "2021-08-01",
+   "requests": 9443,
+   "weekend": true
+  },
+  {
+   "date": "2021-08-02",
+   "requests": 9532,
+   "weekend": false,
+   "expected": 9169,
+   "low": 7424,
+   "high": 10913,
+   "z": 0.62
+  },
+  {
+   "date": "2021-08-03",
+   "requests": 9437,
+   "weekend": false,
+   "expected": 9229,
+   "low": 7607,
+   "high": 10852,
+   "z": 0.38
+  },
+  {
+   "date": "2021-08-04",
+   "requests": 8889,
+   "weekend": false,
+   "expected": 9259,
+   "low": 7759,
+   "high": 10759,
+   "z": -0.74
+  },
+  {
+   "date": "2021-08-05",
+   "requests": 9323,
+   "weekend": false,
+   "expected": 9213,
+   "low": 7770,
+   "high": 10656,
+   "z": 0.23
+  },
+  {
+   "date": "2021-08-06",
+   "requests": 8890,
+   "weekend": false,
+   "expected": 9225,
+   "low": 7871,
+   "high": 10579,
+   "z": -0.74
+  },
+  {
+   "date": "2021-08-07",
+   "requests": 8488,
+   "weekend": true
+  },
+  {
+   "date": "2021-08-08",
+   "requests": 7059,
+   "weekend": true
+  },
+  {
+   "date": "2021-08-09",
+   "requests": 10064,
+   "weekend": false,
+   "expected": 9191,
+   "low": 7876,
+   "high": 10507,
+   "z": 1.99
+  },
+  {
+   "date": "2021-08-10",
+   "requests": 8165,
+   "weekend": false,
+   "expected": 9271,
+   "low": 7794,
+   "high": 10748,
+   "z": -2.25
+  },
+  {
+   "date": "2021-08-11",
+   "requests": 8660,
+   "weekend": false,
+   "expected": 9179,
+   "low": 7476,
+   "high": 10881,
+   "z": -0.91
+  },
+  {
+   "date": "2021-08-12",
+   "requests": 8810,
+   "weekend": false,
+   "expected": 9139,
+   "low": 7452,
+   "high": 10825,
+   "z": -0.58
+  },
+  {
+   "date": "2021-08-13",
+   "requests": 9573,
+   "weekend": false,
+   "expected": 9115,
+   "low": 7474,
+   "high": 10757,
+   "z": 0.84
+  },
+  {
+   "date": "2021-08-14",
+   "requests": 9257,
+   "weekend": true,
+   "expected": 8932,
+   "low": 5377,
+   "high": 12487,
+   "z": 0.27
+  },
+  {
+   "date": "2021-08-15",
+   "requests": 9358,
+   "weekend": true,
+   "expected": 8986,
+   "low": 5782,
+   "high": 12191,
+   "z": 0.35
+  },
+  {
+   "date": "2021-08-16",
+   "requests": 9330,
+   "weekend": false,
+   "expected": 9146,
+   "low": 7525,
+   "high": 10767,
+   "z": 0.34
+  },
+  {
+   "date": "2021-08-17",
+   "requests": 8720,
+   "weekend": false,
+   "expected": 9157,
+   "low": 7585,
+   "high": 10730,
+   "z": -0.83
+  },
+  {
+   "date": "2021-08-18",
+   "requests": 7875,
+   "weekend": false,
+   "expected": 9132,
+   "low": 7576,
+   "high": 10687,
+   "z": -2.42
+  },
+  {
+   "date": "2021-08-19",
+   "requests": 8832,
+   "weekend": false,
+   "expected": 9062,
+   "low": 7311,
+   "high": 10813,
+   "z": -0.39
+  },
+  {
+   "date": "2021-08-20",
+   "requests": 9569,
+   "weekend": false,
+   "expected": 9050,
+   "low": 7341,
+   "high": 10759,
+   "z": 0.91
+  },
+  {
+   "date": "2021-08-21",
+   "requests": 9932,
+   "weekend": true,
+   "expected": 9039,
+   "low": 6084,
+   "high": 11995,
+   "z": 0.91
+  },
+  {
+   "date": "2021-08-22",
+   "requests": 7520,
+   "weekend": true,
+   "expected": 9039,
+   "low": 6084,
+   "high": 11995,
+   "z": -1.54
+  },
+  {
+   "date": "2021-08-23",
+   "requests": 9958,
+   "weekend": false,
+   "expected": 9076,
+   "low": 7376,
+   "high": 10775,
+   "z": 1.56
+  },
+  {
+   "date": "2021-08-24",
+   "requests": 10088,
+   "weekend": false,
+   "expected": 9076,
+   "low": 7376,
+   "high": 10775,
+   "z": 1.79
+  },
+  {
+   "date": "2021-08-25",
+   "requests": 9251,
+   "weekend": false,
+   "expected": 9124,
+   "low": 7340,
+   "high": 10908,
+   "z": 0.21
+  },
+  {
+   "date": "2021-08-26",
+   "requests": 9321,
+   "weekend": false,
+   "expected": 9130,
+   "low": 7387,
+   "high": 10873,
+   "z": 0.33
+  },
+  {
+   "date": "2021-08-27",
+   "requests": 8960,
+   "weekend": false,
+   "expected": 9138,
+   "low": 7431,
+   "high": 10845,
+   "z": -0.31
+  },
+  {
+   "date": "2021-08-28",
+   "requests": 8853,
+   "weekend": true,
+   "expected": 9039,
+   "low": 6084,
+   "high": 11995,
+   "z": -0.19
+  },
+  {
+   "date": "2021-08-29",
+   "requests": 9892,
+   "weekend": true,
+   "expected": 9016,
+   "low": 6273,
+   "high": 11759,
+   "z": 0.96
+  },
+  {
+   "date": "2021-08-30",
+   "requests": 9925,
+   "weekend": false,
+   "expected": 9130,
+   "low": 7457,
+   "high": 10804,
+   "z": 1.42
+  },
+  {
+   "date": "2021-08-31",
+   "requests": 9270,
+   "weekend": false,
+   "expected": 9162,
+   "low": 7456,
+   "high": 10868,
+   "z": 0.19
+  },
+  {
+   "date": "2021-09-01",
+   "requests": 10559,
+   "weekend": false,
+   "expected": 9166,
+   "low": 7494,
+   "high": 10839,
+   "z": 2.5
+  },
+  {
+   "date": "2021-09-02",
+   "requests": 15205,
+   "weekend": false,
+   "expected": 9166,
+   "low": 7494,
+   "high": 10839,
+   "z": 10.83,
+   "alert": "critical"
+  },
+  {
+   "date": "2021-09-03",
+   "requests": 11833,
+   "weekend": false,
+   "expected": 9166,
+   "low": 7494,
+   "high": 10839,
+   "z": 4.78,
+   "alert": "high",
+   "joined": "2021-09-02"
+  },
+  {
+   "date": "2021-09-04",
+   "requests": 11539,
+   "weekend": true,
+   "expected": 9113,
+   "low": 6402,
+   "high": 11825,
+   "z": 2.68
+  },
+  {
+   "date": "2021-09-05",
+   "requests": 11609,
+   "weekend": true,
+   "expected": 9113,
+   "low": 6402,
+   "high": 11825,
+   "z": 2.76
+  },
+  {
+   "date": "2021-09-06",
+   "requests": 11522,
+   "weekend": false,
+   "expected": 9166,
+   "low": 7494,
+   "high": 10839,
+   "z": 4.22
+  },
+  {
+   "date": "2021-09-07",
+   "requests": 11499,
+   "weekend": false,
+   "expected": 9166,
+   "low": 7494,
+   "high": 10839,
+   "z": 4.18,
+   "alert": "medium"
+  },
+  {
+   "date": "2021-09-08",
+   "requests": 10089,
+   "weekend": false,
+   "expected": 9166,
+   "low": 7494,
+   "high": 10839,
+   "z": 1.65
+  }
+ ]
+}

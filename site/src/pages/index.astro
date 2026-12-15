@@ -3,32 +3,42 @@ import Front from "../layouts/Front.astro";
 import Catches from "../components/Catches.astro";
 import Loop from "../components/Loop.astro";
 import InstallTabs from "../components/InstallTabs.astro";
-import MetricChart from "../components/MetricChart.astro";
+import IdaChart from "../components/IdaChart.astro";
+import CopyButton from "../components/CopyButton.astro";
 import IncidentCard from "../components/IncidentCard.tsx";
 import incident from "../data/sample-incident.json";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const pitch =
-  "Sentinel watches every run of your Python, dbt or Airflow pipeline. When the data looks wrong, it shows what changed, has an AI explain the likely cause, and offers a fix that runs only after you approve it.";
+  "Sentinel watches every run of your Python, dbt or Airflow pipeline. It learns what each dataset normally looks like, flags the run that doesn’t fit, shows why, and changes nothing until you approve.";
 ---
 
 <Front title="Sentinel: know what broke in your data, and why" description={pitch}>
-  <div class="intro" slot="intro">
-    <h1>Know what broke in last night’s data, and why</h1>
-    <p>{pitch}</p>
-    <div class="actions">
-      <a class="button primary" href={`${base}docs/quick-start/`}>Read the quick start</a>
-      <a class="button" href="https://github.com/Lokeshloki1219/sentinel-data-observability">See the code on GitHub</a>
+  <div slot="intro">
+    <div class="intro">
+      <h1>Forty-six days of New York’s 311 requests. Five alerts: four from two storms, one from a broken rule.</h1>
+      <div class="pitch">
+        <p>{pitch}</p>
+        <div>
+          <div class="command">
+            <pre id="hero-pip" tabindex="0"><code>pip install sentinel-observability</code></pre>
+            <CopyButton target="hero-pip" />
+          </div>
+          <div class="actions">
+            <a class="button primary" href={`${base}docs/quick-start/`}>Read the quick start</a>
+            <a class="button" href="https://github.com/Lokeshloki1219/sentinel-data-observability">See the code on GitHub</a>
+          </div>
+        </div>
+      </div>
     </div>
+    <IdaChart />
   </div>
 
   <Loop slot="loop" />
 
-  <MetricChart slot="chart" />
-
   <section slot="card" aria-labelledby="card-heading">
     <h2 id="card-heading">Decide on an incident</h2>
-    <p class="lead">This is the card Sentinel opens for that run. Choose what to do, and see what would happen.</p>
+    <p class="lead">Here is the card Sentinel opens for an incident. Choose what to do, and see what would happen.</p>
     <IncidentCard client:onscreen incident={incident} />
   </section>
 
@@ -43,24 +53,57 @@ const pitch =
 
 <style>
   .intro {
-    padding: var(--sn-space-8) 0 var(--sn-space-6);
-    max-width: 46rem;
+    padding: var(--sn-space-8) 0 0;
+  }
+  .pitch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-5) var(--sn-space-8);
+    align-items: start;
+    margin-top: var(--sn-space-5);
+  }
+  @media (min-width: 60rem) {
+    .pitch {
+      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr);
+    }
   }
   h1 {
     font-size: clamp(2.25rem, 1.6rem + 3vw, 3.5rem);
     font-weight: 800;
     letter-spacing: -0.02em;
+    max-width: 26ch;
   }
-  .intro p {
+  .pitch > p {
     font-size: 1.2rem;
     max-width: 60ch;
-    margin: var(--sn-space-5) 0 0;
+    margin: 0;
+    color: var(--sn-text-muted);
+  }
+  .command {
+    display: flex;
+    gap: var(--sn-space-3);
+  }
+  @media (max-width: 40rem) {
+    .command {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--sn-space-3) var(--sn-space-4);
+    overflow-x: auto;
+    background: var(--sn-surface);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-radius: var(--sn-radius);
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sn-space-3);
-    margin-top: var(--sn-space-6);
+    margin-top: var(--sn-space-4);
   }
   .button {
     display: inline-flex;

@@ -3,6 +3,7 @@
 // docs/concepts/actions-and-approval.md and sentinel/governance), nothing is sent anywhere.
 import { useState, type ReactNode } from "react";
 import "./IncidentCard.css";
+import { SHAPES } from "./severity";
 
 export interface SampleIncident {
   id: string;
@@ -13,14 +14,6 @@ export interface SampleIncident {
   confidence: number;
   action: { label: string; rows: number; reversible: boolean };
 }
-
-// DESIGN.md, Severity: each level has its own silhouette, so the grade never rests on colour.
-const SHAPES: Record<string, string> = {
-  critical: "M5.2 1.5h5.6l3.7 3.7v5.6l-3.7 3.7H5.2L1.5 10.8V5.2z",
-  high: "M8 1.8l6.5 12H1.5z",
-  medium: "M8 1.5l6.5 6.5-6.5 6.5L1.5 8z",
-  low: "M8 2a6 6 0 1 0 0 12A6 6 0 1 0 8 2z",
-};
 
 export default function IncidentCard({ incident }: { incident: SampleIncident }) {
   const [choice, setChoice] = useState<string>();
