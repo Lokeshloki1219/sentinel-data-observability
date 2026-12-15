@@ -1,4 +1,5 @@
 import { Route, Routes, useParams } from "react-router-dom";
+import { Incident } from "./pages/Incident";
 import { Incidents } from "./pages/Incidents";
 import { Placeholder } from "./pages/Placeholder";
 import { Shell } from "./shell/Shell";
@@ -12,7 +13,7 @@ function Inbox() {
     <Split
       list={<Incidents />}
       incident={id
-        ? <Placeholder title={`Incident ${id}`} text="The incident loads here." />
+        ? <Incident />
         : <Placeholder level={2} title="No incident selected" text="Choose an incident from the list." />}
     />
   );

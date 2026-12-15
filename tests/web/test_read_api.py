@@ -183,6 +183,23 @@ def test_closed_view_truncates_at_500_and_search_finds_older(app_client, store_u
     assert app_client.get("/api/incidents", params={"view": "attention"}).json()["truncated"] is False
 
 
+def test_an_expired_snooze_resurfaces_in_the_row_and_the_timeline(app_client, seeded, store_url):
+    inc, _ = seeded
+    ended = datetime.now(timezone.utc) - timedelta(hours=1)
+    with _Store(store_url) as store:
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.snoozed, "snoozed_until": ended}))
+    row = app_client.get("/api/incidents").json()["rows"][0]
+    assert datetime.fromisoformat(row["resurfaced_at"]) == ended
+    events = app_client.get(f"/api/incidents/{inc.incident_id}").json()["timeline"]
+    assert events[-1]["event"] == "resurfaced" and datetime.fromisoformat(events[-1]["at"]) == ended
+    with _Store(store_url) as store:  # still snoozed: nothing came back yet
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.snoozed,
+                                                     "snoozed_until": datetime.now(timezone.utc) + timedelta(hours=3)}))
+    assert app_client.get("/api/incidents", params={"view": "all"}).json()["rows"][0]["resurfaced_at"] is None
+    detail = app_client.get(f"/api/incidents/{inc.incident_id}").json()
+    assert all(e["event"] != "resurfaced" for e in detail["timeline"])
+
+
 def test_changes_token_moves_after_run_and_decision(app_client, seeded, store_url, tmp_path):
     inc, _ = seeded
     token = app_client.get("/api/changes").json()["token"]

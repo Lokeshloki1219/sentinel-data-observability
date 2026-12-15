@@ -149,8 +149,8 @@ describe("Incidents list", () => {
     lastSeen.mark(new Date(Date.now() - 2 * 3_600_000)); // 2 hours ago
     incidents = () => reply([
       row("aaaa1111", { created_at: new Date(Date.now() - 3_600_000).toISOString() }), // after the mark
-      row("bbbb2222", { timeline: [{ at: new Date(Date.now() - 60_000).toISOString(), event: "resurfaced", by: "sentinel" }] }),
-      row("cccc3333", { timeline: [{ at: new Date(Date.now() - 5 * 3_600_000).toISOString(), event: "resurfaced", by: "sentinel" }] }),
+      row("bbbb2222", { resurfaced_at: new Date(Date.now() - 60_000).toISOString() }),
+      row("cccc3333", { resurfaced_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }),
     ]);
     renderAt("/");
     const at = async (id: RegExp) => (await screen.findByRole("link", { name: id })).closest("li")!;

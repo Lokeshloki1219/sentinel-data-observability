@@ -105,11 +105,16 @@ def _contract(store, dataset: str) -> Optional[IntentConfig]:
         return None
 
 
+def _resurfaced_at(i: Incident) -> Optional[datetime]:
+    """When an expired snooze brought the incident back (derived at read time, never stored)."""
+    return i.snoozed_until if i.snoozed_until is not None and snooze_expired(i) else None
+
+
 def _row(i: Incident) -> dict:
     r = i.resolution
     return {"id": i.incident_id, "short_id": i.incident_id[:8], "dataset": i.dataset, "severity": severity(i),
             "stage": i.stage, "status": i.status.value, "needs_attention": needs_attention(i),
-            "headline": headline(i), "created_at": i.created_at,
+            "headline": headline(i), "created_at": i.created_at, "resurfaced_at": _resurfaced_at(i),
             "last_decision": r and {"decision": r.decision.value, "reason": r.reason.value,
                                     "by": r.decided_by, "at": r.decided_at}}
 
@@ -221,7 +226,8 @@ def incident_detail(incident_id: str, request: Request):
             "related": [{"incident_id": m.incident_id, "summary": m.summary_text, "outcome": m.outcome}
                         for m in similar],
             "no_later_metric": unreported(inc, store) if inc.status in WATCHABLE else [],
-            "timeline": timeline(store.get_audit_rows(1000, incident_id=inc.incident_id)),
+            "timeline": timeline(store.get_audit_rows(1000, incident_id=inc.incident_id))
+            + ([{"at": back, "event": "resurfaced", "by": "system"}] if (back := _resurfaced_at(inc)) else []),
             "decidable": decidable,
             "can_undo": inc.status == IncidentStatus.acted and inc.executed_action is not None
             and bool((done := get_action(inc.executed_action.type)) and done.reversible),

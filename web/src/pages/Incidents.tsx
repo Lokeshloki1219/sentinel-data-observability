@@ -11,7 +11,7 @@ type Row = {
   id: string; short_id: string; dataset: string; severity: string; stage: string; status: string;
   headline: string; created_at: string;
   last_decision: { decision: string; by: string | null } | null;
-  timeline?: { at: string; event: string }[]; // when the server sends it, "came back" can show
+  resurfaced_at?: string | null; // an expired snooze brought it back
 };
 type Reply = {
   rows: Row[];
@@ -21,12 +21,12 @@ type Reply = {
 };
 
 const VIEWS = [["attention", "Needs attention"], ["confirming", "Confirming"], ["closed", "Closed"]] as const;
-const STATUS: Record<string, string> = {
+export const STATUS: Record<string, string> = {
   open: "Open", awaiting_approval: "Awaiting approval", acted: "Fixed, confirming", resolved: "Resolved",
   suppressed: "Suppressed", acknowledged_manual: "Fixed by hand", snoozed: "Snoozed", rejected: "Rejected",
   report_invalid: "Report invalid",
 };
-const SEVERITY: Record<string, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+export const SEVERITY: Record<string, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 const SHAPE: Record<string, string> = { // one silhouette each, so the grade reads without colour
   critical: "5,1 11,1 15,5 15,11 11,15 5,15 1,11 1,5",
   high: "8,1.5 15,14 1,14",
@@ -197,8 +197,7 @@ export function Incidents() {
 
   function mark(r: Row): string | null {
     if (!baseline) return null;
-    const back = r.timeline?.filter((e) => e.event === "resurfaced").pop();
-    if (back && new Date(back.at) > baseline) return "Came back";
+    if (r.resurfaced_at && new Date(r.resurfaced_at) > baseline) return "Came back";
     return new Date(r.created_at) > baseline ? "New" : null;
   }
 

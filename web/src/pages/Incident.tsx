@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
+import { api, ApiError } from "../api";
+import { MetricChart, type Series } from "../charts/MetricChart";
+import type { ShellContext } from "../shell/Shell";
+import { useTitle } from "../shell/Shell";
+import { formatTime } from "../time";
+import { SEVERITY, STATUS } from "./Incidents";
+
+type Anomaly = { anomaly_id: string; metric: string; stage: string; observed: unknown; metric_series: Series | null };
+type Detail = {
+  incident_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
+  report_state: "writing" | "not_configured" | "failed" | "present";
+  report: { likely_root_cause: string; confidence: number; evidence: string[] } | null;
+  snoozed_until: string | null;
+  anomalies: Anomaly[];
+  related: { incident_id: string; summary: string; outcome: string | null }[];
+  no_later_metric: string[];
+  outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
+  timeline: { at: string; event: string; by: string }[];
+};
+
+const sentence = (s: string) => (s === "resurfaced" ? "Came back" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
+
+function headlineOf(d: Detail): string {
+  const a = d.anomalies[0];
+  if (!a) return `Incident on ${d.stage}`;
+  const more = d.anomalies.length > 1 ? ` and ${d.anomalies.length - 1} more` : "";
+  return `${a.metric} is outside its normal range on ${d.stage}${more}`;
+}
+
+function Time({ iso }: { iso: string }) {
+  const t = formatTime(iso);
+  return <time dateTime={iso} title={t.title}>{t.text}</time>;
+}
+
+export function Incident() {
+  const { id = "" } = useParams();
+  const { search } = useLocation();
+  const { changes } = useOutletContext<ShellContext>();
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [problem, setProblem] = useState("");
+  const [note, setNote] = useState("");
+  const h1 = useRef<HTMLHeadingElement>(null);
+  // The one place the incident is refetched. Task 12 sets `held` while a decision is open so the page never redraws under it.
+  const held = useRef(false);
+  const currentId = useRef(id);
+  currentId.current = id;
+
+  const refresh = useCallback(async () => {
+    if (held.current) return;
+    const asked = id;
+    try {
+      const d = await api<Detail>(`/api/incidents/${encodeURIComponent(id)}`);
+      if (currentId.current === asked) { setDetail(d); setProblem(""); }
+    } catch (e) {
+      if (currentId.current === asked) setProblem((e as ApiError).error);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    setDetail(null); setProblem(""); setNote("");
+    void refresh();
+    h1.current?.focus(); // selecting an incident lands on its headline
+  }, [id, refresh]);
+
+  const writing = detail?.report_state === "writing";
+  useEffect(() => {
+    if (writing && changes > 0) void refresh();
+  }, [changes, writing, refresh]);
+
+  const until = detail?.status === "snoozed" ? detail.snoozed_until : null;
+  useEffect(() => {
+    if (!until) return;
+    const wait = new Date(until).getTime() - Date.now();
+    if (wait > 2 ** 31 - 1) return;
+    const t = setTimeout(() => void refresh(), Math.max(wait, 0) + 500);
+    return () => clearTimeout(t);
+  }, [until, refresh]);
+
+  const title = detail ? headlineOf(detail) : `Incident ${id.slice(0, 8)}`;
+  useTitle(title);
+
+  async function copy(text: string, done: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNote(done);
+    } catch {
+      setNote("Sentinel can't copy in this browser. Copy the address from the address bar instead.");
+    }
+  }
+  const link = `${location.origin}/incidents/${id}`;
+  function summary(d: Detail) {
+    return [`**${headlineOf(d)}**`, "", `- Severity: ${SEVERITY[d.severity] ?? d.severity}`, `- Stage: ${d.stage}`,
+      `- Diagnosis: ${d.report?.likely_root_cause ?? "No report yet"}`, `- Link: ${link}`].join("\n");
+  }
+
+  const charts = (detail?.anomalies ?? []).filter((a) => a.metric_series);
+
+  return (
+    <div className="page incident" data-state={problem ? "error" : detail ? "ready" : "loading"}>
+      <div className="inc-head">
+        <code className="inc-id">{detail?.short_id ?? id.slice(0, 8)}</code>
+        <h1 ref={h1} tabIndex={-1}>{title}</h1>
+        {detail && <span className="inc-status">{STATUS[detail.status] ?? detail.status}</span>}
+        <span className="inc-actions">
+          <button type="button" className="button" onClick={() => void copy(link, "Link copied.")}>Copy link</button>
+          {detail && <button type="button" className="button" onClick={() => void copy(summary(detail), "Summary copied.")}>Copy summary</button>}
+        </span>
+      </div>
+      <p role="status" className="hint">{note}</p>
+      {problem && <p className="problem">{problem}</p>}
+      {detail && (
+        <>
+          <div className="chart-block">
+            {charts.length === 0 && <p className="hint">This check has no numbers per run to chart.</p>}
+            {charts.map((a) => <MetricChart key={a.anomaly_id} title={a.metric} series={a.metric_series!} />)}
+          </div>
+          <div data-slot="decision" />
+          {detail.no_later_metric.length > 0 && (
+            <p className="inc-warn">{`No later run reported this metric: ${detail.no_later_metric.join(", ")}. The incident stays open until one does.`}</p>
+          )}
+          <section aria-labelledby="inc-report">
+            <h2 id="inc-report">Report</h2>
+            <Report d={detail} />
+          </section>
+          {detail.outcome && (
+            <section aria-label="Outcome" className="panel">
+              <h2>Outcome</h2>
+              <p>
+                {detail.outcome.resolved ? "Resolved" : "Not resolved"}
+                {detail.outcome.resolved_at && <> at <Time iso={detail.outcome.resolved_at} /></>}
+                {detail.outcome.time_to_resolution_minutes !== null && `, after ${Math.round(detail.outcome.time_to_resolution_minutes)} min`}
+                {`, by ${detail.outcome.resolution_method.replace(/_/g, " ")}`}.
+                {detail.outcome.fix_worked !== null && (detail.outcome.fix_worked ? " The fix worked." : " The fix did not work.")}
+              </p>
+            </section>
+          )}
+          <section aria-labelledby="inc-timeline">
+            <h2 id="inc-timeline">Timeline</h2>
+            <ol className="timeline" aria-label="Timeline">
+              {detail.timeline.map((e, i) => (
+                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{` by ${e.by}`}</li>
+              ))}
+            </ol>
+          </section>
+          {detail.related.length > 0 && (
+            <section aria-labelledby="inc-related">
+              <h2 id="inc-related">Related incidents</h2>
+              <ul>
+                {detail.related.map((r) => (
+                  <li key={r.incident_id}>
+                    <Link to={{ pathname: `/incidents/${r.incident_id}`, search }}>{r.incident_id.slice(0, 8)}</Link>
+                    {`: ${r.summary}`}{r.outcome && ` (${r.outcome})`}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Report({ d }: { d: Detail }) {
+  if (d.report_state === "present" && d.report) {
+    return (
+      <div>
+        <p className="inc-cause">{d.report.likely_root_cause}</p>
+        <p className="hint">{`Confidence: ${Math.round(d.report.confidence * 100)}%`}</p>
+        {d.report.evidence.length > 0 && (
+          <>
+            <h3>Evidence</h3>
+            <ul>{d.report.evidence.map((e) => <li key={e}>{e}</li>)}</ul>
+          </>
+        )}
+      </div>
+    );
+  }
+  if (d.report_state === "writing") return <p>The report is being written. This page updates when it is ready.</p>;
+  if (d.report_state === "not_configured") {
+    return <p>No AI provider is set up, so no report is written. <Link to="/settings/ai">Set one up in AI settings</Link>.</p>;
+  }
+  return <p>Sentinel could not write a report for this incident. You can still decide from the numbers above.</p>;
+}

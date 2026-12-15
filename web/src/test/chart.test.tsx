@@ -1,0 +1,55 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { MetricChart, type Series } from "../charts/MetricChart";
+
+const at = (d: number) => `2026-12-${String(d).padStart(2, "0")}T06:00:00+00:00`;
+const series = (o: Partial<Series> = {}): Series => ({
+  points: [
+    { run_id: "r1", at: at(1), value: 100, in_baseline: true },
+    { run_id: "r2", at: at(2), value: 104, in_baseline: true },
+    { run_id: "r3", at: at(3), value: 98, in_baseline: false },
+    { run_id: "r4", at: at(4), value: 20, in_baseline: false },
+  ],
+  band: { low: 90, high: 110 },
+  anomaly: { run_id: "r4", value: 20 },
+  forming: null,
+  ...o,
+});
+
+describe("MetricChart", () => {
+  it("draws points in run order with the date in each tooltip", () => {
+    const { container } = render(<MetricChart title="row_count" series={series()} />);
+    const marks = [...container.querySelectorAll("[data-run]")];
+    expect(marks.map((m) => m.getAttribute("data-run"))).toEqual(["r1", "r2", "r3", "r4"]);
+    expect(marks[0].querySelector("title")!.textContent).toMatch(/2026/);
+    expect(marks[0].querySelector("title")!.textContent).toMatch(/100/);
+  });
+
+  it("draws runs outside the baseline hollow", () => {
+    const { container } = render(<MetricChart title="row_count" series={series()} />);
+    const excluded = [...container.querySelectorAll("[data-excluded]")].map((m) => m.closest("[data-run]")!.getAttribute("data-run"));
+    expect(excluded).toEqual(["r3"]); // the anomaly has its own mark
+  });
+
+  it("marks the anomaly with a shape and a text label", () => {
+    const { container } = render(<MetricChart title="row_count" series={series()} />);
+    expect(container.querySelector("[data-anomaly] polygon")).not.toBeNull();
+    expect(screen.getByText(/Anomaly: 20/)).toBeInTheDocument();
+  });
+
+  it("says when the baseline is still forming", () => {
+    render(<MetricChart title="row_count" series={series({ forming: { have: 3, need: 7 } })} />);
+    expect(screen.getByText("Baseline forming: 3 of 7 runs")).toBeInTheDocument();
+  });
+
+  it("shows the same data as a table", async () => {
+    const { container } = render(<MetricChart title="row_count" series={series()} />);
+    expect(screen.queryByRole("table")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show as table" }));
+    const table = screen.getByRole("table", { name: "row_count" });
+    expect(within(table).getAllByRole("row")).toHaveLength(5);
+    expect(container.querySelector("svg")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show as chart" })).toBeInTheDocument();
+  });
+});

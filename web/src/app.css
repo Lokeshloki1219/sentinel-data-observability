@@ -494,3 +494,73 @@ time,
 .sev-high svg { color: var(--sn-sev-high); }
 .sev-medium svg { color: var(--sn-sev-medium); }
 .sev-low svg { color: var(--sn-sev-low); }
+
+/* The incident page */
+.inc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sn-space-2) var(--sn-space-4);
+}
+.inc-head h1 {
+  flex: 1 1 18rem;
+  margin: 0;
+}
+.inc-head h1:focus-visible {
+  outline: 2px solid var(--sn-focus);
+  outline-offset: 2px;
+}
+.inc-id {
+  font-family: var(--sn-font-mono);
+  color: var(--sn-text-muted);
+}
+.inc-status {
+  font-weight: 700;
+}
+.inc-actions {
+  display: inline-flex;
+  gap: var(--sn-space-2);
+}
+.inc-warn {
+  padding: var(--sn-space-3) var(--sn-space-4);
+  border: 1px solid var(--sn-sev-medium);
+  border-radius: var(--sn-radius);
+  font-weight: 700;
+}
+.inc-cause {
+  font-size: 1.125rem;
+  margin: 0 0 var(--sn-space-2);
+}
+.timeline {
+  margin: 0;
+  padding-left: var(--sn-space-5);
+  display: grid;
+  gap: var(--sn-space-2);
+}
+.chart {
+  margin: var(--sn-space-4) 0;
+}
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sn-space-3);
+}
+.chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 15rem;
+}
+.chart-band { fill: var(--tint); }
+.chart-axis { stroke: var(--sn-border); stroke-width: 1; }
+.chart-line { stroke: var(--sn-chart-1); stroke-width: 2; }
+.chart-dot { fill: var(--sn-chart-1); stroke: var(--sn-surface); stroke-width: 2; }
+.chart-hollow { fill: var(--sn-surface); stroke: var(--sn-chart-1); }
+.chart-hit { fill: transparent; }
+.chart-anomaly { fill: var(--sn-chart-2); stroke: var(--sn-text); stroke-width: 1.5; }
+.chart-note { fill: var(--sn-text-muted); font-size: 12px; }
+.chart-label { fill: var(--sn-text); font-size: 13px; font-weight: 700; }
+.chart-table { border-collapse: collapse; width: 100%; }
+.chart-table th,
+.chart-table td { text-align: left; padding: var(--sn-space-1) var(--sn-space-3); border-bottom: 1px solid var(--hairline); }
