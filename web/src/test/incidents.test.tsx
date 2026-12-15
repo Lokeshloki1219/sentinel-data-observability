@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +19,7 @@ const DATASETS = [
 type Reply = [number, unknown];
 let incidents: (params: URLSearchParams) => unknown;
 let datasets: unknown = DATASETS;
-let contract: Reply = [200, { missing: true }];
+let contract: Reply | ((dataset: string) => Reply) = [200, { missing: true }];
 let calls: string[] = [];
 
 function Where() {
@@ -35,7 +35,7 @@ function renderAt(url: string) {
     const reply: Reply = path === "/api/me" ? [200, { name: "ana", mode: "accounts" }]
       : path === "/api/datasets" ? [200, datasets]
       : path === "/api/changes" ? [200, { token: "t", changed: true }]
-      : path === "/api/contract" ? contract
+      : path === "/api/contract" ? (typeof contract === "function" ? contract(new URLSearchParams(query).get("dataset")!) : contract)
       : path === "/api/incidents" ? [200, incidents(new URLSearchParams(query))]
       : [404, { error: "none" }];
     return new Response(JSON.stringify(reply[1]), { status: reply[0], headers: { "Content-Type": "application/json" } });
@@ -237,7 +237,60 @@ describe("Incidents list polling", () => {
   });
 });
 
+describe("Fix round 1", () => {
+  it("moves focus to the first revealed row after show", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await screen.findByRole("link", { name: /aaaa1111/ });
+    incidents = () => reply([row("nnnn0001", { severity: "critical" }), row("aaaa1111"), row("bbbb2222")]);
+    poll();
+    await user.click(await screen.findByRole("button", { name: "1 new: show" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: /nnnn0001/ })));
+  });
+
+  it("clears the old rows and figures while a new filter loads, and shows its error instead", async () => {
+    const user = userEvent.setup();
+    incidents = (p) => {
+      if (p.get("view") === "closed") throw new Error("boom");
+      return reply([row("aaaa1111")]);
+    };
+    renderAt("/");
+    await screen.findByRole("link", { name: /aaaa1111/ });
+    // the fake server answers an unreadable reply with a 500 for the closed view
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => new Response(JSON.stringify(
+      input.startsWith("/api/incidents") ? { error: "Could not read incidents." } : [],
+    ), { status: input.startsWith("/api/incidents") ? 500 : 200, headers: { "Content-Type": "application/json" } })));
+    await user.click(screen.getByRole("button", { name: "Closed" }));
+    expect(await screen.findByText("Could not read incidents.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /aaaa1111/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Figures" })).toBeNull();
+  });
+
+  it("waits 250 ms after the last key before asking, and announces after that", async () => {
+    renderAt("/");
+    await screen.findByRole("link", { name: /aaaa1111/ });
+    vi.useFakeTimers();
+    const box = screen.getByRole("searchbox", { name: "Search incidents" });
+    fireEvent.change(box, { target: { value: "zz" } });
+    expect(box).toHaveValue("zz");
+    act(() => { vi.advanceTimersByTime(249); });
+    expect(calls.some((c) => c.includes("q=zz"))).toBe(false);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(calls.some((c) => c.includes("q=zz"))).toBe(true);
+    expect(screen.getByTestId("where")).toHaveTextContent("/?q=zz");
+  });
+});
+
 describe("Contract panel", () => {
+  it("never shows another dataset's contract after a switch", async () => {
+    contract = (d) => d === "orders" ? [200, { missing: false, dataset: "orders", owner: "orders-team" }] : [500, { error: "Could not read the contract." }];
+    renderAt("/?dataset=orders");
+    expect(await screen.findByText("orders-team")).toBeInTheDocument();
+    await userEvent.setup().selectOptions(await screen.findByLabelText("Dataset"), "sales/eu daily");
+    expect(await screen.findByText("Could not read the contract.")).toBeInTheDocument();
+    expect(screen.queryByText("orders-team")).toBeNull();
+  });
+
   it("shows the written contract and that the rest is not checked", async () => {
     contract = [200, { missing: false, dataset: "orders", owner: "data-team", consumers: ["bi", "ml"], criticality: "high", freshness_sla_minutes: 60, expected_volume: { min: 100, max: 900 }, unique_key: [], row_rules: [] }];
     renderAt("/?dataset=orders");

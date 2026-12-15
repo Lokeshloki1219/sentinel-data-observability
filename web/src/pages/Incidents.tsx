@@ -104,6 +104,14 @@ export function Incidents() {
   const queryKey = `${dataset}|${view}|${q}`;
 
   useEffect(() => {
+    // a new question: nothing from the old one stays on screen while this one is asked
+    setRows(null);
+    setLatest([]);
+    setReply(null);
+    setProblem("");
+  }, [queryKey]);
+
+  useEffect(() => {
     let live = true;
     const query = new URLSearchParams({ view });
     if (dataset) query.set("dataset", dataset);
@@ -153,11 +161,33 @@ export function Incidents() {
   }
 
   function change(key: string, value: string) {
-    const next = new URLSearchParams(params);
-    if (value && !(key === "view" && value === "attention")) next.set(key, value);
-    else next.delete(key);
-    setParams(next, { replace: true }); // filters are not history steps
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value && !(key === "view" && value === "attention")) next.set(key, value);
+      else next.delete(key);
+      return next;
+    }, { replace: true }); // filters are not history steps
   }
+
+  // the box keeps what was typed; the URL (and so the request) follows 250 ms after the last key
+  const [text, setText] = useState(q);
+  const typing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  function type(value: string) {
+    setText(value);
+    clearTimeout(typing.current);
+    typing.current = setTimeout(() => { typing.current = undefined; change("q", value); }, 250);
+  }
+  useEffect(() => { if (typing.current === undefined) setText(q); }, [q]); // Back or a link changed it
+  useEffect(() => () => clearTimeout(typing.current), []);
+
+  const focusAfter = useRef<string | null>(null);
+  useEffect(() => {
+    const target = focusAfter.current;
+    focusAfter.current = null;
+    if (target === null) return;
+    [...(listRef.current?.querySelectorAll<HTMLElement>("li[data-id]") ?? [])]
+      .find((li) => li.dataset.id === target)?.querySelector("a")?.focus();
+  }, [rows]);
 
   const shown = rows ?? [];
   const known = new Set(shown.map((r) => r.id));
@@ -207,7 +237,7 @@ export function Incidents() {
         </div>
         <input
           type="search" className="input" aria-label="Search incidents" placeholder="Search by stage, metric, run or id"
-          value={q} onChange={(e) => change("q", e.target.value)}
+          value={text} onChange={(e) => type(e.target.value)}
         />
       </div>
       {h && (
@@ -228,7 +258,10 @@ export function Incidents() {
         <div className="list-count">
           <span>{shown.length === 1 ? "1 incident" : `${shown.length} incidents`}</span>
           {waiting > 0 && (
-            <button type="button" className="button" onClick={() => { setRows(latest); listRef.current?.focus(); }}>
+            <button type="button" className="button" onClick={() => {
+              focusAfter.current = latest.find((r) => !known.has(r.id))?.id ?? id ?? null;
+              setRows(latest);
+            }}>
               {waiting} new: show
             </button>
           )}

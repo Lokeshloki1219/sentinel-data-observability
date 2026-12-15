@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 
 type Contract = { missing: true } | ({ missing: false } & Record<string, unknown>);
@@ -31,9 +31,15 @@ function show(v: unknown): string {
 export function ContractPanel({ dataset, changes }: { dataset: string; changes: number }) {
   const [contract, setContract] = useState<Contract | null>(null);
   const [problem, setProblem] = useState("");
+  const shownFor = useRef(dataset);
 
   useEffect(() => {
     let live = true;
+    if (dataset !== shownFor.current) { // another dataset's contract is never shown for this one
+      shownFor.current = dataset;
+      setContract(null);
+      setProblem("");
+    }
     api<Contract>(`/api/contract?${new URLSearchParams({ dataset })}`).then(
       (c) => live && (setContract(c), setProblem("")),
       (e: Error) => live && setProblem(e.message),
