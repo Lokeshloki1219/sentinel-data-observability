@@ -6,13 +6,15 @@ from sentinel.action.executor import ActionExecutor
 from sentinel.governance.policy import confirmation_phrase
 from sentinel.memory.store import MemoryStore
 from sentinel.observability.store import SentinelStore, StoreBusy, is_postgres_url
+from sentinel.schemas import IncidentStatus
 
 TARGET = "raw_transactions"
 
 
 @pytest.fixture(autouse=True)
-def memory(app_client, tmp_path):
-    app_client.app.state.memory_store = MemoryStore(str(tmp_path / "chroma2"))
+def memory(request, app_client, tmp_path):
+    if request.node.get_closest_marker("real_memory") is None:  # those tests build the memory store themselves
+        app_client.app.state.memory_store = MemoryStore(str(tmp_path / "chroma2"))
 
 
 def _store(url):
@@ -58,6 +60,7 @@ def named(app_client):
 
 @pytest.mark.parametrize("override,words", [
     ({"target": "not_a_stage"}, "not a stage"),
+    ({"target": "<b>ECHO-ME</b>"}, "not a stage"),
     ({"action": "backfill"}, "blocked"),
     ({"expected_status": "resolved"}, "reload"),
 ])
@@ -66,6 +69,7 @@ def test_each_refusal_through_the_api(named, seeded, store_url, override, words)
     r = _approve(named, inc, **override)
     assert r.status_code == 409, r.text
     assert words.lower() in r.json()["error"].lower()
+    assert "ECHO-ME" not in r.text
     assert r.json().get("stale", False) is bool(override.get("expected_status"))
     assert _status(store_url, inc.incident_id) == inc.status.value
     assert _resolutions(store_url, inc.incident_id) == []
@@ -73,8 +77,6 @@ def test_each_refusal_through_the_api(named, seeded, store_url, override, words)
 
 def test_zero_row_impossible_rerun_and_unreadable_contract(named, seeded, store_url, monkeypatch):
     inc, _ = seeded
-    if is_postgres_url(store_url):
-        pytest.skip("covered on DuckDB; a rerun has no row preview")
     import dataclasses
 
     from sentinel.governance import decisions
@@ -84,9 +86,11 @@ def test_zero_row_impossible_rerun_and_unreadable_contract(named, seeded, store_
     r = _approve(named, inc)
     assert r.status_code == 409 and "no rows" in r.json()["error"]
     monkeypatch.setattr(decisions, "preview_action", real)
+    real_ru = decisions.rerun_unavailable
     monkeypatch.setattr(decisions, "rerun_unavailable", lambda run: "Set AIRFLOW_API_URL first.")
     r = _approve(named, inc, action="rerun_job")
     assert r.status_code == 409 and "AIRFLOW_API_URL" in r.json()["error"]
+    monkeypatch.setattr(decisions, "rerun_unavailable", real_ru)
     monkeypatch.setattr(decisions, "load_contract", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
     r = _approve(named, inc, typed="")
     assert r.status_code == 409 and "Type" in r.json()["error"]
@@ -180,6 +184,12 @@ def test_busy_store_answers_503_and_nothing_changes(named, seeded, store_url, mo
 
 def test_busy_during_the_action_is_partial(named, seeded, store_url, monkeypatch):
     inc, _ = seeded
+    store = _store(store_url)  # an actionable incident is already awaiting approval
+    try:
+        inc = inc.model_copy(update={"status": IncidentStatus.awaiting_approval})
+        store.update_incident(inc)
+    finally:
+        store.close()
 
     def busy(self, *a, **k):
         raise StoreBusy("held")
@@ -187,3 +197,56 @@ def test_busy_during_the_action_is_partial(named, seeded, store_url, monkeypatch
     r = _approve(named, inc)
     assert r.status_code == 503 and r.json()["partial"] is True
     assert [x.decision.value for x in _resolutions(store_url, inc.incident_id)] == ["approved"]
+
+
+@pytest.mark.real_memory
+def test_approve_builds_the_memory_store_from_config(named, seeded, tmp_path, monkeypatch):
+    from sentinel.config import config
+    monkeypatch.setattr(config, "CHROMA_DIR", tmp_path / "chroma-real")
+    inc, _ = seeded
+    r = _approve(named, inc)
+    assert r.status_code == 200, r.text
+    assert (tmp_path / "chroma-real").exists()
+
+
+@pytest.mark.real_memory
+def test_memory_store_failure_does_not_stop_the_decision(named, seeded, monkeypatch):
+    import sentinel.memory.store as memory_store
+
+    def broken(*a, **k):
+        raise RuntimeError("chroma is locked")
+    monkeypatch.setattr(memory_store, "MemoryStore", broken)
+    inc, _ = seeded
+    r = _approve(named, inc)
+    assert r.status_code == 200, r.text
+
+
+def test_lone_surrogates_are_a_422(named, seeded, store_url):
+    inc, _ = seeded
+    url = f"/api/incidents/{inc.incident_id}"
+    for path, body in [("approve", {"action": "quarantine_batch", "target": "\ud800", "expected_status": "open"}),
+                       ("approve", {"action": "quarantine_batch", "target": TARGET, "typed": "\ud800",
+                                    "expected_status": "open"}),
+                       ("reject", {"reason": "will_fix_manually", "note": "\ud800", "expected_status": "open"}),
+                       ("snooze", {"expected_status": "\ud800"})]:
+        r = named.post(f"{url}/{path}", content=__import__("json").dumps(body),
+                       headers={"Content-Type": "application/json"})
+        assert r.status_code == 422, (path, r.text)
+        assert r.json()["error"].startswith("Invalid fields")
+    assert _resolutions(store_url, inc.incident_id) == []
+
+
+def test_flush_failure_keeps_the_decision(named, seeded, store_url, monkeypatch):
+    inc, _ = seeded
+
+    def locked(self, store):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(type(named.app.state.accounts), "flush_events", locked)
+    r = named.post(f"/api/incidents/{inc.incident_id}/snooze", json={"expected_status": inc.status.value})
+    assert r.status_code == 200 and r.json()["status"] == "snoozed"
+
+
+def test_undo_with_nothing_executed_is_refused(named, seeded):
+    inc, _ = seeded
+    r = named.post(f"/api/incidents/{inc.incident_id}/undo", json={"expected_status": inc.status.value})
+    assert r.status_code == 409 and "nothing to undo" in r.json()["error"]

@@ -8,7 +8,7 @@ from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from sentinel.action.executor import ActionExecutor
 from sentinel.action.rerun import make_rerun_fn
@@ -19,7 +19,7 @@ from sentinel.observability.store import StoreBusy
 from sentinel.schemas import ActionType, DecisionType, ReasonCode
 from sentinel.web.accounts import Session
 from sentinel.web.api_read import _row, utc
-from sentinel.web.deps import current_session, require_name
+from sentinel.web.deps import clean, current_session, require_name
 from sentinel.web.storeaccess import WRITE_BUSY, read_store, write_store
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,13 @@ PARTIAL = {"error": "The store got busy partway. Your decision was saved, but th
 class _Body(BaseModel):
     model_config = ConfigDict(extra="ignore")  # decided_by / operator in a body are not read
     expected_status: str
+
+    @field_validator("*", mode="after")
+    @classmethod
+    def _text_only(cls, value):
+        if isinstance(value, str) and clean(value) is None:  # a lone surrogate is valid JSON, not valid UTF-8
+            raise ValueError("not valid text")
+        return value
 
 
 class ApproveBody(_Body):
@@ -47,19 +54,28 @@ class RejectBody(_Body):
 
 
 def _memory(app):
+    """The memory store, or None when it can't be built: memory writes are best-effort, as in Streamlit."""
     if getattr(app.state, "memory_store", None) is None:
-        from sentinel import config
-        from sentinel.memory.store import MemoryStore
-        app.state.memory_store = MemoryStore(str(config.CHROMA_DIR))
+        try:
+            from sentinel.config import config
+            from sentinel.memory.store import MemoryStore
+            app.state.memory_store = MemoryStore(str(config.CHROMA_DIR))
+        except Exception:
+            logger.exception("Memory store unavailable; decisions go ahead without it")
+            return None
     return app.state.memory_store
 
 
-def _status_unchanged(app, incident_id: str, expected: str) -> bool:
+def _unchanged(app, incident_id: str, expected: str, resolutions: int) -> bool:
+    """Nothing was saved: same status and no new resolution row (a recorded approval can leave the
+    status where it was, since an actionable incident is already awaiting approval)."""
     try:
         with read_store(app) as store:
             inc = store.get_incident(incident_id)
-            return inc is not None and inc.status.value == expected
+            return (inc is not None and inc.status.value == expected
+                    and len(store.get_resolutions(incident_id)) == resolutions)
     except Exception:  # busy again, or anything else: the partial answer is the safe one
+        logger.exception("Could not re-read incident %s after the store got busy", incident_id)
         return False
 
 
@@ -68,6 +84,7 @@ def _run(request: Request, session: Session, incident_id: str, expected: str,
     operator = require_name(session)
     app = request.app
     with write_store(app) as store:
+        before = len(store.get_resolutions(incident_id))
         try:
             result = work(store, operator)
         except StaleIncident as exc:
@@ -81,11 +98,11 @@ def _run(request: Request, session: Session, incident_id: str, expected: str,
         else:
             try:
                 app.state.accounts.flush_events(store)
-            except StoreBusy:  # the decision stands; the events stay queued
-                logger.warning("Account events stay queued: the store was busy")
+            except Exception:  # the decision stands whatever went wrong; the events stay queued
+                logger.exception("Account events stay queued: flushing them failed")
             inc = store.get_incident(incident_id)
             return {**utc(_row(inc)), "result": utc(result)}
-    if _status_unchanged(app, incident_id, expected):
+    if _unchanged(app, incident_id, expected, before):
         return JSONResponse(WRITE_BUSY, 503)
     return JSONResponse(PARTIAL, 503)
 

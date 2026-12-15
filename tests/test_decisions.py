@@ -63,7 +63,7 @@ def test_refuses_blocked_action(seeded):
 
 
 def test_refuses_target_outside_run(seeded):
-    with pytest.raises(DecisionRefused, match="not a stage"):
+    with pytest.raises(DecisionRefused, match="not a stage or job"):
         _approve(seeded, target="not_a_stage")
     _nothing_happened(seeded)
 

@@ -52,7 +52,7 @@ def check_approval(incident: Incident, action_type: ActionType, target: str, *, 
     if action_def is None or is_blocked(action_type):
         raise DecisionRefused(f"`{action_type.value}` is blocked by policy; manual intervention is required.")
     if not executor.is_valid_target(target, incident.run_id):
-        raise DecisionRefused(f"Target `{target}` is not a stage or job of this run, so it can't be approved.")
+        raise DecisionRefused("That target is not a stage or job of this run, so it can't be approved.")
     if action_type == ActionType.rerun_job:
         unavailable = rerun_unavailable(store.get_run(incident.run_id))
         if unavailable:
