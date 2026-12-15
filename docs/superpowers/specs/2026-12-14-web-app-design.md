@@ -130,7 +130,7 @@ address rule would either let a whole network in or demand accounts from one per
 - Every page and API call needs a signed-in session in both modes.
 
 **Accounts and sessions** live in a small SQLite file of their own, `web-users.sqlite` in
-`SENTINEL_HOME`, created readable by its owner only: not in Sentinel's store, because a pipeline run
+`SENTINEL_HOME/data` (whatever the store URL is), created readable by its owner only: not in Sentinel's store, because a pipeline run
 holds a DuckDB store for its whole observe step (and a Postgres store's write lock for its
 transaction), so sign-in would fail or queue during every run. SQLite comes with Python.
 `copy-store` doesn't copy it.
