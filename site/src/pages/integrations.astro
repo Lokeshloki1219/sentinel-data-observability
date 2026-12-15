@@ -4,6 +4,7 @@
 import Front from "../layouts/Front.astro";
 import WorksWith from "../components/WorksWith.astro";
 import CodeBlock from "../components/CodeBlock.astro";
+import { pipInstall } from "../data/install";
 import { integrations } from "../data/integrations";
 
 const description =
@@ -34,10 +35,10 @@ const warehouses = [
   ["Snowflake", "snowflake://…", "[snowflake]", "A role with USAGE and SELECT. Tested against a fake driver"],
   ["BigQuery", "bigquery://project", "[bigquery]", "Data Viewer and Job User. Tested against a fake driver"],
 ];
-const llmEnv = `# .env, after pip install "sentinel-observability[openai]"
+const llmEnv = `# .env, after the openai extra: ${pipInstall("openai")}
 SENTINEL_LLM_PROVIDER=ollama  # or openai, azure, groq, openrouter, vllm
 SENTINEL_LLM_MODEL=llama3.1`;
-const storeEnv = `pip install "sentinel-observability[postgres]"
+const storeEnv = `${pipInstall("postgres")}
 export SENTINEL_DB_URL=postgresql://user:password@host/sentinel`;
 ---
 

@@ -6,6 +6,7 @@ import Faq from "../components/Faq.astro";
 import InstallTabs from "../components/InstallTabs.astro";
 import CopyButton from "../components/CopyButton.astro";
 import CodeBlock from "../components/CodeBlock.astro";
+import { pipInstall } from "../data/install";
 import IncidentCard from "../components/IncidentCard.tsx";
 import { SHAPES, WORDS } from "../components/severity";
 import incident from "../data/sample-incident.json";
@@ -71,9 +72,10 @@ const alerts = [
       <h1 id="hero-heading">Data observability for Python, dbt and Airflow pipelines</h1>
       <p class="pitch">{pitch}</p>
       <div class="command">
-        <pre id="hero-pip" tabindex="0"><code>pip install sentinel-observability</code></pre>
+        <pre id="hero-pip" tabindex="0"><code>{pipInstall()}</code></pre>
         <CopyButton target="hero-pip" label="Copy" />
       </div>
+      <p class="source">Not on PyPI yet: this installs v0.1 from GitHub.</p>
       <div class="actions">
         <a class="button primary" href={`${base}docs/quick-start/`}>Get started</a>
         <a class="button" href={`${base}examples/nyc-311-ida/`}>See it on NYC 311 data</a>
@@ -154,7 +156,7 @@ const alerts = [
       <li>
         <h3>Install it</h3>
         <p>Python 3.11 or 3.12. The <code>all</code> extra adds the dashboard, Claude reports and incident memory.</p>
-        <CodeBlock id="step-install" code={'pip install "sentinel-observability[all]"'} label="Shell" />
+        <CodeBlock id="step-install" code={pipInstall("all")} label="Shell" />
       </li>
       <li>
         <h3>Try it on real data</h3>
@@ -204,6 +206,11 @@ const alerts = [
     margin: var(--sn-space-4) 0 var(--sn-space-5);
     color: var(--sn-text-muted);
   }
+  .source {
+    margin: var(--sn-space-2) 0 var(--sn-space-5);
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
   .command {
     display: flex;
     gap: var(--sn-space-3);
@@ -229,7 +236,7 @@ const alerts = [
     display: flex;
     flex-wrap: wrap;
     gap: var(--sn-space-3);
-    margin-top: var(--sn-space-4);
+    margin-top: 0;
   }
   .split {
     display: grid;
