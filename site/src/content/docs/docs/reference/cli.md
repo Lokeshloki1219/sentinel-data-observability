@@ -60,6 +60,39 @@ sentinel dashboard
 
 The dashboard listens on this computer only. Any options you add go to `streamlit run`. To share it, pass `--server.address=0.0.0.0` and set `SENTINEL_DASHBOARD_PASSWORD`. See [security](/sentinel-data-observability/docs/security/).
 
+## sentinel web
+
+Run the web app: sign-in, incidents, approvals and the audit log in a browser. It needs `pip install 'sentinel-observability[web]'`. Run one process with one worker; do not start several against one store.
+
+```bash
+sentinel web
+```
+
+With no accounts it prints a private link, `Open http://127.0.0.1:8600/?key=...`, and opens it in your browser when the host is this computer. Anyone with the link can use the app, so treat it like a password. Add an account and the link stops working for good; the app then asks everyone to sign in.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--host` | Address to listen on. Anything other than `127.0.0.1`, `::1` or `localhost` is a network address and needs `--cert` and `--key`, an `https://` `--public-url`, or `--insecure`. | `127.0.0.1` |
+| `--port` | Port to listen on | `8600` |
+| `--name` | The name recorded on decisions made through the private link | asked in the app |
+| `--public-url` | The address people use when a proxy sits in front, for example `https://sentinel.example.com`. Its host is allowed, and `https://` makes cookies secure. | none |
+| `--allowed-host` | Another host name the app answers to. Repeat it for several. | none |
+| `--cert`, `--key` | A TLS certificate and its key, to serve HTTPS directly (give both) | none |
+| `--insecure` | Serve plain HTTP on a network address anyway | off |
+| `--no-accounts` | Go back to the private link after every account was removed. It refuses while any account exists. | off |
+
+Accounts are kept in `web-users.sqlite`, next to the DuckDB store file (in `data/` for a Postgres store). Manage them with these subcommands. Names use 1-64 characters from `a-z`, `0-9`, `.`, `_` and `-`; passwords have at least 12.
+
+| Subcommand | What it does |
+|---|---|
+| `sentinel web add-user NAME` | Add an account. Asks for the password twice; `--password-stdin` reads it from standard input instead. |
+| `sentinel web remove-user NAME` | Remove an account and end its sessions. |
+| `sentinel web reset-password NAME` | Set a new password and end the account's sessions. `--password-stdin` works here too. |
+| `sentinel web list-users` | List the accounts. |
+| `sentinel web new-key` | Make a new private-link key; the old link and its sessions stop working. It prints the new link; change the host and port in it to match your server. |
+
+Each account change is written to the audit log. If the store is busy, the command says so and the entry waits until the next time.
+
 ## sentinel copy-store
 
 Copy a Sentinel store, for example a DuckDB file, into an empty one. It checks the audit chain afterwards. See the [Postgres guide](/sentinel-data-observability/docs/guides/postgres-store/).
