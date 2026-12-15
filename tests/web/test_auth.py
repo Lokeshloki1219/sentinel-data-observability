@@ -163,7 +163,7 @@ def test_failed_sign_ins_are_audited(make_client, store_url):
         store.close()
 
 
-def test_crashes_and_bad_hosts_still_carry_security_headers(make_client):
+def test_crashes_and_bad_hosts_still_carry_security_headers(make_client, caplog):
     from fastapi.testclient import TestClient
 
     app = make_client().app
@@ -175,12 +175,15 @@ def test_crashes_and_bad_hosts_still_carry_security_headers(make_client):
     app.router.routes.insert(0, app.router.routes.pop())  # ahead of the catch-all page route
 
     client = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
-    res = client.get("/api/boom")
+    res = client.get("/api/boom?key=secretvalue")
     assert res.status_code == 500 and res.json() == {"error": "Something went wrong."} and "secret" not in res.text
     assert res.headers["content-security-policy"] == CSP and res.headers["referrer-policy"] == "no-referrer"
     assert res.headers["cache-control"] == "no-store"
     bad = client.get("/api/me", headers={"Host": "["})
     assert bad.status_code == 403 and bad.headers["content-security-policy"] == CSP
+    (record,) = [r for r in caplog.records if r.levelname == "ERROR" and r.exc_info]
+    assert isinstance(record.exc_info[1], RuntimeError) and "/api/boom" in caplog.text
+    assert "secretvalue" not in caplog.text
 
 
 def test_key_on_any_page_redirects_or_is_refused(make_client):

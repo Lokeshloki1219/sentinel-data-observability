@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,7 @@ from sentinel.schemas import AuditEvent
 from sentinel.web.accounts import NAME_RE, SESSION_HOURS, Accounts, Session
 from sentinel.web.deps import clean, current_session, raw_session_id
 
+logger = logging.getLogger(__name__)
 CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 BAD_NAME = "Use 1-64 lowercase letters, digits, dot, dash or underscore."
 _PLAIN = {404: "Not found.", 405: "Method not allowed."}
@@ -100,6 +102,8 @@ def create_app(settings: WebSettings) -> FastAPI:
             try:
                 response = await call_next(request)
             except Exception:  # answered here so the headers below still go on
+                # path only: the query string can hold the private-link key
+                logger.exception("Unhandled error in %s %s", request.method, request.url.path)
                 response = _error(500, "Something went wrong.")
         response.headers["Content-Security-Policy"] = CSP
         response.headers["Referrer-Policy"] = "no-referrer"
