@@ -10,8 +10,8 @@ Each run goes round one loop: observe, reason, propose, approve, act, remember. 
 | 1 | Intent | `intent/` | Light config — per-dataset SLAs/expectations |
 | 2 | Observability | `observability/` | **Full (core)** — two-stream metrics + detection |
 | 3 | Reasoning | `reasoning/` | **Full (core)** — LLM root-cause correlation |
-| 4 | Action | `action/` | Constrained — 2 reversible, gated actions |
-| 5 | Memory | `memory/` | **Full (differentiator)** — RAG over incident history |
+| 4 | Action | `action/` | Constrained — 2 gated actions: quarantine (reversible) and re-run (not) |
+| 5 | Memory | `memory/` | **Built, unproven** — RAG over incident history; see [limitations](/sentinel-data-observability/docs/limitations/) |
 | 6 | Governance | `governance/` | Light–medium — risk gate, suppression, audit, auto-resolve |
 
 `sentinel/orchestrator.py` wires these into the full control loop.

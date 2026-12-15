@@ -1,15 +1,40 @@
 ---
 title: Quick start
-description: Install Sentinel, seed demo data and open the dashboard.
+description: Install Sentinel, run it on a public sample, then point it at your own contract.
 ---
 
-Sentinel needs Python 3.11 or 3.12. To add it to a project:
+Sentinel needs Python 3.11 or 3.12.
 
 ```bash
-pip install sentinel-observability
+pip install "sentinel-observability[all]"
 ```
 
-To try it on demo data first, run these steps from a clone of the repository.
+The `all` extra adds incident memory, Claude reports and the dashboard. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
+
+Until v0.1 is on PyPI, install the current `main` from this repository instead:
+
+```bash
+pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
+```
+
+## Try it on a public sample
+
+`sentinel try` runs Sentinel on real NYC 311 data, one run per complete day. It needs internet access to reach NYC Open Data and no API key.
+
+```bash
+sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
+sentinel dashboard
+```
+
+Sentinel keeps its database in `data/` in the current folder. See [the command line](/sentinel-data-observability/docs/reference/cli/) for the other options, such as `wiki_rc` and `--fault`.
+
+## Your own contract
+
+Write one data contract per dataset and send Sentinel each run. The [plain Python guide](/sentinel-data-observability/docs/guides/plain-python/) shows how. [dbt](/sentinel-data-observability/docs/guides/dbt/) and [Airflow](/sentinel-data-observability/docs/guides/airflow/) have their own guides.
+
+## From a clone
+
+To work on Sentinel itself, or to see the dashboard on seeded demo data:
 
 ```bash
 # 1. Create the environment and install (Python 3.11 or 3.12)
@@ -26,15 +51,3 @@ python scripts/seed_demo.py --fresh
 # 4. Launch the dashboard
 sentinel dashboard
 ```
-
-The demo needs no API key.
-
-## Use it in your own project
-
-To use Sentinel from your own project, install it from this repository. The core alone runs the whole loop with rules. The extras add `memory` (similar past incidents), `llm` (Claude reports) and `dashboard`, or all three. `gemini` and `openai` add the other report providers. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/).
-
-```bash
-pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
-```
-
-Next: [plain Python](/sentinel-data-observability/docs/guides/plain-python/), [dbt](/sentinel-data-observability/docs/guides/dbt/) or [Airflow](/sentinel-data-observability/docs/guides/airflow/).

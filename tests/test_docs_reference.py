@@ -1,4 +1,4 @@
-"""The website's reference pages must list every setting and command the package has.
+"""The website's reference pages and the package must list the same settings and commands.
 
 Settings read through a variable (not a string literal) are invisible to this scan;
 if one is ever added, list it by hand in the test.
@@ -55,6 +55,8 @@ def test_every_setting_is_documented():
     assert documented, "settings.md has no table rows"
     missing = sorted(scanned - documented)
     assert not missing, f"settings missing from reference/settings.md: {missing}"
+    unread = sorted(documented - scanned)
+    assert not unread, f"reference/settings.md documents settings the package does not read: {unread}"
 
 
 def test_every_command_is_documented():
@@ -65,3 +67,5 @@ def test_every_command_is_documented():
     assert documented, "cli.md has no sentinel headings"
     missing = sorted(scanned - documented)
     assert not missing, f"commands missing from reference/cli.md: {missing}"
+    unknown = sorted(documented - scanned)
+    assert not unknown, f"reference/cli.md documents commands sentinel/cli.py does not have: {unknown}"

@@ -28,7 +28,7 @@ export function startLoop(root: HTMLElement): () => void {
   let ended = false;
   let observer: IntersectionObserver | undefined;
 
-  const animations = () => stage.getAnimations({ subtree: true });
+  const animations = () => stage.getAnimations?.({ subtree: true }) ?? [];
 
   const onVisibility = () => {
     if (document.visibilityState === "hidden") holds.add("hidden");

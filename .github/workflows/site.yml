@@ -31,5 +31,5 @@ jobs:
         working-directory: site
       - run: npm test
         working-directory: site
-      - run: npm run lighthouse
+      - run: CHROME_PATH="$(node -e "console.log(require('@playwright/test').chromium.executablePath())")" npm run lighthouse
         working-directory: site

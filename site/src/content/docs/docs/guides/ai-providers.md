@@ -7,7 +7,7 @@ Sentinel asks an LLM to turn an incident's symptoms into a report. Claude is the
 
 ## Other LLM providers
 
-Any OpenAI-style API works through one adapter. Set three things in `.env` and run `pip install "sentinel-observability[openai]"` (or `-e ".[openai]"` in this repository).
+Any OpenAI-style API works through one adapter. Set three things in `.env` and run `pip install "sentinel-observability[openai]"`.
 
 ```bash
 SENTINEL_LLM_PROVIDER=groq          # openai, azure, groq, openrouter, ollama or vllm
@@ -19,11 +19,11 @@ Each provider has its usual address (Ollama `http://localhost:11434/v1`, vLLM `h
 
 Reports ask for JSON that matches the report schema. A server or model that can't do that is asked again with the prompt's own JSON instructions.
 
-`SENTINEL_LLM_MODEL` and `SENTINEL_LLM_API_KEY` also work for Claude and Gemini. Like Gemini's, these scores don't predict Claude's.
+`SENTINEL_LLM_MODEL` and `SENTINEL_LLM_API_KEY` also work for Claude and Gemini. An evaluation score from another provider's model doesn't predict Claude's.
 
 ## Developing without spending Claude credit
 
-Set `SENTINEL_LLM_PROVIDER=gemini` and `GEMINI_API_KEY` (a free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached separately and its results record the model.
+Set `SENTINEL_LLM_PROVIDER=gemini` and `GEMINI_API_KEY` (a free key from Google AI Studio), and run `pip install "sentinel-observability[gemini]"`. LLM reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached separately and its results record the model.
 
 Gemini scores are for development only. They don't predict Claude's.
 

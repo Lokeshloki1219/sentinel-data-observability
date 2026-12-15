@@ -3,7 +3,7 @@ title: Contract fields
 description: Every key a Sentinel contract file accepts, with its meaning and default.
 ---
 
-A contract is a YAML file. Only `dataset` and `owner` are required. Every other field is optional, and a check runs only when its field is set. See [contracts](/sentinel-data-observability/docs/concepts/contracts/) for how they fit together.
+A contract is a YAML file. Only `dataset` and `owner` are required. Every other field is optional, and most checks run only when their field is set. The freshness check runs by default (60 minutes) unless you set `freshness_sla_minutes` to `0`. See [contracts](/sentinel-data-observability/docs/concepts/contracts/) for how they fit together.
 
 | Field | Meaning | Default |
 |---|---|---|

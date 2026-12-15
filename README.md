@@ -103,13 +103,14 @@ python scripts/seed_demo.py --fresh
 sentinel dashboard
 ```
 
-Install it into your own project:
+Install it into your own project, then try it on a public sample (needs internet access):
 
 ```bash
-pip install sentinel-observability
+pip install "sentinel-observability[all]"
+sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
 ```
 
-Until v0.1 is on PyPI, install from this repository (the `all` extra adds memory, Claude reports and the dashboard):
+Until v0.1 is on PyPI, install the current `main` from this repository:
 
 ```bash
 pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
@@ -245,7 +246,7 @@ The faults above all break something visible: schema, volume, freshness or a dec
 The harder case is data that passes all of that and is still wrong.
 `python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
 
-Results with the client rules in `sentinel/intent/datasets/transactions.yaml` (see [contract fields](https://lokeshloki1219.github.io/sentinel-data-observability/docs/concepts/contracts/)):
+Results with the client rules in `sentinel/intent/datasets/transactions.yaml` (see [contract fields](https://lokeshloki1219.github.io/sentinel-data-observability/docs/reference/contract-fields/)):
 
 | Fault | Steady volume | ±20% daily volume | Caught by |
 |---|---|---|---|

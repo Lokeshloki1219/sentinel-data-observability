@@ -4,7 +4,7 @@ import { BASE } from "./helpers";
 const card = (page: Page) => page.locator("[data-incident-card]");
 const chart = (page: Page) => page.locator("[data-metric-chart]");
 
-// client:visible: the card's island hydrates once it is on screen.
+// client:onscreen: the card's island hydrates once it is on screen.
 async function hydratedCard(page: Page) {
   await page.goto(`${BASE}/`);
   await card(page).scrollIntoViewIfNeeded();
