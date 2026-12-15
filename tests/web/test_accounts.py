@@ -70,10 +70,21 @@ def test_mode_switches_and_old_sessions_die(acc):
     assert acc.mode() == "accounts" and acc.accounts_were_used()
     assert acc.session(sid) is None
     assert "mode_changed" in _events(acc)
+    acc.remove_user("ana")
     n = _events(acc).count("mode_changed")
+    assert acc.accounts_were_used()
     acc.allow_link_mode()
     assert acc.mode() == "link" and not acc.accounts_were_used()
     assert _events(acc).count("mode_changed") == n + 1
+
+
+def test_allow_link_mode_refuses_while_accounts_exist(acc):
+    acc.add_user("ana", PW)
+    n = len(_events(acc))
+    with pytest.raises(ValueError, match="Remove every account first."):
+        acc.allow_link_mode()
+    assert [u for u, _ in acc.list_users()] == ["ana"] and acc.accounts_were_used()
+    assert len(_events(acc)) == n
 
 
 def test_remove_and_reset_end_sessions(acc):

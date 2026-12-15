@@ -190,7 +190,8 @@ class Accounts:
 
     def allow_link_mode(self) -> None:
         with self._db() as db:
-            db.execute("DELETE FROM users")
+            if self._mode(db) == "accounts":
+                raise ValueError("Remove every account first.")
             db.execute("DELETE FROM sessions")
             self._set_meta(db, "accounts_used", "0")
             self._event(db, AuditEvent.mode_changed, {"mode": "link"})
