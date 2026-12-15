@@ -48,6 +48,23 @@ def _error(status: int, body: object) -> JSONResponse:
     return JSONResponse(body if isinstance(body, dict) else {"error": body}, status_code=status)
 
 
+def _origin(url: str) -> str:
+    """scheme://host[:port], lowercased, without the default port; '' when it has no host."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return ""
+    scheme = parts.scheme.lower()
+    if not host or scheme not in ("http", "https"):
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port and port != {"http": 80, "https": 443}[scheme]:
+        host += f":{port}"
+    return f"{scheme}://{host}"
+
+
 def create_app(settings: WebSettings) -> FastAPI:
     app = FastAPI(debug=False, docs_url=None, redoc_url=None, openapi_url=None)
     accounts = Accounts(settings.accounts_path)
@@ -55,6 +72,7 @@ def create_app(settings: WebSettings) -> FastAPI:
     hosts = {h.lower() for h in (settings.allowed_hosts or set())} | {"localhost", "127.0.0.1"}
     if settings.public_url:
         hosts.add((urlsplit(settings.public_url).hostname or "").lower())
+    scheme = "https" if https else "http"
     app.state.accounts, app.state.settings = accounts, settings
     app.state.cookie_name = "__Host-sentinel_session" if https else "sentinel_session"
     sign_in_slots = asyncio.Semaphore(4)
@@ -70,8 +88,10 @@ def create_app(settings: WebSettings) -> FastAPI:
         if (host or "").lower() not in hosts:
             response = _error(403, "This address is not allowed.")
         elif request.method == "POST":
-            origin = urlsplit(request.headers.get("origin", "")).hostname
-            if (origin or "").lower() not in hosts or request.headers.get("x-sentinel") != "1":
+            origin = _origin(request.headers.get("origin", ""))
+            # the Host this request arrived on (already checked above), plus the public URL's origin
+            allowed = {_origin(f"{scheme}://{request.headers['host']}"), _origin(settings.public_url or "")} - {""}
+            if origin not in allowed or request.headers.get("x-sentinel") != "1":
                 response = _error(403, "This request did not come from the app.")
         if response is None:
             response = await call_next(request)

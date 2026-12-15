@@ -81,7 +81,18 @@ def test_wrong_host_origin_or_header_is_403(app_client):
     assert app_client.post("/api/sign-out", headers={"Origin": "http://evil.example"}).status_code == 403
     assert app_client.post("/api/sign-out", headers={"X-Sentinel": "0"}).status_code == 403
     assert app_client.post("/api/sign-out", headers={"Origin": ""}).status_code == 403
+    on_8000 = {"Host": "localhost:8000"}  # same host, another port is another origin
+    assert app_client.post("/api/sign-out", headers={**on_8000, "Origin": "http://localhost:9999"}).status_code == 403
+    assert app_client.post("/api/sign-out", headers={**on_8000, "Origin": "http://localhost"}).status_code == 403
+    assert app_client.post("/api/sign-out", headers={**on_8000, "Origin": "https://localhost:8000"}).status_code == 403
     assert app_client.post("/api/sign-out").status_code == 200  # the client's default headers are right
+
+
+def test_origin_forms_that_match(app_client):
+    assert app_client.post("/api/sign-out", headers={"Origin": "HTTP://LOCALHOST:80"}).status_code == 200
+    app_client.cookies.set(app_client.app.state.cookie_name, app_client.app.state.accounts.new_session(None, "link"))
+    ok = {"Host": "localhost:8000", "Origin": "http://localhost:8000"}
+    assert app_client.post("/api/sign-out", headers=ok).status_code == 200
 
 
 def test_sign_in_422_does_not_echo_password(make_client):
