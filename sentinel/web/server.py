@@ -83,8 +83,11 @@ def create_app(settings: WebSettings) -> FastAPI:
 
     @app.middleware("http")
     async def checks(request: Request, call_next):
-        host = urlsplit("//" + request.headers.get("host", "")).hostname
         response: Optional[Response] = None
+        try:
+            host = urlsplit("//" + request.headers.get("host", "")).hostname
+        except ValueError:  # a malformed Host such as "["
+            host = None
         if (host or "").lower() not in hosts:
             response = _error(403, "This address is not allowed.")
         elif request.method == "POST":
@@ -94,7 +97,10 @@ def create_app(settings: WebSettings) -> FastAPI:
             if origin not in allowed or request.headers.get("x-sentinel") != "1":
                 response = _error(403, "This request did not come from the app.")
         if response is None:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception:  # answered here so the headers below still go on
+                response = _error(500, "Something went wrong.")
         response.headers["Content-Security-Policy"] = CSP
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.url.path.startswith("/api/"):
@@ -164,7 +170,8 @@ def create_app(settings: WebSettings) -> FastAPI:
 
     @app.get("/{path:path}")
     async def front(path: str, key: Optional[str] = None):
-        if path == "" and key is not None:
+        # no page is ever rendered with a key in its URL
+        if key is not None and not (path == "api" or path.startswith("api/")):
             good = clean(key)
             if good is None or not accounts.link_key_ok(good):  # read per request: new-key rotates it
                 raise HTTPException(403, "This link is not valid.")

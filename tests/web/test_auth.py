@@ -161,3 +161,33 @@ def test_failed_sign_ins_are_audited(make_client, store_url):
         assert "wrong password" not in row["detail"] and "ana" in row["detail"]
     finally:
         store.close()
+
+
+def test_crashes_and_bad_hosts_still_carry_security_headers(make_client):
+    from fastapi.testclient import TestClient
+
+    app = make_client().app
+
+    @app.get("/api/boom")
+    async def boom():
+        raise RuntimeError("secret detail")
+
+    app.router.routes.insert(0, app.router.routes.pop())  # ahead of the catch-all page route
+
+    client = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    res = client.get("/api/boom")
+    assert res.status_code == 500 and res.json() == {"error": "Something went wrong."} and "secret" not in res.text
+    assert res.headers["content-security-policy"] == CSP and res.headers["referrer-policy"] == "no-referrer"
+    assert res.headers["cache-control"] == "no-store"
+    bad = client.get("/api/me", headers={"Host": "["})
+    assert bad.status_code == 403 and bad.headers["content-security-policy"] == CSP
+
+
+def test_key_on_any_page_redirects_or_is_refused(make_client):
+    client = make_client()
+    key = _link(client)
+    res = client.get("/index.html", params={"key": key}, follow_redirects=False)
+    assert res.status_code == 302 and res.headers["location"] == "/"
+    assert "sentinel_session=" in res.headers["set-cookie"]
+    bad = client.get("/anything", params={"key": "bad"}, follow_redirects=False)
+    assert bad.status_code == 403 and "set-cookie" not in bad.headers
