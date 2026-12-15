@@ -29,10 +29,8 @@ NO_BUILD = (
 
 
 def accounts_path() -> Path:
-    """web-users.sqlite sits next to the DuckDB store file; a Postgres store uses the data folder."""
-    db = config.DB_URL
-    folder = config.DATA_DIR if db == ":memory:" or "://" in db else Path(db).parent
-    return folder / "web-users.sqlite"
+    """web-users.sqlite lives in Sentinel's data folder ($SENTINEL_HOME/data), whatever the store is."""
+    return config.DATA_DIR / "web-users.sqlite"
 
 
 def _accounts() -> Accounts:
@@ -77,9 +75,12 @@ def users(args: list[str]) -> int:
             print(f"{name}\t{created.isoformat()}")
         return 0
     if command == "new-key":
+        if accounts.mode() == "accounts" or accounts.accounts_were_used():
+            print("Accounts are on, so there is no private link.", file=sys.stderr)
+            return 2
         key = accounts.new_link_key()  # the running server reads the key hash from the file
-        print("The old link and its sessions stopped working. New link (use your own host and port if they differ):")
-        print(f"Open http://127.0.0.1:8600/?key={key}")
+        print("The old link and its sessions stopped working. Add this to your server's address to open it:")
+        print(f"/?key={key}")
         return 0
     if command == "remove-user" and ns.name not in {n for n, _ in accounts.list_users()}:
         print(f"No such user: {ns.name}", file=sys.stderr)

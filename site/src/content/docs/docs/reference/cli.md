@@ -81,7 +81,7 @@ With no accounts it prints a private link, `Open http://127.0.0.1:8600/?key=...`
 | `--insecure` | Serve plain HTTP on a network address anyway | off |
 | `--no-accounts` | Go back to the private link after every account was removed. It refuses while any account exists. | off |
 
-Accounts are kept in `web-users.sqlite`, next to the DuckDB store file (in `data/` for a Postgres store). Manage them with these subcommands. Names use 1-64 characters from `a-z`, `0-9`, `.`, `_` and `-`; passwords have at least 12.
+Accounts are kept in `web-users.sqlite` in Sentinel's data folder (`$SENTINEL_HOME/data`), whatever store you use. Manage them with these subcommands. Names use 1-64 characters from `a-z`, `0-9`, `.`, `_` and `-`; passwords have at least 12.
 
 | Subcommand | What it does |
 |---|---|
@@ -89,7 +89,7 @@ Accounts are kept in `web-users.sqlite`, next to the DuckDB store file (in `data
 | `sentinel web remove-user NAME` | Remove an account and end its sessions. |
 | `sentinel web reset-password NAME` | Set a new password and end the account's sessions. `--password-stdin` works here too. |
 | `sentinel web list-users` | List the accounts. |
-| `sentinel web new-key` | Make a new private-link key; the old link and its sessions stop working. It prints the new link; change the host and port in it to match your server. |
+| `sentinel web new-key` | Make a new private-link key; the old link and its sessions stop working. It prints `/?key=...`; add that to your server's address. It refuses when accounts are on. |
 
 Each account change is written to the audit log. If the store is busy, the command says so and the entry waits until the next time.
 
