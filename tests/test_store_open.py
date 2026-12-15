@@ -8,9 +8,10 @@ import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
+import duckdb
 import pytest
 
-from sentinel.observability.store import SentinelStore
+from sentinel.observability.store import SentinelStore, StoreBusy
 from tests.test_store_backends import pg_url  # noqa: F401, F811
 
 _HOLD = textwrap.dedent("""
@@ -91,4 +92,59 @@ def test_released_is_noop_for_postgres(pg_url):  # noqa: F811
     with store.released():
         pass
     assert store.count_runs() == 1
+    store.close()
+
+
+_READ = textwrap.dedent("""
+    import sys, time, duckdb
+    c = duckdb.connect(sys.argv[1], read_only=True)
+    print("ready", flush=True)
+    time.sleep(float(sys.argv[2]))
+    c.close()
+""")
+
+
+def _read_hold(path: str, seconds: float) -> subprocess.Popen:
+    p = subprocess.Popen([sys.executable, "-c", _READ, path, str(seconds)], stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "ready"
+    return p
+
+
+def test_writer_waits_for_a_brief_reader(tmp_path):
+    path = str(tmp_path / "s.duckdb")
+    SentinelStore(path).close()
+    holder = _read_hold(path, 1.0)
+    SentinelStore(path).close()  # default wait is 5 s
+    holder.wait(10)
+
+
+def test_writer_gives_up_after_wait(tmp_path):
+    path = str(tmp_path / "s.duckdb")
+    SentinelStore(path).close()
+    holder = _read_hold(path, 3.0)
+    with pytest.raises(StoreBusy):
+        SentinelStore(path, wait_seconds=0.5)
+    holder.wait(10)
+
+
+def test_read_only_creates_nothing(tmp_path):
+    path = str(tmp_path / "s.duckdb")
+    SentinelStore(path).close()
+    tables = lambda c: sorted(r[0] for r in c.execute("SHOW TABLES").fetchall())  # noqa: E731
+    before_mtime = Path(path).stat().st_mtime_ns
+    store = SentinelStore(path, read_only=True)
+    assert tables(store.con) == tables(duckdb.connect(path, read_only=True))
+    with store.released():  # reconnects read-only too
+        pass
+    with pytest.raises(duckdb.Error):
+        store.con.execute("CREATE TABLE x (a INT)")
+    store.close()
+    assert Path(path).stat().st_mtime_ns == before_mtime
+
+
+def test_read_only_postgres_refuses_writes(pg_url):  # noqa: F811
+    SentinelStore(pg_url).close()  # the tables
+    store = SentinelStore(pg_url, read_only=True)
+    with pytest.raises(Exception, match="read-only"):
+        store._execute("DELETE FROM runs")
     store.close()

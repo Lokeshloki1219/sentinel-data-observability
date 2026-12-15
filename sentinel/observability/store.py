@@ -129,30 +129,38 @@ class SentinelStore:
     db_path : str
         Filesystem path to the DuckDB database file.  Use ``":memory:"``
         for ephemeral / test databases.
+    read_only : bool
+        Open without writing: no table setup, and the database refuses writes.
+    wait_seconds : float
+        How long to retry while another process holds the DuckDB file, before ``StoreBusy``.
     """
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, read_only: bool = False, wait_seconds: float = 5.0) -> None:
         self.db_path = db_path
+        self.read_only = read_only
         self.pg = is_postgres_url(db_path)
         self._lock = threading.RLock()
         self._tx_depth = 0  # transaction() nesting: only the outermost one commits
         self._tx_failed = False  # a statement or nested step failed: the outermost must not commit
         if self.pg:
             self.con = _connect_postgres(db_path)
+            if read_only:
+                self.con.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         elif "://" in db_path:  # never a file: it would create a folder named after the URL
             raise ValueError(f"Unsupported store address '{display_db(db_path)}': use a DuckDB file path "
                              "or a postgresql:// URL")
         else:
             if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
                 Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-            self.con = self._connect_file()
-        self._init_tables()
+            self.con = self._wait_while_busy(self._connect_file, wait_seconds)
+        if not read_only:
+            self._init_tables()
 
     def _connect_file(self):
         try:
-            return duckdb.connect(self.db_path)
+            return duckdb.connect(self.db_path, read_only=self.read_only)
         except duckdb.IOException as exc:
             # DuckDB allows one writing process per file (e.g. the dashboard
             # holds it while seed/eval scripts try to open it).
@@ -176,7 +184,7 @@ class SentinelStore:
     def open(cls, db_path: str, wait_seconds: float = 5.0) -> "SentinelStore":
         """Open the store, waiting while another process (an Airflow task, a script) holds the file.
         DuckDB lets one process at a time open a file for writing."""
-        return cls._wait_while_busy(lambda: cls(db_path), wait_seconds)
+        return cls(db_path, wait_seconds=wait_seconds)
 
     @contextmanager
     def released(self, wait_seconds: float = 5.0):
