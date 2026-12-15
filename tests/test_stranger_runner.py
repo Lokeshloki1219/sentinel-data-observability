@@ -112,3 +112,59 @@ def test_busy_ports_finds_a_listener():
     with socket.create_server(("127.0.0.1", 0)) as s:
         port = s.getsockname()[1]
         assert busy_ports((port,)) == [port]
+
+
+# --- Task 3: results --------------------------------------------------------------------------
+
+from stranger_tests.checks import Catch  # noqa: E402
+from stranger_tests.results import (  # noqa: E402
+    TesterResult,
+    assemble_report,
+    harness_problems,
+    parse_claude_json,
+    summary_line,
+)
+
+
+def test_parse_result_with_cost():
+    out = 'warming up\n{"type":"result","total_cost_usd":1.23,"is_error":false}\n'
+    assert parse_claude_json(out) == (1.23, False)
+
+
+def test_parse_result_without_json():
+    assert parse_claude_json("Killed\n") == (None, True)
+
+
+def _results():
+    planted = PLANTED
+    return [
+        TesterResult(ROLES[2], "finished", 30.0, 1.0, planted, Catch(True, "1 incident")),
+        TesterResult(ROLES[3], "finished", 40.0, 2.0, planted, Catch(False, "no incident")),
+        TesterResult(ROLES[4], "finished", 41.0, None, planted, Catch(None, "could not check: IOException: x")),
+        TesterResult(ROLES[1], "stuck", 12.5, 0.5, None, None),
+    ]
+
+
+def test_summary_line_counts():
+    assert summary_line(_results(), 0.25) == (
+        "4 testers: 3 finished, 1 stuck. Faults planted 3, caught 1 (1 could not be checked). "
+        "Cost at least 3.75 dollars (1 cost unknown).")
+
+
+def test_summary_line_known_cost():
+    r = [TesterResult(ROLES[1], "finished", 10.0, 1.5, None, None)]
+    assert summary_line(r, 0.5) == "1 tester: 1 finished. Faults planted 0, caught 0. Cost 2.00 dollars."
+
+
+def test_report_mentions_redactions():
+    md = assemble_report("SUMMARY", _results(), "## Findings\n1. x", 2, [])
+    assert md.startswith("SUMMARY")
+    assert "## Findings" in md and "Key values removed from round files: 2" in md
+    assert "could not check: IOException: x" in md and "2-dbt-postgres/report.md" in md
+    assert "Key values removed" not in assemble_report("S", _results(), "", 0, [])
+
+
+def test_harness_problems_gemini_quota():
+    assert harness_problems("429 from generativelanguage.googleapis.com") == ["Gemini quota ran out"]
+    assert harness_problems("google.api_core RESOURCE_EXHAUSTED") == ["Gemini quota ran out"]
+    assert harness_problems("all fine, HTTP 429 from somewhere else") == []
