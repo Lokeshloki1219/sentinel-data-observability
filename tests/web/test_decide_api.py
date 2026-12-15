@@ -1,0 +1,189 @@
+import threading
+
+import pytest
+
+from sentinel.action.executor import ActionExecutor
+from sentinel.governance.policy import confirmation_phrase
+from sentinel.memory.store import MemoryStore
+from sentinel.observability.store import SentinelStore, StoreBusy, is_postgres_url
+
+TARGET = "raw_transactions"
+
+
+@pytest.fixture(autouse=True)
+def memory(app_client, tmp_path):
+    app_client.app.state.memory_store = MemoryStore(str(tmp_path / "chroma2"))
+
+
+def _store(url):
+    return SentinelStore(url)
+
+
+def _status(url, iid):
+    store = _store(url)
+    try:
+        return store.get_incident(iid).status.value
+    finally:
+        store.close()
+
+
+def _resolutions(url, iid):
+    store = _store(url)
+    try:
+        return store.get_resolutions(iid)
+    finally:
+        store.close()
+
+
+def _approve(client, inc, **kw):
+    # Postgres keeps no stage rows, so quarantine has nothing to move there: approve a rerun instead
+    action = "rerun_job" if is_postgres_url(client.app.state.settings.db_url) else "quarantine_batch"
+    body = {"expected_status": inc.status.value, "action": action, "target": TARGET,
+            "typed": confirmation_phrase(inc.incident_id)}
+    body.update(kw)
+    return client.post(f"/api/incidents/{inc.incident_id}/approve", json=body)
+
+
+def _named(app_client, name="alice"):
+    app = app_client.app
+    app_client.cookies.set(app.state.cookie_name, app.state.accounts.new_session(None, "link"))
+    assert app_client.post("/api/me/name", json={"name": name}).status_code == 200
+
+
+@pytest.fixture
+def named(app_client):
+    _named(app_client)
+    return app_client
+
+
+@pytest.mark.parametrize("override,words", [
+    ({"target": "not_a_stage"}, "not a stage"),
+    ({"action": "backfill"}, "blocked"),
+    ({"expected_status": "resolved"}, "reload"),
+])
+def test_each_refusal_through_the_api(named, seeded, store_url, override, words):
+    inc, _ = seeded
+    r = _approve(named, inc, **override)
+    assert r.status_code == 409, r.text
+    assert words.lower() in r.json()["error"].lower()
+    assert r.json().get("stale", False) is bool(override.get("expected_status"))
+    assert _status(store_url, inc.incident_id) == inc.status.value
+    assert _resolutions(store_url, inc.incident_id) == []
+
+
+def test_zero_row_impossible_rerun_and_unreadable_contract(named, seeded, store_url, monkeypatch):
+    inc, _ = seeded
+    if is_postgres_url(store_url):
+        pytest.skip("covered on DuckDB; a rerun has no row preview")
+    import dataclasses
+
+    from sentinel.governance import decisions
+    real = decisions.preview_action
+    monkeypatch.setattr(decisions, "preview_action",
+                        lambda *a, **k: dataclasses.replace(real(*a, **k), rows_affected=0))
+    r = _approve(named, inc)
+    assert r.status_code == 409 and "no rows" in r.json()["error"]
+    monkeypatch.setattr(decisions, "preview_action", real)
+    monkeypatch.setattr(decisions, "rerun_unavailable", lambda run: "Set AIRFLOW_API_URL first.")
+    r = _approve(named, inc, action="rerun_job")
+    assert r.status_code == 409 and "AIRFLOW_API_URL" in r.json()["error"]
+    monkeypatch.setattr(decisions, "load_contract", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    r = _approve(named, inc, typed="")
+    assert r.status_code == 409 and "Type" in r.json()["error"]
+    assert _resolutions(store_url, inc.incident_id) == []
+
+
+def test_approve_then_undo(named, seeded, store_url):
+    if is_postgres_url(store_url):
+        pytest.skip("a rerun can't be undone, and Postgres keeps no rows to quarantine")
+    inc, _ = seeded
+    r = _approve(named, inc)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == inc.incident_id and body["status"] == "acted" and body["result"]["success"]
+    r = named.post(f"/api/incidents/{inc.incident_id}/undo", json={"expected_status": "acted"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] != "acted"
+
+
+def test_spoofed_decided_by_is_ignored(app_client, seeded, store_url):
+    _named(app_client, "bob")
+    inc, _ = seeded
+    r = _approve(app_client, inc, decided_by="alice", operator="alice")
+    assert r.status_code == 200, r.text
+    (res,) = _resolutions(store_url, inc.incident_id)
+    assert res.decided_by == "bob"
+    audit = app_client.get("/api/audit").json()
+    assert "alice" not in str(audit) and "bob" in str(audit)
+
+
+def test_link_session_without_name_gets_need_name(app_client, seeded):
+    inc, _ = seeded
+    r = _approve(app_client, inc)
+    assert r.status_code == 409 and r.json()["need_name"] is True
+
+
+def test_reject_and_snooze(named, seeded, store_url):
+    inc, _ = seeded
+    bad = named.post(f"/api/incidents/{inc.incident_id}/reject",
+                     json={"expected_status": inc.status.value, "reason": "defer"})
+    assert bad.status_code == 422
+    r = named.post(f"/api/incidents/{inc.incident_id}/snooze", json={"expected_status": inc.status.value})
+    assert r.status_code == 200 and r.json()["status"] == "snoozed"
+    r = named.post(f"/api/incidents/{inc.incident_id}/reject",
+                   json={"expected_status": "snoozed", "reason": "will_fix_manually", "note": "by hand"})
+    assert r.status_code == 200 and r.json()["last_decision"]["reason"] == "will_fix_manually"
+
+
+def test_two_requests_execute_once(app_client, seeded, store_url, monkeypatch):
+    _named(app_client, "alice")
+    inc, _ = seeded
+    count = []
+    real = ActionExecutor.execute
+
+    def counting(self, *a, **k):
+        count.append(1)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(ActionExecutor, "execute", counting)
+    app = app_client.app
+    from fastapi.testclient import TestClient
+    cookie = app_client.cookies.get(app.state.cookie_name)
+    barrier, out = threading.Barrier(2), []
+
+    def go():
+        c = TestClient(app, base_url="http://localhost", headers={"Origin": "http://localhost", "X-Sentinel": "1"})
+        c.cookies.set(app.state.cookie_name, cookie)
+        barrier.wait()
+        out.append(_approve(c, inc).status_code)
+
+    threads = [threading.Thread(target=go) for _ in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(out) == [200, 409]
+    assert len(count) == 1
+    assert [r.decision.value for r in _resolutions(store_url, inc.incident_id)] == ["approved"]
+
+
+def test_busy_store_answers_503_and_nothing_changes(named, seeded, store_url, monkeypatch):
+    inc, _ = seeded
+    from sentinel.web import api_decide
+
+    def busy(*a, **k):
+        raise StoreBusy("held")
+    monkeypatch.setattr(api_decide.decisions, "decide", busy)
+    r = named.post(f"/api/incidents/{inc.incident_id}/snooze", json={"expected_status": inc.status.value})
+    assert r.status_code == 503 and r.json()["error"] == "store busy, nothing changed, try again"
+    assert _status(store_url, inc.incident_id) == inc.status.value
+    assert _resolutions(store_url, inc.incident_id) == []
+
+
+def test_busy_during_the_action_is_partial(named, seeded, store_url, monkeypatch):
+    inc, _ = seeded
+
+    def busy(self, *a, **k):
+        raise StoreBusy("held")
+    monkeypatch.setattr(ActionExecutor, "execute", busy)
+    r = _approve(named, inc)
+    assert r.status_code == 503 and r.json()["partial"] is True
+    assert [x.decision.value for x in _resolutions(store_url, inc.incident_id)] == ["approved"]
