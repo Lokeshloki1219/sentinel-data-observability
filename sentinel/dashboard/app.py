@@ -12,7 +12,6 @@ import html
 import logging
 import os
 import re
-import threading
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -22,21 +21,17 @@ import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
 from sentinel.action.executor import ActionExecutor
-from sentinel.action.preview import preview_action
-from sentinel.action.registry import ACTION_REGISTRY, get_action, is_blocked
-from sentinel.action.rerun import make_rerun_fn, rerun_unavailable
+from sentinel.action.registry import ACTION_REGISTRY, get_action
+from sentinel.action.rerun import make_rerun_fn
 from sentinel.config import config
 from sentinel.dashboard.flow_graph import render_flow
 from sentinel.governance.approval import (
     StaleIncident,
-    execute_approved_action,
-    process_resolution,
     snooze_expired,
-    undo_action,
 )
 from sentinel.governance.audit import verify_audit_chain
-from sentinel.governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from sentinel.governance.resolution import WATCHABLE, check_auto_resolution, unreported
+from sentinel.governance.decisions import DecisionRefused, approve, check_approval, decide, undo
+from sentinel.governance.resolution import WATCHABLE, unreported
 from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract, load_intent
 from sentinel.memory.store import MemoryStore
@@ -48,11 +43,9 @@ from sentinel.pipeline.flows import run_pipeline
 from sentinel.schemas import (
     ActionType,
     DecisionType,
-    GateType,
     Incident,
     IncidentStatus,
     ReasonCode,
-    Resolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -295,28 +288,20 @@ def _render_sidebar(store: SentinelStore) -> str:
     return dataset
 
 
-@st.cache_resource
-def _render_lock() -> threading.Lock:
-    """One page render at a time in this process: two approvals of the same incident must not both
-    see it waiting and both run its action (an Airflow clear can't be taken back)."""
-    return threading.Lock()
-
-
 def main():
     st.markdown(_CSS, unsafe_allow_html=True)
     _access_gate()
     # Opened per rerun, not kept: DuckDB lets one process write a file, so a held store would
     # stop Airflow tasks and scripts from recording runs while the dashboard is open.
-    with _render_lock():
-        try:
-            store = SentinelStore.open(config.DB_URL)
-        except StoreBusy:  # DuckDB's one-writer lock; any other error (e.g. a wrong password) shows
-            st.info("Sentinel is recording a run. Refresh in a moment.")
-            st.stop()
-        try:
-            _render_page(store)
-        finally:
-            store.close()
+    try:
+        store = SentinelStore.open(config.DB_URL)
+    except StoreBusy:  # DuckDB's one-writer lock; any other error (e.g. a wrong password) shows
+        st.info("Sentinel is recording a run. Refresh in a moment.")
+        st.stop()
+    try:
+        _render_page(store)
+    finally:
+        store.close()
 
 
 def _render_page(store: SentinelStore):
@@ -894,33 +879,23 @@ _DECIDABLE = {
 }
 
 
-def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, **extra) -> Incident:
-    resolution = Resolution(incident_id=incident.incident_id, decision=decision, reason=reason,
-                            decided_by=_operator(), **extra)
+def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, note=None) -> Incident:
     try:
-        return process_resolution(resolution, incident, store, memory_store)
-    except StaleIncident as exc:  # another session changed it since this page was drawn
+        return decide(incident.incident_id, decision, reason, operator=_operator(),
+                      expected_status=incident.status.value, note=note, store=store, memory_store=memory_store)
+    except (StaleIncident, DecisionRefused) as exc:  # e.g. another session changed it since this page was drawn
         st.warning(str(exc))
         st.stop()
 
 
 def _render_approval(incident, action_type, target, store, memory_store, executor, key, modified=False):
     """Preview + gate + approve button for one concrete (action, target)."""
-    action_def = get_action(action_type)
-    if action_def is None or is_blocked(action_type):
-        st.warning(f"`{action_type.value}` is blocked by policy — manual intervention required.")
+    try:
+        check = check_approval(incident, action_type, target, store=store, executor=executor)
+    except DecisionRefused as exc:
+        st.warning(str(exc))
         return
-    if not executor.is_valid_target(target, incident.run_id):
-        st.error(f"Target `{target}` is not a stage or job of this run — cannot be approved.")
-        return
-    unavailable = rerun_unavailable(store.get_run(incident.run_id)) if action_type == ActionType.rerun_job \
-        else None
-    if unavailable:
-        st.button("✅ Approve & execute", key=f"{key}_approve", disabled=True, help=unavailable)
-        st.caption(unavailable)
-        return
-
-    preview = preview_action(action_type, target, incident.dataset, run_id=incident.run_id, store=store)
+    preview = check.preview
     rows_line = (f" | Rows that would move: **{preview.rows_affected}**"
                  if preview.rows_affected is not None else "")
     st.info(
@@ -928,26 +903,21 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
         f"Risk: `{preview.risk_tier.value}` | Reversible: `{preview.reversible}`{rows_line} | "
         f"Effect: {preview.estimated_effect}"
     )
-    try:
-        gate = evaluate_gate(action_def, load_contract(store, incident.dataset, incident.run_id).criticality)
-    except Exception:  # no readable contract: ask for the strongest confirmation, never a weaker one
-        logger.exception("No contract for %s; asking for typed confirmation", incident.dataset)
+    if not check.contract_readable:
         st.warning(f"No readable contract for `{incident.dataset}`, so this action needs typed confirmation.")
-        gate = GateType.blocked if action_def.gate == GateType.blocked else GateType.typed_confirmation
 
     typed = ""
-    if gate == GateType.typed_confirmation:
-        typed = st.text_input(f"Type `{confirmation_phrase(incident.incident_id)}` to confirm",
-                              key=f"{key}_confirm")
-    approve_ok = (bool(_operator()) and preview.rows_affected != 0
-                  and confirmation_ok(gate, incident.incident_id, typed))
+    if check.phrase:
+        typed = st.text_input(f"Type `{check.phrase}` to confirm", key=f"{key}_confirm")
+    approve_ok = bool(_operator()) and (check.phrase is None or typed.strip() == check.phrase)
     if st.button("✅ Approve & execute", key=f"{key}_approve", disabled=not approve_ok):
-        extra = {"modified_action": action_def} if modified else {}
-        updated = _decide(incident, store, memory_store,
-                          DecisionType.modified if modified else DecisionType.approved, **extra)
-        result = execute_approved_action(updated, action_type, target, executor, store, _operator())
-        if result.get("success") and action_type == ActionType.rerun_job:
-            check_auto_resolution(store, memory_store)  # the rerun may be the K-th clean run
+        try:
+            result = approve(incident.incident_id, action_type, target, operator=_operator(),
+                             expected_status=incident.status.value, typed=typed, modified=modified,
+                             store=store, memory_store=memory_store, executor=executor)
+        except (StaleIncident, DecisionRefused) as exc:
+            st.warning(str(exc))
+            st.stop()
         if result.get("success"):
             st.success(f"{result.get('description', 'Done')} — incident is `acted`; it resolves "
                        f"once {config.AUTO_RESOLVE_K} later runs are clean.")
@@ -975,7 +945,12 @@ def _render_resolution_controls(
                 f"{config.AUTO_RESOLVE_K} clean runs to confirm the fix.")
         if get_action(ea.type) is not None and get_action(ea.type).reversible:
             if st.button("↩️ Undo", key=f"{key_prefix}_undo", disabled=op_missing):
-                res = undo_action(incident, ea.type, ea.target, executor, store, _operator())
+                try:
+                    res = undo(incident.incident_id, operator=_operator(),
+                               expected_status=incident.status.value, store=store, executor=executor)
+                except (StaleIncident, DecisionRefused) as exc:
+                    st.warning(str(exc))
+                    st.stop()
                 (st.success if res.get("success") else st.error)(
                     res.get("description") or res.get("error"))
                 st.rerun()
@@ -1019,7 +994,7 @@ def _render_resolution_controls(
         note = st.text_area("Describe how you'll fix this:", key=f"{key_prefix}_note")
         if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note", disabled=op_missing):
             _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.will_fix_manually,
-                    manual_fix_note=note[:2000])
+                    note=note[:2000])
             st.session_state.pop(f"{key_prefix}_show_manual", None)
             st.rerun()
 
