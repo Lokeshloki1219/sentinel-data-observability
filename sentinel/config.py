@@ -36,6 +36,7 @@ class Config:
 
     # Routing
     SLACK_WEBHOOK_URL: str = os.getenv("SLACK_WEBHOOK_URL", "")
+    WEB_URL: str = os.getenv("SENTINEL_WEB_URL", "")  # where the web app is reached; Slack links to it
 
     # Database
     # A DuckDB file (relative → Sentinel's home) or a postgresql:// URL.

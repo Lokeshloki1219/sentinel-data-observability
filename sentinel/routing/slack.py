@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import logging
 from typing import Optional
+from urllib.parse import quote
 
 import requests
 
+from sentinel.config import config
 from sentinel.schemas import Incident, SeverityLevel
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,9 @@ logger = logging.getLogger(__name__)
 _NOTIFY_SEVERITIES: frozenset[SeverityLevel] = frozenset(
     {SeverityLevel.high, SeverityLevel.critical}
 )
+
+
+_warned_web_url: list[int] = []  # one warning, not one per alert
 
 
 def _esc(text: str) -> str:
@@ -122,6 +127,15 @@ def _build_blocks(incident: Incident) -> list[dict]:
             },
         }
     )
+
+    # Link to the incident in the web app, when SENTINEL_WEB_URL names it.
+    base = config.WEB_URL.strip().rstrip("/")
+    if base.startswith(("http://", "https://")):
+        link = f"{base}/incidents/{quote(incident.incident_id or '', safe='')}"
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"<{link}|Open in Sentinel>"}})
+    elif base and not _warned_web_url:
+        _warned_web_url.append(1)
+        logger.warning("SENTINEL_WEB_URL must start with http:// or https://; no link added to Slack alerts.")
 
     # Context footer.
     blocks.append(

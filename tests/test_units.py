@@ -350,3 +350,21 @@ def test_all_missing_bool_has_no_stats():
     import pandas as pd
 
     assert _bool_stats(pd.Series([None, None], dtype="boolean")) is None
+
+
+# -- Slack incident link ------------------------------------------------------
+
+def _slack_text(monkeypatch, web_url):
+    from datetime import datetime, timezone
+
+    import sentinel.routing.slack as slack
+    from sentinel.schemas import Incident
+    monkeypatch.setattr(slack.config, "WEB_URL", web_url)  # the object slack holds, even after a config reload
+    inc = Incident(incident_id="a b/1", created_at=datetime.now(timezone.utc), dataset="d", stage="s", run_id="r")
+    return str(slack._build_blocks(inc))
+
+
+def test_slack_message_links_incident_when_web_url_set(monkeypatch):
+    assert "<http://h:8080/incidents/a%20b%2F1|Open in Sentinel>" in _slack_text(monkeypatch, "http://h:8080/")
+    assert "/incidents/" not in _slack_text(monkeypatch, "")
+    assert "/incidents/" not in _slack_text(monkeypatch, "javascript:alert(1)")

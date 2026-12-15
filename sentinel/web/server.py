@@ -20,6 +20,7 @@ from sentinel.schemas import AuditEvent
 from sentinel.web.accounts import NAME_RE, SESSION_HOURS, Accounts, Session
 from sentinel.web.api_decide import router as decide_router
 from sentinel.web.api_read import router as read_router
+from sentinel.web.api_settings import router as settings_router
 from sentinel.web.deps import clean, current_session, raw_session_id
 
 logger = logging.getLogger(__name__)
@@ -173,6 +174,7 @@ def create_app(settings: WebSettings) -> FastAPI:
         return {"name": name}
 
     app.include_router(decide_router)
+    app.include_router(settings_router)
     app.include_router(read_router)  # before the catch-all page route below
 
     static = settings.static_dir.resolve() if settings.static_dir else None
