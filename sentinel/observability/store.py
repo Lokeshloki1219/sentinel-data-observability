@@ -152,7 +152,9 @@ class SentinelStore:
             raise ValueError(f"Unsupported store address '{display_db(db_path)}': use a DuckDB file path "
                              "or a postgresql:// URL")
         else:
-            if db_path != ":memory:":  # a first run in a new folder: data/ does not exist yet
+            if read_only and not Path(db_path).exists():  # nothing to read, and nothing to wait for
+                raise FileNotFoundError(f"Sentinel DB '{db_path}' does not exist")
+            if db_path != ":memory:" and not read_only:  # a first run in a new folder: data/ does not exist yet
                 Path(db_path).parent.mkdir(parents=True, exist_ok=True)
             self.con = self._wait_while_busy(self._connect_file, wait_seconds)
         if not read_only:

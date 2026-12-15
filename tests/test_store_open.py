@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -148,3 +149,12 @@ def test_read_only_postgres_refuses_writes(pg_url):  # noqa: F811
     with pytest.raises(Exception, match="read-only"):
         store._execute("DELETE FROM runs")
     store.close()
+
+
+def test_read_only_missing_file_fails_at_once(tmp_path):
+    path = tmp_path / "new" / "s.duckdb"
+    start = time.monotonic()
+    with pytest.raises(FileNotFoundError, match="s.duckdb"):
+        SentinelStore(str(path), read_only=True, wait_seconds=5)
+    assert time.monotonic() - start < 1
+    assert not path.parent.exists()
