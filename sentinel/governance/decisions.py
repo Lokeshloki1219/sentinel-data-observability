@@ -129,6 +129,8 @@ def decide(
     memory_store,
 ) -> Incident:
     """Reject, snooze or "will fix by hand" (*note* is kept as the manual fix note)."""
+    if decision in (DecisionType.approved, DecisionType.modified):  # approvals need approve()'s checks
+        raise DecisionRefused("Use approve to apply a fix.")
     with DECISION_LOCK:
         incident = _load(incident_id, operator, expected_status, store)
         resolution = Resolution(incident_id=incident_id, decision=decision, reason=reason,

@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 
 import pytest
 
@@ -23,6 +24,7 @@ class CountingExecutor(ActionExecutor):
 
     def execute(self, action_type, target, run_id):
         self.count += 1
+        time.sleep(0.2)  # let a second approval overlap this one
         return super().execute(action_type, target, run_id)
 
 
@@ -124,8 +126,10 @@ def test_two_approvals_at_once_execute_once(seeded):
     store, _, incident, _, executor = seeded
     status = store.get_incident(incident.incident_id).status.value
     outcomes = []
+    barrier = threading.Barrier(2)
 
     def go():
+        barrier.wait()  # both threads enter approve together
         try:
             outcomes.append(_approve(seeded, expected_status=status))
         except StaleIncident as exc:
@@ -140,6 +144,16 @@ def test_two_approvals_at_once_execute_once(seeded):
     wins = [o for o in outcomes if isinstance(o, dict) and o.get("success")]
     assert len(wins) == 1 and len(outcomes) == 2
     assert all(isinstance(o, StaleIncident) or not o.get("success") for o in outcomes if o not in wins)
+
+
+@pytest.mark.parametrize("decision", [DecisionType.approved, DecisionType.modified])
+def test_decide_cannot_approve(seeded, decision):
+    store, memory, incident, _, _ = seeded
+    status = store.get_incident(incident.incident_id).status.value
+    with pytest.raises(DecisionRefused, match="Use approve"):
+        decide(incident.incident_id, decision, operator="alice", expected_status=status,
+               store=store, memory_store=memory)
+    assert store.get_resolutions(incident.incident_id) == []
 
 
 def test_operator_is_recorded(seeded):
