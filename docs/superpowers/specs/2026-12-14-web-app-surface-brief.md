@@ -30,8 +30,9 @@ source comments, DOM, data attributes or bundles.
 ## Direction contract
 
 - **THESIS:** The record is the work surface.
-  - Each incident page leads with the measured line leaving its band.
-  - The decision sits beside the evidence it rests on, in a fixed right rail.
+  - The queue and the case are on one screen: the incident list stays on the left, and the chosen incident fills the right.
+  - Each incident leads with the measured line leaving its band.
+  - The decision sits directly under the evidence it rests on.
   - It refuses the observability-dashboard default: dark tiles of KPI numbers, neon status lights, card grids about the data instead of the data.
 - **OWN-WORLD:** gauge-station paperwork.
   - Survey-film ground with white panels separated by hairlines, not shadows.
@@ -41,26 +42,34 @@ source comments, DOM, data attributes or bundles.
   - Atkinson Hyperlegible, with tabular numbers in every table, axis and timestamp. Mono only for ids, stages and column names.
   - One 0.25rem radius. Flat.
 - **STORY:**
-  - **On the incident page**, the engineer opens the Slack link and reads, in one viewport:
+  - **On the incident view**, the engineer opens the Slack link. The split opens with that incident selected, and they read, in one viewport:
     - what changed (the value against its normal range, on the chart);
     - how bad it is (severity chip);
     - why (the AI's cause and confidence).
   - They preview the suggested fix, which names its action, stage and row count. Then they approve it, typing the short id when the gate asks.
   - They see what happens next ("closes after 3 clean runs") and can undo.
-  - **On the incidents page**, an empty list tells "nothing ran" apart from "ran clean", by naming the last run and when it happened.
+  - They move to the next incident by choosing it in the list. The list keeps its place and filters.
+  - **With nothing selected**, the right side tells "nothing ran" apart from "ran clean", by naming the last run and when it happened.
 - **FIRST VIEWPORT:**
-  - **Incident page at 1280×800:**
+  - **Incidents at 1280×800, one incident selected:**
     - A slim top bar: wordmark, dataset picker, Incidents / Health / Flow / Audit / AI settings, "updated 02:14", theme toggle, signed-in name.
-    - Under it, a headline row: the short id in mono, a plain-sentence headline, the severity chip and the status.
-    - A two-thirds main column. It starts with the metric chart, about 280px tall, with the band, hollow excluded runs, and the anomaly marked by shape and label. The AI report's cause and confidence sit right under it.
-    - A one-third sticky right rail with the decision panel. Its primary button names the fix ("Preview: quarantine rows in cleaned"), and the reject, snooze and fix-by-hand choices sit under it as secondary buttons.
-  - **Incidents page:**
-    - The header figures sit as one inline row of labelled numbers with hairline dividers, not cards.
-    - Then view tabs (Needs attention / Confirming / Closed), search and filters.
-    - Then a dense table of incidents: severity mark + word, stage, short id, age, status, and last decision with its maker.
-  - **Below 64rem:** the rail drops under the chart, and the decision panel stays reachable from a "Decide" link in the headline row.
-- **FORM:** Record first. Two pages: a dense incidents table, and an incident page with a sticky decision rail. Offered as option 1 of 3 (record first, inbox split, case file); the user passed over the question, so the recommended option stands. seed: none (unavailable).
-  - Signature interaction: the decision rail's preview → confirm → result sequence. The result message takes focus, and Undo sits beside it.
+    - **Left, a list pane about 340px wide**, with its own scroll:
+      - view tabs (Needs attention / Confirming / Closed) and search at the top, plus the header figures as one compact line of labelled numbers;
+      - then one item per incident: severity mark + word, age, a plain headline, and the stage (mono) with its status;
+      - the selected item has the band tint and a 2px accent outline, and is `aria-current="true"`.
+    - **Right, the incident**, with its own scroll:
+      - a headline row with the short id in mono, the plain-sentence headline, and the status, with Copy link next to it;
+      - the metric chart, about 210–240px tall, with the band, hollow excluded runs, and the anomaly marked by shape and label;
+      - straight under the chart, the decision strip: the suggested fix and preview count, the typed-id field when the gate asks, and the primary button that names the fix ("Quarantine 1,204 rows");
+      - then the reject, snooze and fix-by-hand choices as a row of secondary buttons;
+      - then the AI report (cause, confidence, evidence) and the timeline.
+  - **Routes:** `/` shows the split with nothing selected, and `/incidents/:id` shows it with that incident selected. Both stay linkable from Slack and from Copy link.
+  - **Selecting** an incident changes the URL (with a history entry), loads the right side, and moves focus to the incident headline. The list stays where it was.
+  - **Below 64rem:** the split becomes two screens. The list is the page, and choosing an item opens the incident full width with a "Back to incidents" link that returns to the same scroll position and filters.
+- **FORM:** Inbox split. One screen on wide displays, list left and incident right, with the decision strip under the chart. The user chose it (option B of 3: record first, inbox split, case file) after seeing the samples. seed: none (unavailable).
+  - Trade-off accepted: the chart is shorter and the decision is a strip, not a rail, in exchange for working through incidents without leaving the list.
+  - Polling rule for this form: new list items wait under a "2 new: show" button and never shift the selected item. The right side never redraws while a decision is in progress.
+  - Signature interaction: the decision strip's preview → confirm → result sequence. The result message takes focus, and Undo sits beside it.
   - Motion grammar: 160ms state changes only (press, toggle, panel open), with nothing on page load.
 - **FINISH:** "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"
 
