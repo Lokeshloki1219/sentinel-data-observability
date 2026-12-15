@@ -168,3 +168,22 @@ def test_harness_problems_gemini_quota():
     assert harness_problems("429 from generativelanguage.googleapis.com") == ["Gemini quota ran out"]
     assert harness_problems("google.api_core RESOURCE_EXHAUSTED") == ["Gemini quota ran out"]
     assert harness_problems("all fine, HTTP 429 from somewhere else") == []
+
+
+# --- Task 4: role files -----------------------------------------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+ROLE_DIR = Path(__file__).resolve().parents[1] / "stranger_tests" / "roles"
+HOW_IT_WORKS = ("sentinel try", "observe_run", "observe-dbt", "sentinel_airflow", "docs/")
+
+
+def test_role_files_name_no_commands():
+    files = [ROLE_DIR / "_rules.md"] + [ROLE_DIR / f"{r.id}-{r.slug}.md" for r in ROLES.values()]
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        assert "$SENTINEL_LINK" in text or "the link" in text, f.name
+        for word in HOW_IT_WORKS:
+            assert word not in text, f"{f.name} tells the tester how Sentinel works: {word}"
+    merge = (ROLE_DIR / "merge.md").read_text(encoding="utf-8")
+    assert all(w in merge for w in ("blocking", "confusing", "minor"))
