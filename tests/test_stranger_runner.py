@@ -187,3 +187,55 @@ def test_role_files_name_no_commands():
             assert word not in text, f"{f.name} tells the tester how Sentinel works: {word}"
     merge = (ROLE_DIR / "merge.md").read_text(encoding="utf-8")
     assert all(w in merge for w in ("blocking", "confusing", "minor"))
+
+
+# --- Task 5: containers -----------------------------------------------------------------------
+
+import subprocess  # noqa: E402
+
+from stranger_tests import containers  # noqa: E402
+from stranger_tests.containers import Round, run_tester  # noqa: E402
+
+
+def ok(stdout=""):
+    return subprocess.CompletedProcess([], 0, stdout, "")
+
+
+def test_tester_args_mount_only_out(tmp_path):
+    args = containers.tester_args("r1", ROLES[1], tmp_path, "stranger-r1", {"ANTHROPIC_API_KEY": "sk-x"}, "do it", 1.75)
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    assert mounts == [f"{tmp_path}:/out"]
+    assert "sk-x" not in " ".join(args)  # values travel in the environment, not on the command line
+    assert "/var/run/docker.sock" not in " ".join(args)
+    assert args[args.index("-e") + 1] == "ANTHROPIC_API_KEY"
+    assert args[-8:] == ["--permission-mode", "bypassPermissions", "--output-format", "json",
+                         "--max-budget-usd", "1.75", "--model", "claude-sonnet-5-5"]
+
+
+def test_cleanup_runs_on_interrupt(monkeypatch):
+    calls = []
+    monkeypatch.setattr(containers, "_docker", lambda *a, **k: calls.append(a) or ok())
+    with pytest.raises(KeyboardInterrupt):
+        with Round("r1") as rnd:
+            rnd.start_postgres("pw")
+            rnd.track("stranger-r1-1")
+            raise KeyboardInterrupt
+    assert ("rm", "-f", "stranger-r1-pg") in calls and ("rm", "-f", "stranger-r1-1") in calls
+    assert calls[-1] == ("network", "rm", "stranger-r1")
+
+
+def test_run_tester_timeout_kills(monkeypatch, tmp_path):
+    calls = []
+
+    def fake(*a, **k):
+        calls.append(a)
+        if a[0] == "run":
+            raise subprocess.TimeoutExpired(a, 1, output="partial", stderr="")
+        return ok()
+
+    monkeypatch.setattr(containers, "_docker", fake)
+    args = containers.tester_args("r1", ROLES[1], tmp_path, "stranger-r1", {}, "p", 1.0)
+    stdout, outcome = run_tester(args, {}, 1, tmp_path / "log.txt")
+    assert outcome == "stopped at the limit"
+    assert ("kill", "stranger-r1-1") in calls
+    assert "partial" in (tmp_path / "log.txt").read_text()

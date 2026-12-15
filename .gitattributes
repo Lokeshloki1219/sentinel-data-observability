@@ -1,0 +1,2 @@
+stranger_tests/*.sh text eol=lf
+stranger_tests/Dockerfile text eol=lf
