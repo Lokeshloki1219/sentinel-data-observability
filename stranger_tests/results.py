@@ -42,7 +42,10 @@ def parse_claude_json(stdout: str) -> tuple[float | None, bool]:
 def harness_problems(log_text: str) -> list[str]:
     """Problems of the test setup, not of Sentinel, kept apart in the report."""
     quota = "RESOURCE_EXHAUSTED" in log_text or ("429" in log_text and "generativelanguage" in log_text)
-    return ["Gemini quota ran out"] if quota else []
+    problems = ["Gemini quota ran out"] if quota else []
+    if '"terminal_reason":"api_error"' in log_text.replace(" ", ""):
+        problems.append("Claude couldn't reach the Anthropic API (check STRANGER_ANTHROPIC_API_KEY)")
+    return problems
 
 
 def summary_line(results: list[TesterResult], merge_cost: float | None) -> str:

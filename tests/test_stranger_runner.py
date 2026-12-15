@@ -239,3 +239,39 @@ def test_run_tester_timeout_kills(monkeypatch, tmp_path):
     assert outcome == "stopped at the limit"
     assert ("kill", "stranger-r1-1") in calls
     assert "partial" in (tmp_path / "log.txt").read_text()
+
+
+# --- Task 6: run_round ------------------------------------------------------------------------
+
+from stranger_tests import run_round  # noqa: E402
+
+
+def _no_docker(monkeypatch):
+    calls = []
+    monkeypatch.setattr(containers, "_docker", lambda *a, **k: calls.append(a) or ok())
+    return calls
+
+
+def test_refuses_without_stranger_key(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=main-key\n")
+    monkeypatch.setattr(run_round, "ROOT", tmp_path)
+    calls = _no_docker(monkeypatch)
+    assert run_round.main([]) == 2
+    assert calls == []
+    err = capsys.readouterr().err
+    assert "STRANGER_ANTHROPIC_API_KEY" in err and "main-key" not in err
+
+
+def test_refuses_when_ports_busy(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".env").write_text("STRANGER_ANTHROPIC_API_KEY=k\n")
+    monkeypatch.setattr(run_round, "ROOT", tmp_path)
+    monkeypatch.setattr(run_round, "busy_ports", lambda: [8080])
+    calls = _no_docker(monkeypatch)
+    assert run_round.main([]) == 2
+    assert calls == []
+    assert "NYC 311" in capsys.readouterr().err
+
+
+def test_harness_problems_claude_api_error():
+    log = '{"total_cost_usd":0,"terminal_reason":"api_error","is_error":true}'
+    assert harness_problems(log) == ["Claude couldn't reach the Anthropic API (check STRANGER_ANTHROPIC_API_KEY)"]
