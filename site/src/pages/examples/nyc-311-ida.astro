@@ -1,0 +1,27 @@
+---
+import Front from "../../layouts/Front.astro";
+import IdaChart from "../../components/IdaChart.astro";
+
+const lede =
+  "We replayed NYC Open Data’s 311 service requests for 25 July to 8 September 2021 through the current Sentinel, one run per day. It learned each day’s normal range from the days before it and raised five alerts. None of them changed any data.";
+---
+
+<Front title="NYC 311 around Hurricane Ida, replayed through Sentinel" description={lede}>
+  <div class="intro">
+    <h1>46 days of New York’s 311 requests</h1>
+    <p>Five alerts: four from two storms, one from a broken rule. {lede}</p>
+  </div>
+  <IdaChart />
+</Front>
+
+<style>
+  .intro {
+    padding: var(--sn-space-8) 0 var(--sn-space-6);
+  }
+  p {
+    max-width: 65ch;
+    margin: var(--sn-space-4) 0 0;
+    font-size: 1.2rem;
+    color: var(--sn-text-muted);
+  }
+</style>

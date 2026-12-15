@@ -5,9 +5,9 @@
 :root {
   color-scheme: light;
 
-  /* Gauge-station paper and ink */
-  --sn-bg: #f3f6f7;
-  --sn-surface: #ffffff;
+  /* White page; surface is the soft grey of code blocks and bands */
+  --sn-bg: #ffffff;
+  --sn-surface: #f5f7f9;
   --sn-text: #14212d;
   --sn-text-muted: #4b5966;
   --sn-border: #7a8794;
@@ -46,7 +46,7 @@
   --sn-space-7: 3rem;
   --sn-space-8: 4rem;
 
-  --sn-radius: 0.25rem;
+  --sn-radius: 0.5rem;
 
   /* Motion */
   --sn-motion-fast: 160ms;

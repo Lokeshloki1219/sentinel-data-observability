@@ -1,58 +1,29 @@
 ---
-// Install commands in WAI-ARIA tabs. Without JavaScript all three panels show, stacked, each with
-// its own heading; the script turns them into tabs.
-import CopyButton from "./CopyButton.astro";
+// Code in WAI-ARIA tabs (ids must be unique on the page). Without JavaScript all panels show, stacked,
+// each with its own heading; the script turns them into tabs and hides the headings the tabs repeat.
+import CodeBlock from "./CodeBlock.astro";
 
-const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
-const repo = "https://github.com/Lokeshloki1219/sentinel-data-observability";
-
-// Commands as the docs give them: quick start, the Airflow guide and examples/nyc311_airflow_dbt.
-const panels = [
-  {
-    id: "pip",
-    name: "pip",
-    heading: "Install with pip",
-    command: "pip install sentinel-observability",
-    note: "Needs Python 3.11 or 3.12.",
-    link: { href: `${base}docs/quick-start/`, text: "The quick start", after: " shows what to run next." },
-    copy: "Copy command",
-  },
-  {
-    id: "docker",
-    name: "Docker",
-    heading: "Run the Docker example",
-    command: `git clone ${repo}
-cd sentinel-data-observability/examples/nyc311_airflow_dbt
-docker compose up -d --build`,
-    note: "Airflow, dbt and Sentinel’s dashboard on real NYC 311 data, with a fault you can approve away. Needs Docker with about 4 GB of memory.",
-    link: { href: `${repo}/tree/main/examples/nyc311_airflow_dbt`, text: "The example’s guide", after: " shows how to break it and approve the fix." },
-    copy: "Copy commands",
-  },
-  {
-    id: "airflow",
-    name: "Airflow",
-    heading: "Add it to an Airflow DAG",
-    command: `from airflow.sdk import get_current_context, task
-from sentinel.integrations import airflow as sentinel_airflow
-
-@task(trigger_rule="all_done", retries=3)
-def sentinel_check():
-    context = get_current_context()
-    sentinel_airflow.observe(
-        context, "orders",                         # contract
-        # end of the data this DAG run covers (a manual run has no interval: its trigger time)
-        period_end=context["data_interval_end"] or context["dag_run"].run_after,
-        dbt_task_id="dbt_build",                   # optional: the task that ran \`dbt build\`
-        dbt_target="/opt/airflow/dbt/target", warehouse="/opt/airflow/warehouse.duckdb")`,
-    note: "Make it the DAG’s last task, so it records every run, failed ones too.",
-    link: { href: `${base}docs/guides/airflow/`, text: "The Airflow guide", after: " explains each argument." },
-    copy: "Copy code",
-  },
-];
+interface Panel {
+  id: string;
+  name: string;
+  heading: string;
+  file: string;
+  command: string;
+  note: string;
+  link: { href: string; text: string; after: string };
+  copy: string;
+}
+interface Props {
+  panels: Panel[];
+  label: string;
+  headingLevel?: 2 | 3;
+}
+const { panels, label, headingLevel = 3 } = Astro.props;
+const Heading = `h${headingLevel}`;
 ---
 
 <div class="tabs" data-tabs>
-  <div role="tablist" aria-label="How to install" hidden>
+  <div role="tablist" aria-label={label} hidden>
     {
       panels.map((p, i) => (
         <button
@@ -71,11 +42,8 @@ def sentinel_check():
   {
     panels.map((p) => (
       <section class="panel" id={`panel-${p.id}`} aria-labelledby={`heading-${p.id}`} data-panel>
-        <h3 id={`heading-${p.id}`}>{p.heading}</h3>
-        <div class="command">
-          <pre id={`code-${p.id}`} tabindex="0"><code>{p.command}</code></pre>
-          <CopyButton target={`code-${p.id}`} label={p.copy} />
-        </div>
+        <Heading class="panel-heading" id={`heading-${p.id}`}>{p.heading}</Heading>
+        <CodeBlock id={`code-${p.id}`} code={p.command} label={p.file} copy={p.copy} />
         <p>
           {p.note} <a href={p.link.href}>{p.link.text}</a>
           {p.link.after}
@@ -117,24 +85,35 @@ def sentinel_check():
 </script>
 
 <style>
+  /* A grid item that holds long code lines: let it shrink so the code scrolls, not the page. */
+  .tabs {
+    min-width: 0;
+  }
+  /* A tab strip over the code window: the strip and the window share one frame. */
   [role="tablist"] {
     display: flex;
     gap: var(--sn-space-1);
-    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
-    margin-bottom: var(--sn-space-5);
+    padding: 0 var(--sn-space-2);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+    border-bottom: 0;
+    border-radius: var(--sn-radius) var(--sn-radius) 0 0;
   }
   [role="tablist"][hidden] {
     display: none;
   }
+  [data-enhanced] .panel :global(.code) {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
   [role="tab"] {
     min-height: 2.75rem;
-    padding: 0 var(--sn-space-4);
+    padding: 0 var(--sn-space-3);
     font: inherit;
+    font-size: 0.9375rem;
     color: var(--sn-text-muted);
     background: none;
     border: 0;
     border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
     cursor: pointer;
     transition: color var(--sn-motion-fast) var(--sn-ease), border-color var(--sn-motion-fast) var(--sn-ease);
   }
@@ -143,49 +122,26 @@ def sentinel_check():
   }
   [role="tab"][aria-selected="true"] {
     color: var(--sn-text);
-    font-weight: 700;
+    font-weight: 600;
     border-bottom-color: var(--sn-accent);
   }
   .panel + .panel {
-    margin-top: var(--sn-space-6);
+    margin-top: var(--sn-space-5);
   }
   /* As tabs, the tab names the panel, so its heading would only repeat it. */
   [data-enhanced] .panel + .panel {
     margin-top: 0;
   }
-  [data-enhanced] .panel h3 {
+  [data-enhanced] .panel-heading {
     display: none;
   }
-  .panel h3 {
-    font-size: 1.2rem;
-    margin-bottom: var(--sn-space-3);
-  }
-  .command {
-    display: flex;
-    gap: var(--sn-space-3);
-    align-items: flex-start;
-  }
-  pre {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    padding: var(--sn-space-3) var(--sn-space-4);
-    overflow-x: auto;
-    background: var(--sn-surface);
-    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
-    border-radius: var(--sn-radius);
-    font-size: 0.833rem;
-    line-height: 1.6;
+  .panel-heading {
+    font-size: 1rem;
+    margin-bottom: var(--sn-space-2);
   }
   .panel p {
     margin: var(--sn-space-3) 0 0;
     color: var(--sn-text-muted);
-    max-width: 68ch;
-  }
-  @media (max-width: 40rem) {
-    .command {
-      flex-direction: column;
-      align-items: stretch;
-    }
+    font-size: 0.9375rem;
   }
 </style>

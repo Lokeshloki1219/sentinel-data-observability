@@ -1,0 +1,248 @@
+---
+// How it works: the Blueprint drawing, then the loop in detail. Every claim is from the docs:
+// concepts/six-layers, actions-and-approval, audit-log, what-it-detects, security and limitations.
+import Front from "../layouts/Front.astro";
+import Blueprint from "../components/Blueprint.astro";
+import Inside from "../components/Inside.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const description =
+  "How Sentinel turns one bad pipeline run into an incident with a likely cause and a fix that waits for your approval.";
+
+const choices = [
+  {
+    name: "Approve",
+    does: "Runs the proposed fix, after a typed confirmation if the gate asks for one. The incident moves to acted, and is marked resolved only when later runs show every symptom has cleared.",
+  },
+  {
+    name: "Snooze",
+    does: "Puts the incident back on your list in 24 hours. Nothing changes in the meantime.",
+  },
+  {
+    name: "Not a problem",
+    does: "Closes it and creates a 30-day rule for that metric. The rule caps the value, not the score: dismissing a surge of 12,500 rows on a 10,000 baseline silences surges up to 13,750, never a bigger one and never a drop.",
+  },
+];
+---
+
+<Front title="How Sentinel works" {description}>
+  <section class="intro" aria-labelledby="page-heading">
+    <h1 id="page-heading">How Sentinel works</h1>
+    <p class="lead">
+      The diagram follows one bad run from your pipeline to the decision Sentinel asks you to make. Every step before
+      that decision is automatic; nothing after it happens without one.
+    </p>
+    <Blueprint />
+  </section>
+
+  <Inside />
+
+  <section aria-labelledby="decide-heading">
+    <h2 id="decide-heading">What each choice does</h2>
+    <p class="lead">Every incident waits for one of three answers. Each decision needs your name and goes in the audit log.</p>
+    <dl class="choices">
+      {
+        choices.map((c) => (
+          <div>
+            <dt>{c.name}</dt>
+            <dd>{c.does}</dd>
+          </div>
+        ))
+      }
+    </dl>
+  </section>
+
+  <section class="sn-band sn-surface" aria-labelledby="actions-heading">
+    <div class="two">
+      <div>
+        <h2 id="actions-heading">The fixes it can run</h2>
+        <p class="lead">
+          Sentinel can run two fixes. Only actions in the registry can be proposed, and a target may only name a pipeline stage. An
+          LLM's suggestion is treated as untrusted: anything else is replaced and logged.
+        </p>
+        <h3>When it asks you to type a confirmation</h3>
+        <ul class="rules">
+          <li>A medium-risk action on a <code>high</code> or <code>critical</code> dataset.</li>
+          <li>Even a safe action on a <code>critical</code> dataset.</li>
+          <li>A blocked action is never run, whatever you type.</li>
+        </ul>
+      </div>
+      <table>
+        <caption>Actions Sentinel can run, from the action registry</caption>
+        <thead>
+          <tr><th scope="col">Action</th><th scope="col">What it does</th><th scope="col">Undo</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>quarantine_batch</code></th>
+            <td data-label="What it does">Moves a run’s rows aside in Sentinel’s own store, in the stage and every stage built from it</td>
+            <td data-label="Undo">Yes</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>rerun_job</code></th>
+            <td data-label="What it does">Re-runs the day in the demo pipeline, or clears a task in an Airflow DAG run</td>
+            <td data-label="Undo">No</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>backfill</code></th>
+            <td data-label="What it does">Defined, but blocked until it has an executor</td>
+            <td data-label="Undo">—</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="after-heading">
+    <h2 id="after-heading">After you decide</h2>
+    <div class="three">
+      <div>
+        <h3>Sentinel keeps watching</h3>
+        <p> A symptom that continues on the next run joins its open incident, with no new alert.
+          If it gets materially worse (twice the size, or a higher severity) it opens a new incident with a fresh
+          diagnosis, linked to the old one.
+        </p>
+      </div>
+      <div>
+        <h3>What the LLM sees</h3>
+        <p>
+          The incident’s symptoms, each against its baseline, and the jobs’ signals: duration, retries, exit codes. It
+          returns ranked causes, each with the signal that tells it apart and a fix aimed at it. No LLM? The core runs
+          the whole loop with rules.
+        </p>
+      </div>
+      <div>
+        <h3>The audit log</h3>
+        <p>
+          Every incident, decision and outcome, each entry holding the SHA-256 of the one before. The dashboard verifies
+          the chain. It detects edits and deletions inside the log, not a cut-off tail.
+        </p>
+      </div>
+    </div>
+    <p class="more">
+      Read the <a href={`${base}docs/concepts/six-layers/`}>six layers</a>,{" "}
+      <a href={`${base}docs/concepts/actions-and-approval/`}>actions and approval</a>,{" "}
+      <a href={`${base}docs/security/`}>security</a> and the <a href={`${base}docs/limitations/`}>limitations</a>.
+    </p>
+  </section>
+</Front>
+
+<style>
+  .intro {
+    padding-top: var(--sn-space-7);
+  }
+  .intro .lead {
+    margin-bottom: var(--sn-space-6);
+  }
+  .choices {
+    margin: var(--sn-space-6) 0 0;
+  }
+  /* Rows divided by hairlines: the choice on the left, what it does on the right. */
+  .choices div {
+    display: grid;
+    gap: var(--sn-space-1) var(--sn-space-6);
+    padding: var(--sn-space-4) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  }
+  .choices div:last-child {
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  }
+  @media (min-width: 48rem) {
+    .choices div {
+      grid-template-columns: 12rem minmax(0, 1fr);
+    }
+  }
+  dt {
+    font-weight: 600;
+  }
+  dd {
+    margin: 0;
+    max-width: 65ch;
+    color: var(--sn-text-muted);
+  }
+  .two,
+  .three {
+    display: grid;
+    gap: var(--sn-space-6) var(--sn-space-8);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Phones: each action becomes a short block, every value under its column's name. */
+  @media (max-width: 40rem) {
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    tr,
+    th,
+    td {
+      display: block;
+    }
+    tbody tr {
+      border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+      padding: var(--sn-space-3) 0;
+    }
+    tbody th,
+    tbody td {
+      border: 0;
+      padding: var(--sn-space-1) 0;
+    }
+    td::before {
+      content: attr(data-label);
+      display: block;
+      font-size: 0.8125rem;
+      color: var(--sn-text-muted);
+    }
+  }
+  @media (min-width: 64rem) {
+    .two {
+      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    }
+    .three {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .three p {
+    color: var(--sn-text-muted);
+    margin: var(--sn-space-3) 0 0;
+  }
+  .three {
+    margin-top: var(--sn-space-5);
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+  caption {
+    text-align: left;
+    color: var(--sn-text-muted);
+    font-size: 0.875rem;
+    padding-bottom: var(--sn-space-2);
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: var(--sn-space-3) var(--sn-space-3) var(--sn-space-3) 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+  }
+  thead th {
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
+  .sn-surface h3 {
+    margin-top: var(--sn-space-6);
+  }
+  .rules {
+    margin: var(--sn-space-3) 0 0;
+    padding-left: var(--sn-space-5);
+    display: grid;
+    gap: var(--sn-space-2);
+  }
+  .more {
+    margin: var(--sn-space-6) 0 0;
+    color: var(--sn-text-muted);
+  }
+</style>

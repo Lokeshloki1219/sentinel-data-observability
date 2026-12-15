@@ -1,0 +1,233 @@
+---
+import { SHAPES } from "./severity";
+// The How it works drawing: a sample pipeline on the left, Sentinel's six steps on the right, and the one
+// incident (3f9a1c2e, sample data) traced through both. Colours are tokens, so it follows the theme.
+// Facts: concepts/six-layers.md, actions-and-approval.md (quarantine moves the stage and every stage built from it).
+---
+
+<figure class="sheet">
+  <div class="drawing">
+    <svg
+      viewBox="0 0 1190 430"
+      role="img"
+      aria-labelledby="bp-title bp-desc"
+    >
+      <title id="bp-title">One incident traced through your pipeline and Sentinel</title>
+      <desc id="bp-desc">
+        A pipeline runs raw, then cleaned, then enriched. In this run cleaned is flagged: the borough column went from
+        0.4% empty to 100% empty across 41,382 rows. Sentinel runs six steps: contract, measure, explain, propose, you
+        decide, remember. It explains the likely cause, 82% confident: the source renamed borough to borough_name. Then
+        it stops for your decision. If you approve, quarantine_batch moves the run's rows aside in cleaned and in
+        enriched, which is built from it. It can be undone.
+      </desc>
+      <defs>
+        <marker id="bp-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+          <path d="M0 0L10 5L0 10z" class="f-line" />
+        </marker>
+        <marker id="bp-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+          <path d="M0 0L10 5L0 10z" class="f-crit" />
+        </marker>
+      </defs>
+
+      <text x="24" y="36" class="label">Your pipeline</text>
+      <text x="610" y="36" class="label">Sentinel, on every run</text>
+      <line x1="580" y1="24" x2="580" y2="410" class="divider" />
+
+      <rect x="24" y="96" width="130" height="64" class="box" />
+      <text x="44" y="125">raw</text>
+      <text x="44" y="146" class="small f-ok">OK</text>
+      <rect x="210" y="96" width="140" height="64" class="box bad" />
+      <text x="230" y="125" class="strong">cleaned</text>
+      <path d={SHAPES.critical} transform="translate(230 135)" class="f-crit" />
+      <text x="250" y="147" class="small f-crit">Critical</text>
+      <rect x="406" y="96" width="140" height="64" class="box" />
+      <text x="426" y="125">enriched</text>
+      <text x="426" y="146" class="small f-muted">from cleaned</text>
+      <line x1="154" y1="128" x2="208" y2="128" class="flow" marker-end="url(#bp-a)" />
+      <line x1="350" y1="128" x2="404" y2="128" class="flow" marker-end="url(#bp-a)" />
+
+      <line x1="280" y1="160" x2="280" y2="236" class="lead-crit" />
+      <circle cx="280" cy="160" r="3" class="f-crit" />
+      <text x="200" y="258" class="small mono f-crit">null rate 0.4% → 100%</text>
+      <text x="200" y="278" class="small f-muted">41,382 rows in this run</text>
+      <line x1="476" y1="160" x2="476" y2="320" class="dashed" />
+      <text x="360" y="342" class="small f-muted">built from it: set aside too if you approve</text>
+
+      <line x1="546" y1="128" x2="612" y2="128" class="flow" marker-end="url(#bp-a)" />
+
+      <line x1="640" y1="128" x2="1120" y2="128" class="flow thick" />
+      {
+        [
+          { x: 640, n: 1, name: "Contract" },
+          { x: 736, n: 2, name: "Measure" },
+          { x: 832, n: 3, name: "Explain" },
+          { x: 928, n: 4, name: "Propose" },
+          { x: 1120, n: 6, name: "Remember" },
+        ].map((s) => (
+          <g>
+            <circle cx={s.x} cy="128" r="16" class="station" />
+            <text x={s.x} y="133" class="small strong" text-anchor="middle">{s.n}</text>
+            <text x={s.x} y="176" text-anchor="middle">{s.name}</text>
+          </g>
+        ))
+      }
+      <circle cx="1024" cy="128" r="22" class="you" />
+      <text x="1024" y="133" class="small strong on-you" text-anchor="middle">5</text>
+      <text x="1024" y="182" class="strong f-accent" text-anchor="middle">You decide</text>
+
+      <line x1="832" y1="190" x2="832" y2="236" class="lead-ink" />
+      <text x="690" y="258" class="small f-muted">Likely cause, 82% confident:</text>
+      <text x="690" y="278" class="small">source renamed borough → borough_name</text>
+
+      <line x1="1024" y1="196" x2="1024" y2="300" class="lead-accent" />
+      <rect x="884" y="300" width="268" height="72" class="box gate" />
+      <text x="898" y="326" class="small f-muted">Waiting for your decision</text>
+      <text x="898" y="356" class="small strong">Approve, Snooze or Not a problem</text>
+
+      <path d="M884 350 H 280 V 290" class="return" marker-end="url(#bp-r)" />
+      <text x="560" y="372" class="small mono f-crit">quarantine_batch, can be undone</text>
+    </svg>
+  </div>
+  <!-- Phones: the same trace as steps; the drawing's text would be too small to read. -->
+  <ol class="trace">
+    <li>Your pipeline runs <code>raw</code>, then <code>cleaned</code>, then <code>enriched</code>.</li>
+    <li><strong>Critical</strong> in <code>cleaned</code>: the borough column went from 0.4% to 100% empty, across 41,382 rows.</li>
+    <li>Sentinel measures each stage, then explains. Likely cause, 82% confident: the source renamed borough to borough_name.</li>
+    <li>It proposes <code>quarantine_batch</code> and stops: Approve, Snooze or Not a problem.</li>
+    <li>If you approve, the run’s rows are set aside in <code>cleaned</code> and in <code>enriched</code>, built from it. It can be undone.</li>
+  </ol>
+  <figcaption>
+    <span>Incident 3f9a1c2e</span>
+    <span>Sample data</span>
+  </figcaption>
+</figure>
+
+<style>
+  .sheet {
+    margin: 0;
+    position: relative;
+    background: var(--sn-surface);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+    border-radius: var(--sn-radius);
+  }
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    padding: var(--sn-space-2);
+  }
+  text {
+    font-family: var(--sn-font-body);
+    font-size: 18px;
+    fill: var(--sn-text);
+  }
+  .label {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .small {
+    font-size: 15px;
+  }
+  .trace {
+    display: none;
+    margin: 0;
+    padding: var(--sn-space-4) var(--sn-space-4) var(--sn-space-4) var(--sn-space-7);
+  }
+  .trace li + li {
+    margin-top: var(--sn-space-2);
+  }
+  /* Below this width the drawing's labels fall under 11px: show the steps instead. */
+  @media (max-width: 48rem) {
+    .drawing {
+      display: none;
+    }
+    .trace {
+      display: block;
+    }
+  }
+  .strong {
+    font-weight: 600;
+  }
+  .mono {
+    font-family: var(--sn-font-mono);
+  }
+  .f-muted {
+    fill: var(--sn-text-muted);
+  }
+  .f-crit {
+    fill: var(--sn-sev-critical);
+  }
+  .f-ok {
+    fill: var(--sn-ok);
+  }
+  .f-accent {
+    fill: var(--sn-accent);
+  }
+  .f-line {
+    fill: var(--sn-chart-1);
+  }
+  .box {
+    fill: var(--sn-surface);
+    stroke: var(--sn-text);
+    stroke-width: 1.5;
+  }
+  .bad {
+    fill: color-mix(in srgb, var(--sn-sev-critical) 9%, var(--sn-surface));
+    stroke: var(--sn-sev-critical);
+    stroke-width: 2.5;
+  }
+  .gate {
+    stroke: var(--sn-accent);
+    stroke-width: 2;
+  }
+  .station {
+    fill: var(--sn-surface);
+    stroke: var(--sn-chart-1);
+    stroke-width: 2;
+  }
+  .you {
+    fill: var(--sn-accent);
+  }
+  .on-you {
+    fill: var(--sn-surface);
+  }
+  .flow {
+    stroke: var(--sn-chart-1);
+    stroke-width: 2;
+  }
+  .thick {
+    stroke-width: 2.5;
+  }
+  .divider {
+    stroke: color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    stroke-dasharray: 4 6;
+  }
+  .dashed {
+    stroke: var(--sn-text-muted);
+    stroke-dasharray: 3 4;
+  }
+  .lead-crit {
+    stroke: var(--sn-sev-critical);
+  }
+  .lead-ink {
+    stroke: var(--sn-text);
+  }
+  .lead-accent {
+    stroke: var(--sn-accent);
+    stroke-width: 1.5;
+  }
+  .return {
+    fill: none;
+    stroke: var(--sn-sev-critical);
+    stroke-width: 1.5;
+    stroke-dasharray: 6 4;
+  }
+  figcaption {
+    display: flex;
+    justify-content: space-between;
+    padding: var(--sn-space-2) var(--sn-space-4);
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+    color: var(--sn-text-muted);
+    font-size: 0.8125rem;
+  }
+</style>

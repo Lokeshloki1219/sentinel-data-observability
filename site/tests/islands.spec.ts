@@ -4,6 +4,8 @@ import { BASE } from "./helpers";
 
 const card = (page: Page) => page.locator("[data-incident-card]");
 const chart = (page: Page) => page.locator("[data-ida-chart]");
+const consoleBox = (page: Page) => page.locator("[data-console]");
+const IDA = `${BASE}/examples/nyc-311-ida/`;
 
 // client:onscreen: the card's island hydrates once it is on screen.
 async function hydratedCard(page: Page) {
@@ -22,7 +24,7 @@ test("card: each choice says what it does", async ({ page }) => {
   for (const [name, says] of [
     ["Approve", "type 3f9a1c2e"],
     ["Snooze", "24 hours"],
-    ["Not a problem", "30-day rule"],
+    ["Not a problem", "for 30 days"],
   ]) {
     const button = card(page).getByRole("button", { name, exact: true });
     for (let i = 0; i < 10 && !(await button.evaluate((b) => b === document.activeElement)); i++)
@@ -36,13 +38,13 @@ test("card: each choice says what it does", async ({ page }) => {
   expect(seen.size).toBe(3);
 });
 
-test("card is labelled sample data", async ({ page }) => {
+test("console is labelled sample data", async ({ page }) => {
   await page.goto(`${BASE}/`);
-  await expect(card(page).getByText("Sample data")).toBeVisible();
+  await expect(consoleBox(page).getByText("Sample data")).toBeVisible();
 });
 
 test("chart marks each alert Sentinel raised, by shape and label", async ({ page }) => {
-  await page.goto(`${BASE}/`);
+  await page.goto(IDA);
   const marks = chart(page).locator("svg.mark");
   await expect(marks).toHaveCount(3);
   await expect(marks.first()).toHaveAccessibleName("Thu 2 Sep: 15,205 requests against 9,166 expected. Critical.");
@@ -52,7 +54,7 @@ test("chart marks each alert Sentinel raised, by shape and label", async ({ page
 
 test("every alert sits on the alerts row, and the storms are named", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`${BASE}/`);
+  await page.goto(IDA);
   const events = chart(page).locator(".events svg[role=img]");
   await expect(events).toHaveCount(5);
   await expect(events.nth(1)).toHaveAccessibleName("Mon 30 Aug: High alert on a contract rule.");
@@ -61,7 +63,7 @@ test("every alert sits on the alerts row, and the storms are named", async ({ pa
 });
 
 test("chart has a table view", async ({ page }) => {
-  await page.goto(`${BASE}/`);
+  await page.goto(IDA);
   const table = chart(page).locator("table");
   await expect(table).toBeHidden();
   await chart(page).locator("summary", { hasText: "Show as table" }).focus();
@@ -72,8 +74,8 @@ test("chart has a table view", async ({ page }) => {
   await expect(table.getByRole("row", { name: /Fri 3 Sep/ })).toContainText("High: joined the 2 Sep alert");
 });
 
-test("chart does not move: the loop is the page's one animation", async ({ page }) => {
-  await page.goto(`${BASE}/`);
+test("chart does not move", async ({ page }) => {
+  await page.goto(IDA);
   await chart(page).scrollIntoViewIfNeeded();
   await page.waitForTimeout(500);
   expect(await chart(page).evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
@@ -88,14 +90,45 @@ test("chart data: marks are exactly the days outside their range, but for the on
   expect(outside.filter((d) => !d.alert).map((d) => d.date)).toEqual(["2021-09-06"]);
 });
 
-test("no JavaScript: chart, label and card still show", async ({ browser }) => {
+test("no JavaScript: the console and the chart still show", async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
   await page.goto(`${BASE}/`);
+  await expect(consoleBox(page).locator(".sn-rail li")).toHaveCount(5);
+  await expect(consoleBox(page).locator('[aria-current="step"]')).toContainText("You decide");
+  await expect(card(page).getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await page.goto(IDA);
   await expect(chart(page).locator("svg.mark")).toHaveCount(3);
   await expect(chart(page).getByText("15,205 requests")).toBeVisible();
-  await expect(card(page).getByRole("button", { name: "Approve", exact: true })).toBeVisible();
   await context.close();
+});
+
+test("console: your choice completes the loop, the pipeline and the audit log", async ({ page }) => {
+  await hydratedCard(page);
+  const step5 = consoleBox(page).locator(".sn-rail li").last();
+  const stages = consoleBox(page).locator(".sn-pipe li");
+  const audit = consoleBox(page).locator(".sn-audit li").last();
+  await expect(audit).toContainText("Waiting for your decision");
+  for (const [name, done, cleaned, enriched, log] of [
+    ["Approve", "next clean run", "Set aside", "Set aside", "approved quarantine_batch"],
+    ["Snooze", "24 hours", "Critical", "Built from it", "snoozed"],
+    ["Not a problem", "30-day rule", "Accepted", "OK", "not a problem"],
+  ]) {
+    const button = card(page).getByRole("button", { name, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(step5).toContainText(done);
+    await expect(stages.nth(1)).toContainText(cleaned);
+    await expect(stages.nth(2)).toContainText(enriched);
+    await expect(audit).toContainText(log);
+  }
+  await expect(consoleBox(page).locator('[aria-current="step"]')).toHaveCount(0);
+});
+
+test("console: nothing moves before you choose", async ({ page }) => {
+  await hydratedCard(page);
+  await page.waitForTimeout(500);
+  expect(await consoleBox(page).evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 });
 
 test("no IntersectionObserver: the card still hydrates, no errors", async ({ page }) => {
@@ -111,7 +144,7 @@ test("no IntersectionObserver: the card still hydrates, no errors", async ({ pag
   expect(errors).toEqual([]);
 });
 
-test("chart and card cause no layout shift", async ({ page }) => {
+test("console and chart cause no layout shift", async ({ page }) => {
   await page.addInitScript(() => {
     (window as { cls?: number }).cls = 0;
     new PerformanceObserver((list) => {
@@ -120,7 +153,10 @@ test("chart and card cause no layout shift", async ({ page }) => {
     }).observe({ type: "layout-shift", buffered: true });
   });
   await hydratedCard(page);
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => (window as { cls?: number }).cls)).toBe(0);
+  await page.goto(IDA);
   await chart(page).scrollIntoViewIfNeeded();
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(1500);
   expect(await page.evaluate(() => (window as { cls?: number }).cls)).toBe(0);
 });
