@@ -1,0 +1,343 @@
+/* The web app's shared basics. Colours, type, space and motion come only from design/tokens.css;
+   the two mixes below are the ones DESIGN.md names (hairline, accent tint). */
+
+:root {
+  --hairline: color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  --tint: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  accent-color: var(--sn-accent);
+  caret-color: var(--sn-accent);
+  scrollbar-color: var(--sn-border) transparent;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--sn-bg);
+  color: var(--sn-text);
+  font-family: var(--sn-font-body);
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+::selection {
+  background: var(--tint);
+  color: var(--sn-text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--sn-focus);
+  outline-offset: 2px;
+}
+
+main:focus-visible {
+  outline-offset: -2px;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.15;
+  text-wrap: balance;
+  margin: var(--sn-space-5) 0 var(--sn-space-2);
+}
+h1 {
+  font-size: 1.44rem;
+}
+h2 {
+  font-size: 1.2rem;
+}
+h3 {
+  font-size: 1rem;
+}
+
+p {
+  margin: 0 0 var(--sn-space-3);
+  max-width: 70ch;
+  text-wrap: pretty;
+}
+
+a {
+  color: var(--sn-accent);
+  text-underline-offset: 0.18em;
+}
+
+code,
+.mono {
+  font-family: var(--sn-font-mono);
+}
+
+time,
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  top: var(--sn-space-2);
+  left: var(--sn-space-2);
+  z-index: 10;
+  padding: var(--sn-space-2) var(--sn-space-3);
+  background: var(--sn-surface);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  transform: translateY(-300%);
+}
+.skip-link:focus {
+  transform: none;
+}
+
+/* Buttons: secondary by default, .button-primary for the one main action */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sn-space-2);
+  min-height: 2.25rem;
+  padding: 0 var(--sn-space-4);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  background: var(--sn-surface);
+  color: var(--sn-text);
+  font: inherit;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background-color var(--sn-motion-fast) var(--sn-ease),
+    transform var(--sn-motion-fast) var(--sn-ease);
+}
+.button:hover {
+  background: var(--tint);
+}
+.button:active {
+  transform: translateY(1px);
+}
+.button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--sn-accent);
+}
+.button-primary {
+  background: var(--sn-accent);
+  border-color: var(--sn-accent);
+  color: var(--sn-bg);
+}
+.button-primary:hover {
+  /* toward the text colour: darker in light, lighter in dark, more contrast either way */
+  background: color-mix(in srgb, var(--sn-accent) 92%, var(--sn-text));
+}
+.button:disabled,
+.button:disabled:hover {
+  background: var(--sn-surface);
+  border-color: var(--hairline);
+  color: var(--sn-text-muted);
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Fields: label above, optional hint, then the control */
+.field {
+  display: grid;
+  gap: var(--sn-space-1);
+}
+.field label {
+  font-weight: 700;
+}
+.input {
+  width: 100%;
+  max-width: 24rem;
+  min-height: 2.25rem;
+  padding: 0 var(--sn-space-3);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  background: var(--sn-surface);
+  color: var(--sn-text);
+  font: inherit;
+}
+.hint {
+  margin: 0;
+  color: var(--sn-text-muted);
+  font-size: 0.833rem;
+}
+.form-error {
+  margin: var(--sn-space-3) 0 0;
+  font-weight: 700;
+}
+.form-error:empty {
+  margin: 0;
+}
+.stack {
+  display: grid;
+  gap: var(--sn-space-4);
+}
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sn-space-3);
+}
+
+.panel {
+  background: var(--sn-surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--sn-radius);
+  padding: var(--sn-space-5);
+}
+.panel > :first-child {
+  margin-top: 0;
+}
+
+/* The shell: slim top bar, then the page */
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sn-space-2) var(--sn-space-5);
+  padding: var(--sn-space-2) var(--sn-space-4);
+  background: var(--sn-surface);
+  border-bottom: 1px solid var(--hairline);
+}
+.wordmark {
+  margin: 0;
+  color: var(--sn-text);
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+.bar-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--sn-space-2);
+  color: var(--sn-text-muted);
+}
+.bar-picker .input {
+  width: auto;
+  max-width: 14rem;
+  color: var(--sn-text);
+}
+.bar ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sn-space-1) var(--sn-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bar nav a {
+  color: var(--sn-text);
+  text-decoration: none;
+  text-underline-offset: 0.45em;
+}
+.bar nav a:hover {
+  text-decoration: underline;
+}
+.bar nav a[aria-current="page"] {
+  color: var(--sn-accent);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+.bar-status {
+  margin-left: auto;
+  color: var(--sn-text-muted);
+  font-size: 0.833rem;
+}
+.bar-status [role="status"]:not(:empty) {
+  color: var(--sn-text);
+  font-weight: 700;
+}
+.bar-user {
+  display: flex;
+  align-items: center;
+  gap: var(--sn-space-3);
+}
+
+.page {
+  padding: var(--sn-space-5) var(--sn-space-5) var(--sn-space-7);
+}
+.page > :first-child {
+  margin-top: 0;
+}
+.problem,
+.name-prompt {
+  margin: var(--sn-space-4) var(--sn-space-5) 0;
+}
+.problem {
+  font-weight: 700;
+}
+
+/* The inbox split: list pane about 340px, the incident beside it, each with its own scroll */
+.split-list {
+  background: var(--sn-surface);
+}
+.split-incident {
+  min-width: 0;
+}
+.split-back {
+  display: inline-block;
+  margin: var(--sn-space-4) var(--sn-space-5) 0;
+}
+
+@media (min-width: 64rem) {
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+  .app > main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+  }
+  .split {
+    display: grid;
+    flex: 1;
+    grid-template-columns: 21.25rem minmax(0, 1fr);
+    min-height: 0;
+  }
+  .split-list,
+  .split-incident {
+    overflow: auto;
+  }
+  .split-list {
+    border-right: 1px solid var(--hairline);
+  }
+  .split-back {
+    display: none;
+  }
+}
+
+/* Narrow (and 400% zoom): the list is the page; a chosen incident takes the full width */
+@media (width < 64rem) {
+  .split[data-selected] .split-list,
+  .split:not([data-selected]) .split-incident {
+    display: none;
+  }
+}
+
+.sign-in {
+  max-width: 26rem;
+  margin: 0 auto;
+  padding: var(--sn-space-8) var(--sn-space-4);
+}
+.sign-in .wordmark {
+  margin-bottom: var(--sn-space-4);
+}
+.sign-in .hint {
+  margin-top: var(--sn-space-4);
+}

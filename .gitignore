@@ -44,3 +44,7 @@ site/.astro/
 site/test-results/
 site/playwright-report/
 .lighthouseci/
+
+# Web app (built into the wheel, never committed)
+web/node_modules/
+sentinel/web/static/
