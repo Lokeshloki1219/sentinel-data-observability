@@ -7,6 +7,8 @@ import socket
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,6 +36,7 @@ from sentinel.schemas import (
     SeverityLevel,
     SuggestedAction,
 )
+from sentinel.web.storeaccess import STORE_LOCK
 from tests.test_store_open import _hold
 
 UTC = timezone.utc
@@ -197,6 +200,14 @@ def test_changes_token_moves_after_run_and_decision(app_client, seeded, store_ur
     assert rows[0]["last_decision"]["by"] == "ann"
 
 
+def test_changes_token_moves_when_a_report_fails(app_client, seeded, store_url):
+    inc, _ = seeded  # the LLM call failing sets report_invalid and writes no audit entry
+    token = app_client.get("/api/changes").json()["token"]
+    with _Store(store_url) as store:
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.report_invalid}))
+    assert app_client.get("/api/changes", params={"since": token}).json()["changed"] is True
+
+
 def test_report_state_cases():
     now = datetime(2025, 1, 1, 12, tzinfo=UTC)
 
@@ -235,6 +246,14 @@ def _duckdb_only(store_url):
         pytest.skip("holding the store is DuckDB's file lock; Postgres has no file to hold")
 
 
+def test_waiting_for_the_store_lock_is_bounded(app_client):
+    with STORE_LOCK:  # another request (or a slow write) holds the store
+        started = time.monotonic()
+        res = app_client.get("/api/datasets")
+    assert res.status_code == 503 and res.json() == {"error": "store busy", "busy": True}
+    assert time.monotonic() - started < 3
+
+
 def test_busy_store_is_503(app_client, store_url):
     _duckdb_only(store_url)
     SentinelStore(store_url).close()
@@ -258,7 +277,10 @@ _POLL = textwrap.dedent("""
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
                                            access_log=False, workers=1))
     threading.Thread(target=server.run, daemon=True).start()
+    deadline = time.monotonic() + 20
     while not server.started:
+        if time.monotonic() > deadline:
+            sys.exit("uvicorn did not start within 20 s")
         time.sleep(0.02)
     codes, tokens = [], set()
     with httpx.Client(base_url=f"http://127.0.0.1:{port}", cookies={"sentinel_session": sid}) as c:
@@ -285,7 +307,11 @@ def test_run_records_while_app_polls(store_url, tmp_path):
     poller = subprocess.Popen([sys.executable, "-c", _POLL, store_url, str(tmp_path / "web-users.sqlite"), str(port)],
                               stdout=subprocess.PIPE, text=True, cwd=ROOT)
     try:
-        assert poller.stdout.readline().strip() == "ready"
+        first = []  # readline has no timeout of its own: read it in a thread, wait at most 20 s
+        reader = threading.Thread(target=lambda: first.append(poller.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(20)
+        assert first and first[0].strip() == "ready", "the poller did not start within 20 s"
         for n in range(20):  # each like an Airflow task: open, record, close
             store = SentinelStore(store_url)
             store.save_metrics(RunMetrics(run_id=f"r{n}", dataset="d", stage="s", row_count=n, schema_hash="h",

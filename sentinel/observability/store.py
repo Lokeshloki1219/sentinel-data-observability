@@ -1071,14 +1071,15 @@ class SentinelStore:
         return rows[0][0] if rows else None
 
     def change_token(self) -> str:
-        """Changes whenever a screen would: a new audit entry (decisions, reports, actions), run,
-        metric, or open-incident count. (No ``created_at`` is stored with metrics, so their count
-        and newest ``ts_run`` stand in for "the newest metric".)"""
+        """Changes whenever a screen would: a new audit entry (decisions, reports, actions), run or
+        metric, or any incident changing status (a failed report writes no audit entry). (No
+        ``created_at`` is stored with metrics, so their count and newest ``ts_run`` stand in for
+        "the newest metric".)"""
         parts = self._fetchall(
             "SELECT (SELECT COUNT(*) FROM runs), "
-            "(SELECT COUNT(*) FROM incidents WHERE status NOT IN ('resolved', 'suppressed', 'rejected')), "
             "(SELECT COUNT(*) FROM run_metrics), (SELECT MAX(ts_run) FROM run_metrics)")[0]
-        return hashlib.sha256(repr((self.last_audit_hash(), *parts)).encode()).hexdigest()[:16]
+        statuses = sorted(self._fetchall("SELECT status, COUNT(*) FROM incidents GROUP BY status"))
+        return hashlib.sha256(repr((self.last_audit_hash(), *parts, statuses)).encode()).hexdigest()[:16]
 
     # ── SuppressionRules ───────────────────────────────────────────────────
 
