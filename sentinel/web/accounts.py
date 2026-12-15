@@ -119,6 +119,9 @@ class Accounts:
             except sqlite3.IntegrityError:
                 raise ValueError("that name is already taken") from None
             self._set_meta(db, "accounts_used", "1")
+            if before == "link":  # the old link key and link sessions must not return later
+                db.execute("DELETE FROM sessions WHERE mode='link'")
+                db.execute("DELETE FROM meta WHERE key='link_key_hash'")
             self._event(db, AuditEvent.user_added, {"name": name})
             if before == "link":
                 self._event(db, AuditEvent.mode_changed, {"mode": "accounts"})
@@ -186,6 +189,8 @@ class Accounts:
     def link_key_ok(self, key: str) -> bool:
         with self._db() as db:
             stored = self._meta(db, "link_key_hash")
+            if self._mode(db) == "accounts" or self._meta(db, "accounts_used") == "1":
+                return False
         return stored is not None and hmac.compare_digest(_sha(key), stored)
 
     def allow_link_mode(self) -> None:
@@ -215,13 +220,20 @@ class Accounts:
             created_at = datetime.fromisoformat(created)
             if self._now() - created_at >= timedelta(hours=SESSION_HOURS) or mode != self._mode(db):
                 return None
+            if mode == "link" and self._meta(db, "accounts_used") == "1":
+                return None
             if mode == "accounts" and not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
                 return None
         return Session(name, mode, created_at)
 
     def set_session_name(self, raw: str, name: str) -> None:
+        if not NAME_RE.fullmatch(name):
+            raise ValueError("name must be 1-64 characters from a-z, 0-9, '.', '_' and '-'")
         with self._db() as db:
-            db.execute("UPDATE sessions SET name=? WHERE sid_hash=?", (name, _sha(raw)))
+            if not db.execute(
+                "UPDATE sessions SET name=? WHERE sid_hash=? AND mode='link'", (name, _sha(raw))
+            ).rowcount:
+                raise ValueError("no such link session")
 
     def end_session(self, raw: str) -> None:
         with self._db() as db:
@@ -236,9 +248,24 @@ class Accounts:
     def flush_events(self, store) -> int:
         from sentinel.governance.audit import log_event
 
-        with self._db() as db:
-            rows = db.execute("SELECT id, event, detail FROM events ORDER BY id").fetchall()
-            for _id, event, detail in rows:
-                log_event(store, AuditEvent(event), None, json.loads(detail), actor=ActorType.human)
-                db.execute("DELETE FROM events WHERE id=?", (_id,))
-        return len(rows)
+        # One row per transaction: an entry is deleted only after it is in the audit log,
+        # and a second flusher waits on BEGIN IMMEDIATE instead of re-reading the same row.
+        db = sqlite3.connect(self.path, isolation_level=None)
+        flushed = 0
+        try:
+            while True:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    row = db.execute("SELECT id, event, detail FROM events ORDER BY id LIMIT 1").fetchone()
+                    if row:
+                        log_event(store, AuditEvent(row[1]), None, json.loads(row[2]), actor=ActorType.human)
+                        db.execute("DELETE FROM events WHERE id=?", (row[0],))
+                    db.execute("COMMIT")
+                except BaseException:
+                    db.execute("ROLLBACK")
+                    raise
+                if not row:
+                    return flushed
+                flushed += 1
+        finally:
+            db.close()

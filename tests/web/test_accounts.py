@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import sys
@@ -64,18 +65,22 @@ def test_delay_is_per_name_and_client(acc):
 
 
 def test_mode_switches_and_old_sessions_die(acc):
+    key = acc.new_link_key()
     sid = acc.new_session(None, "link")
     assert acc.session(sid).mode == "link" and acc.mode() == "link"
     acc.add_user("ana", PW)
+    assert not acc.link_key_ok(key)
     assert acc.mode() == "accounts" and acc.accounts_were_used()
     assert acc.session(sid) is None
     assert "mode_changed" in _events(acc)
     acc.remove_user("ana")
+    assert acc.session(sid) is None and not acc.link_key_ok(key)
     n = _events(acc).count("mode_changed")
     assert acc.accounts_were_used()
     acc.allow_link_mode()
     assert acc.mode() == "link" and not acc.accounts_were_used()
     assert _events(acc).count("mode_changed") == n + 1
+    assert acc.link_key_ok(acc.new_link_key())
 
 
 def test_allow_link_mode_refuses_while_accounts_exist(acc):
@@ -133,3 +138,42 @@ def test_events_flush_into_audit_chain(acc):
     assert acc.flush_events(store) == 3 and acc.flush_events(store) == 0
     assert verify_audit_chain(store)[0] is True
     assert len(store.get_audit_chain()) == 3
+
+
+def test_set_session_name_only_renames_link_sessions(acc):
+    link = acc.new_session(None, "link")
+    acc.set_session_name(link, "ana")
+    assert acc.session(link).name == "ana"
+    for bad in ["", "Bad Name", "x" * 65]:
+        with pytest.raises(ValueError):
+            acc.set_session_name(link, bad)
+    assert acc.session(link).name == "ana"
+    acc.add_user("bob", PW)
+    sid = acc.new_session("bob", "accounts")
+    with pytest.raises(ValueError):
+        acc.set_session_name(sid, "zed")
+    assert acc.session(sid).name == "bob"
+
+
+def test_flush_failure_does_not_duplicate_entries(acc, monkeypatch):
+    import sentinel.governance.audit as audit
+
+    store = SentinelStore(":memory:")
+    for n in ("a", "b", "c"):
+        acc.record_event(AuditEvent.signed_in, {"name": n})
+    real, calls = audit.log_event, []
+
+    def flaky(*a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("store busy")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(audit, "log_event", flaky)
+    with pytest.raises(RuntimeError):
+        acc.flush_events(store)
+    monkeypatch.setattr(audit, "log_event", real)
+    assert acc.flush_events(store) == 2
+    names = [json.loads(r["detail"])["detail"]["name"] for r in store.get_audit_chain()]
+    assert names == ["a", "b", "c"]
+    assert verify_audit_chain(store)[0] is True
