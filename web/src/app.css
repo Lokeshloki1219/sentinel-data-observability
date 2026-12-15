@@ -341,3 +341,156 @@ time,
 .sign-in .hint {
   margin-top: var(--sn-space-4);
 }
+
+/* The incident list: tools, the five figures, then one link per incident */
+.list {
+  padding: var(--sn-space-3) 0 var(--sn-space-6);
+}
+.list > p,
+.list-tools,
+.figures,
+.list-count,
+.contract {
+  margin-inline: var(--sn-space-4);
+}
+.list-title {
+  margin: 0 var(--sn-space-4) var(--sn-space-3);
+  font-size: 1.2rem;
+}
+.list .problem {
+  margin-inline: var(--sn-space-4);
+}
+.list-tools {
+  display: grid;
+  gap: var(--sn-space-2);
+  margin-bottom: var(--sn-space-3);
+}
+.list-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sn-space-1);
+}
+.list-views .button {
+  padding: 0 var(--sn-space-3);
+}
+.list-tools .input {
+  max-width: none;
+}
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sn-space-1) var(--sn-space-4);
+  margin-block: 0 var(--sn-space-3);
+  font-size: 0.833rem;
+}
+.figures div {
+  display: flex;
+  gap: var(--sn-space-1);
+}
+.figures dt {
+  color: var(--sn-text-muted);
+}
+.figures dd {
+  margin: 0;
+  font-weight: 700;
+}
+.list-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.25rem; /* the button comes and goes without moving the rows */
+  margin-bottom: var(--sn-space-1);
+  color: var(--sn-text-muted);
+  font-size: 0.833rem;
+}
+.contract {
+  margin-block: 0 var(--sn-space-3);
+  font-size: 0.833rem;
+}
+.contract summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.contract-list div {
+  display: flex;
+  gap: var(--sn-space-2);
+}
+.contract-list dt {
+  flex: none;
+  color: var(--sn-text-muted);
+}
+.contract-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--hairline);
+}
+.rows:focus-visible {
+  outline-offset: -2px;
+}
+.rows li {
+  border-bottom: 1px solid var(--hairline);
+}
+.rows a {
+  display: grid;
+  gap: var(--sn-space-1);
+  padding: var(--sn-space-3) var(--sn-space-4);
+  color: var(--sn-text);
+  text-decoration: none;
+  transition: background-color var(--sn-motion-fast) var(--sn-ease);
+}
+.rows a:hover {
+  background: var(--tint);
+}
+.rows a:focus-visible {
+  outline-offset: -2px;
+}
+.rows a[aria-current="true"] {
+  background: var(--tint);
+  outline: 2px solid var(--sn-accent);
+  outline-offset: -2px;
+}
+.row-top,
+.row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sn-space-1) var(--sn-space-3);
+  font-size: 0.833rem;
+}
+.row-top time,
+.row-meta {
+  color: var(--sn-text-muted);
+}
+.row-headline {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.row-mark {
+  padding: 0 var(--sn-space-2);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  color: var(--sn-text);
+}
+.sev {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sn-space-1);
+  color: var(--sn-text);
+  font-weight: 700;
+}
+.sev svg {
+  flex: none;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.sev-critical svg { color: var(--sn-sev-critical); }
+.sev-high svg { color: var(--sn-sev-high); }
+.sev-medium svg { color: var(--sn-sev-medium); }
+.sev-low svg { color: var(--sn-sev-low); }
