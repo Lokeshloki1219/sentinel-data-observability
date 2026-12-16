@@ -157,6 +157,9 @@ for incident in incidents:
 ```
 
 Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+
+`sentinel web` is the browser app, with accounts. Its screens come built into the PyPI release. For a git install, run
+`npm ci && npm run build` in `web/` first, then `pip install -e ".[web]"`.
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
 dbt, Airflow, Postgres, other LLM providers, every setting and the limits are in the

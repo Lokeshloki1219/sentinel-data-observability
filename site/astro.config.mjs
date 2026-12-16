@@ -40,7 +40,7 @@ export default defineConfig({
       expressiveCode: { plugins: [focusableCode] },
       sidebar: [
         { label: "Quick start", slug: "docs/quick-start" },
-        { label: "Guides", items: ["docs/guides/plain-python", "docs/guides/dbt", "docs/guides/airflow", "docs/guides/postgres-store", "docs/guides/ai-providers"] },
+        { label: "Guides", items: ["docs/guides/plain-python", "docs/guides/dbt", "docs/guides/airflow", "docs/guides/postgres-store", "docs/guides/ai-providers", "docs/guides/web-app"] },
         { label: "Concepts", items: ["docs/concepts/six-layers", "docs/concepts/what-it-detects", "docs/concepts/contracts", "docs/concepts/actions-and-approval", "docs/concepts/audit-log"] },
         { label: "Reference", items: ["docs/reference/settings", "docs/reference/cli", "docs/reference/contract-fields"] },
         { label: "Security", slug: "docs/security" },
