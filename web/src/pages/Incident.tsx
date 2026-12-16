@@ -20,7 +20,7 @@ type Detail = {
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
   timeline: { at: string; event: string; by: string }[];
-  decidable: boolean; can_undo: boolean; options: Option[]; terms: Terms;
+  decidable: boolean; can_undo: boolean; options: Option[]; terms: Terms; probe?: boolean;
 };
 
 const sentence = (s: string) => (s === "resurfaced" ? "Came back after the snooze ended" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
@@ -30,7 +30,8 @@ const md = (t: string) => t.replace(/\s+/g, " ").trim().replace(/([\\`*_[\]<>#|~
 
 /** Task 12's decision strip calls hold() while a decision is open, so the page never redraws under it,
  *  and release() when done: that refetches once if anything was held back. */
-const HoldContext = createContext<{ hold: () => void; release: () => void }>({ hold: () => {}, release: () => {} });
+const HoldContext = createContext<{ hold: () => void; release: () => void; heldStatus: string | null }>(
+  { hold: () => {}, release: () => {}, heldStatus: null });
 export const useIncidentHold = () => useContext(HoldContext);
 
 function Time({ iso }: { iso: string }) {
@@ -45,22 +46,28 @@ export function Incident() {
   const [fetched, setDetail] = useState<Detail | null>(null);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
+  const [heldStatus, setHeldStatus] = useState<string | null>(null); // the status a held-back answer carried
   const h1 = useRef<HTMLHeadingElement>(null);
   const held = useRef(false);
   const missed = useRef(false);
   const loaded = useRef<string | null>(null);
   const seq = useRef(0);
+  const shownId = useRef(id);
   const detail = fetched?.incident_id === id ? fetched : null; // never the old incident under the new id
 
   // The one place the incident is refetched. While held, a refetch waits (the first load never does).
   const refresh = useCallback(async () => {
+    if (id !== shownId.current) return; // a refresh for an incident no longer shown
     if (held.current && loaded.current === id) { missed.current = true; return; }
     const mine = ++seq.current; // an older answer never overwrites a newer one
     try {
       const d = await api<Detail>(`/api/incidents/${encodeURIComponent(id)}`);
-      if (mine === seq.current) { loaded.current = id; setDetail(d); setProblem(""); }
+      if (id !== shownId.current) return;
+      // a decision opened while this was on its way: keep what it was made on, fetch again on release
+      if (held.current && loaded.current === id) { missed.current = true; setHeldStatus(d.status); return; }
+      if (mine === seq.current) { loaded.current = id; setDetail(d); setProblem(""); setHeldStatus(null); }
     } catch (e) {
-      if (mine === seq.current) setProblem((e as ApiError).error);
+      if (id === shownId.current && mine === seq.current) setProblem((e as ApiError).error);
     }
   }, [id]);
   const hold = useCallback(() => { held.current = true; }, []);
@@ -70,7 +77,7 @@ export function Incident() {
   }, [refresh]);
 
   useEffect(() => {
-    loaded.current = null; held.current = false; missed.current = false;
+    shownId.current = id; loaded.current = null; held.current = false; missed.current = false; setHeldStatus(null);
     setProblem(""); setNote("");
     void refresh();
   }, [id, refresh]);
@@ -115,7 +122,7 @@ export function Incident() {
   const charts = (detail?.anomalies ?? []).filter((a) => a.metric_series);
 
   return (
-    <HoldContext.Provider value={{ hold, release }}>
+    <HoldContext.Provider value={{ hold, release, heldStatus }}>
     <div className="page incident" data-state={problem ? "error" : detail ? "ready" : "loading"}>
       <div className="inc-head">
         <code className="inc-id">{detail?.short_id ?? id.slice(0, 8)}</code>

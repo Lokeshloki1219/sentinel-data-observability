@@ -25,12 +25,16 @@ from sentinel.governance.approval import (
 from sentinel.governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
 from sentinel.governance.resolution import check_auto_resolution
 from sentinel.intent.parser import load_contract
-from sentinel.schemas import ActionType, DecisionType, GateType, Incident, ReasonCode, Resolution
+from sentinel.schemas import ActionType, DecisionType, GateType, Incident, IncidentStatus, ReasonCode, Resolution
 
 logger = logging.getLogger(__name__)
 
 # One process, one lock: shared by every dashboard and API thread in it.
 DECISION_LOCK = threading.Lock()
+
+# Where the dashboard offers reject and snooze (an acted incident gets only Undo once its fix has run).
+REJECTABLE = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.snoozed,
+              IncidentStatus.report_invalid}
 
 
 class DecisionRefused(ValueError):
@@ -133,6 +137,11 @@ def decide(
         raise DecisionRefused("Use approve to apply a fix.")
     with DECISION_LOCK:
         incident = _load(incident_id, operator, expected_status, store)
+        if incident.status == IncidentStatus.acted and incident.executed_action is not None:
+            raise DecisionRefused("A fix already ran on this incident, so it can't be rejected or snoozed. "
+                                  "Undo the fix first.")
+        if incident.status not in REJECTABLE | {IncidentStatus.acted}:
+            raise DecisionRefused("This incident is already decided, so it can't be rejected or snoozed.")
         resolution = Resolution(incident_id=incident_id, decision=decision, reason=reason,
                                 decided_by=operator, manual_fix_note=note)
         return process_resolution(resolution, incident, store, memory_store)

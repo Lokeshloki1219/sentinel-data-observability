@@ -13,7 +13,7 @@ from sentinel.governance.policy import confirmation_phrase
 from sentinel.intent.parser import load_intent
 from sentinel.memory.store import MemoryStore
 from sentinel.observability.store import SentinelStore
-from sentinel.schemas import ActionType, DecisionType, GateType, ReasonCode
+from sentinel.schemas import ActionType, DecisionType, GateType, IncidentStatus, ReasonCode
 from tests.helpers import seed_incident
 
 TARGET = "raw_transactions"
@@ -154,6 +154,38 @@ def test_decide_cannot_approve(seeded, decision):
         decide(incident.incident_id, decision, operator="alice", expected_status=status,
                store=store, memory_store=memory)
     assert store.get_resolutions(incident.incident_id) == []
+
+
+CLOSED = [IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.acknowledged_manual,
+          IncidentStatus.rejected]
+REJECT_OR_SNOOZE = [(DecisionType.rejected, ReasonCode.not_a_problem),
+                    (DecisionType.rejected, ReasonCode.wrong_diagnosis),
+                    (DecisionType.rejected, ReasonCode.will_fix_manually),
+                    (DecisionType.snoozed, ReasonCode.defer)]
+
+
+@pytest.mark.parametrize("status", CLOSED)
+@pytest.mark.parametrize("decision,reason", REJECT_OR_SNOOZE)
+def test_decide_refuses_a_decided_incident(seeded, status, decision, reason):
+    store, memory, incident, _, _ = seeded
+    store.update_incident(store.get_incident(incident.incident_id).model_copy(update={"status": status}))
+    with pytest.raises(DecisionRefused, match="can't be rejected or snoozed"):
+        decide(incident.incident_id, decision, reason, operator="alice", expected_status=status.value,
+               store=store, memory_store=memory)
+    assert store.get_resolutions(incident.incident_id) == []
+    assert store.get_incident(incident.incident_id).status == status
+
+
+@pytest.mark.parametrize("decision,reason", REJECT_OR_SNOOZE)
+def test_decide_refuses_an_executed_fix(seeded, decision, reason):
+    store, memory, incident, _, _ = seeded  # the dashboard offers only Undo once a fix has run
+    assert _approve(seeded)["success"]
+    before = len(store.get_resolutions(incident.incident_id))
+    with pytest.raises(DecisionRefused, match="can't be rejected or snoozed"):
+        decide(incident.incident_id, decision, reason, operator="alice", expected_status="acted",
+               store=store, memory_store=memory)
+    assert len(store.get_resolutions(incident.incident_id)) == before
+    assert store.get_incident(incident.incident_id).status == IncidentStatus.acted
 
 
 def test_operator_is_recorded(seeded):

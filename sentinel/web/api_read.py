@@ -259,6 +259,7 @@ def incident_detail(incident_id: str, request: Request):
             and bool((done := get_action(inc.executed_action.type)) and done.reversible),
             "options": _options(inc, store) if decidable else [],
             "targets": sorted(ActionExecutor(store).allowed(inc.run_id)) if decidable else [],
+            "probe": bool(store.is_probe(inc.run_id)),  # a test run: "not a problem" mutes nothing
             # what a decision leads to, so the decision strip can say it before the click
             "terms": {"clean_runs": config.AUTO_RESOLVE_K, "snooze_hours": config.SNOOZE_HOURS,
                       "mute_days": config.SUPPRESSION_TTL_DAYS, "mute_margin": config.SUPPRESSION_MARGIN},

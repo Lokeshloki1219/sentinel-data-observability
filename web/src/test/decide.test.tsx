@@ -47,11 +47,12 @@ function renderAt(d: unknown, r: typeof replies = {}) {
       const kind = path.split("/").pop()!;
       reply = await (replies[kind]?.() ?? [200, kind === "name" ? { name: "ana" } : { ...summary("open"), result: { success: true } }]);
     } else {
+      const d = path.startsWith("/api/incidents/") ? await (typeof current === "function" ? current(decodeURIComponent(path.slice(15))) : current) : null;
       reply = [200, path === "/api/me" ? { name: "ana", mode: "accounts" }
         : path === "/api/datasets" ? []
         : path === "/api/changes" ? { token: "t", changed: true }
         : path === "/api/incidents" ? { rows: [], header: { needs_attention: 0, critical: 0, confirming: 0, runs: 1, audit_intact: true }, elsewhere: 0, truncated: false }
-        : current];
+        : d];
     }
     return new Response(JSON.stringify(reply[1]), { status: reply[0], headers: { "Content-Type": "application/json" } });
   }));
@@ -74,24 +75,24 @@ async function previewRerun() {
 
 describe("reduce", () => {
   const at = (phase: Machine["phase"], o: Partial<Machine> = {}): Machine => ({ ...start, phase, ...o });
-  const choose = { type: "choose", option: "rerun_job|load", phrase: null } as const;
+  const choose = { type: "choose", fix: RERUN, expected: "open" } as const;
 
   it.each(["idle", "preview", "ready", "confirm", "done", "failed"] as const)(
     "changing the fix from %s returns to preview and clears typed", (phase) => {
-      const m = reduce(at(phase, { option: "quarantine_batch|cleaned", phrase: "abcd1234", typed: "abcd1234", pending: phase === "confirm" ? "snooze" : null }), choose);
-      expect(m).toMatchObject({ phase: "preview", option: "rerun_job|load", typed: "", pending: null, error: "" });
+      const m = reduce(at(phase, { fix: QUARANTINE, phrase: "abcd1234", typed: "abcd1234", pending: phase === "confirm" ? "snooze" : null }), choose);
+      expect(m).toMatchObject({ phase: "preview", fix: RERUN, phrase: null, expected: "open", typed: "", pending: null, error: "" });
     });
 
   it("ignores every input while executing", () => {
-    const busy = at("executing", { option: "rerun_job|load", running: "approve" });
-    for (const e of [choose, { type: "type", text: "x" }, { type: "pick", choice: "snooze" }, { type: "cancel" },
-      { type: "reset" }, { type: "submit" }, { type: "undo" }, { type: "note", text: "x" }, { type: "named" }] as const) {
+    const busy = at("executing", { fix: RERUN, expected: "open", running: "approve" });
+    for (const e of [choose, { type: "type", text: "x" }, { type: "pick", choice: "snooze", expected: "open" }, { type: "cancel" },
+      { type: "reset" }, { type: "submit" }, { type: "undo", expected: "acted" }, { type: "note", text: "x" }, { type: "named" }] as const) {
       expect(reduce(busy, e)).toBe(busy);
     }
   });
 
   it("is ready only when the typed phrase matches exactly", () => {
-    let m = reduce(start, { type: "choose", option: "quarantine_batch|cleaned", phrase: "abcd1234" });
+    let m = reduce(start, { type: "choose", fix: QUARANTINE, expected: "open" });
     expect(reduce(m, { type: "submit" })).toBe(m);
     m = reduce(m, { type: "type", text: "ABCD1234" });
     expect(m.phase).toBe("preview");
@@ -104,25 +105,36 @@ describe("reduce", () => {
 
   it("approves a one-click fix straight from preview, and a decision from confirm", () => {
     expect(reduce(reduce(start, choose), { type: "submit" })).toMatchObject({ phase: "executing", running: "approve" });
-    const c = reduce(start, { type: "pick", choice: "not_a_problem" });
-    expect(c).toMatchObject({ phase: "confirm", pending: "not_a_problem", option: null });
+    const c = reduce(start, { type: "pick", choice: "not_a_problem", expected: "awaiting_approval" });
+    expect(c).toMatchObject({ phase: "confirm", pending: "not_a_problem", fix: null, expected: "awaiting_approval" });
     expect(reduce(c, { type: "submit" })).toMatchObject({ phase: "executing", running: "not_a_problem" });
   });
 
-  it("takes a result only while executing, and a final failure can't be resubmitted", () => {
+  it("takes a result only while executing, and a retry keeps the snapshot it was chosen with", () => {
     expect(reduce(start, { type: "succeeded", message: "x" })).toBe(start);
     const busy = reduce(reduce(start, choose), { type: "submit" });
-    const failed = reduce(busy, { type: "failed", error: "e", final: true });
-    expect(failed).toMatchObject({ phase: "failed", final: true, option: "rerun_job|load" });
-    expect(reduce(failed, { type: "submit" })).toBe(failed);
     const retry = reduce(busy, { type: "failed", error: "e", final: false });
-    expect(reduce(retry, { type: "submit" }).phase).toBe("executing");
-    expect(reduce(busy, { type: "succeeded", message: "ok" })).toMatchObject({ phase: "done", message: "ok", option: null });
+    expect(retry).toMatchObject({ phase: "failed", fix: RERUN, expected: "open" });
+    expect(reduce(retry, { type: "submit" })).toMatchObject({ phase: "executing", fix: RERUN, expected: "open" });
+    expect(reduce(busy, { type: "succeeded", message: "ok" })).toMatchObject({ phase: "done", message: "ok", fix: null, did: "approve" });
   });
 
-  it("undoes only from done", () => {
-    expect(reduce(start, { type: "undo" })).toBe(start);
-    expect(reduce(at("done"), { type: "undo" })).toMatchObject({ phase: "executing", running: "undo" });
+  it("a final failure takes only reset or cancel: no choosing, picking, typing or pressing again", () => {
+    const failed = reduce(reduce(reduce(start, choose), { type: "submit" }), { type: "failed", error: "e", final: true });
+    expect(failed).toMatchObject({ phase: "failed", final: true, fix: RERUN });
+    for (const e of [{ type: "submit" }, choose, { type: "choose", fix: QUARANTINE, expected: "open" },
+      { type: "pick", choice: "snooze", expected: "open" }, { type: "type", text: "abcd1234" }, { type: "note", text: "x" },
+      { type: "undo", expected: "acted" }, { type: "named" }] as const) {
+      expect(reduce(failed, e)).toBe(failed);
+    }
+    expect(reduce(failed, { type: "reset" })).toBe(start);
+    expect(reduce(failed, { type: "cancel" })).toBe(start);
+  });
+
+  it("undoes from done, or after a failure that can be retried, with the status it saw", () => {
+    expect(reduce(start, { type: "undo", expected: "acted" })).toBe(start);
+    expect(reduce(at("done"), { type: "undo", expected: "acted" })).toMatchObject({ phase: "executing", running: "undo", expected: "acted" });
+    expect(reduce(at("failed"), { type: "undo", expected: "acted" })).toMatchObject({ phase: "executing", running: "undo" });
   });
 });
 
@@ -162,6 +174,7 @@ describe("DecisionPanel", () => {
     fireEvent.click(button);
     await waitFor(() => expect(approves()).toHaveLength(1));
     expect(button).toBeDisabled();
+    expect(within(s).getByRole("status")).toHaveTextContent("Applying the fix…");
     expect(approves()[0].body).toEqual({ action: "rerun_job", target: "load", typed: "", modified: true, expected_status: "open" });
     await act(async () => answer([200, { ...summary("acted"), result: { success: true } }]));
     expect(await within(s).findByText(/Reran load\./)).toBeInTheDocument();
@@ -271,6 +284,96 @@ describe("DecisionPanel", () => {
     expect(approves()).toHaveLength(1);
     fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
     await waitFor(() => expect(approves()).toHaveLength(2));
+  });
+
+  it("a retry after a busy store posts the status the decision was made on, never one re-read by a poll", async () => {
+    const writing = { report: null, report_state: "writing", report_due_at: "2099-01-01T00:00:00+00:00" };
+    let first = true;
+    renderAt(detail(writing), { reject: () => (first ? ((first = false), [503, { error: "store busy, nothing changed, try again", busy: true }]) : [409, { error: "This incident changed since you opened it.", stale: true }]) });
+    const s = await strip();
+    fireEvent.click(within(s).getByRole("button", { name: "Not a problem" }));
+    fireEvent.click(within(s).getByRole("button", { name: "Mark not a problem" }));
+    expect(await within(s).findByText("Store busy, nothing changed, try again.")).toBeInTheDocument();
+    current = detail({ ...writing, status: "acted", decidable: false, options: [], sentence: "Changed under you" });
+    act(() => poll());
+    expect(await within(s).findByText("This incident changed. Reload.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).not.toHaveTextContent("Changed under you"); // still held
+    fireEvent.click(within(s).getByRole("button", { name: "Mark not a problem" }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts.map((p) => p.body.expected_status)).toEqual(["open", "open"]);
+  });
+
+  it("drops a refresh that was already on its way when a decision opened", async () => {
+    const writing = { report: null, report_state: "writing", report_due_at: "2099-01-01T00:00:00+00:00" };
+    renderAt(detail(writing));
+    const s = await previewQuarantine();
+    fireEvent.click(within(s).getByRole("button", { name: "Cancel" })); // idle: polling may refresh
+    let land!: () => void;
+    const changedDetail = detail({ ...writing, status: "acted", sentence: "Changed under you" });
+    current = () => new Promise((r) => { land = () => { current = changedDetail; r(changedDetail); }; }); // a slow reply
+    act(() => poll()); // the report is writing, so the page refetches: that request is now out
+    await waitFor(() => expect(land).toBeTypeOf("function"));
+    fireEvent.click(within(s).getByRole("button", { name: "Preview fix" })); // the decision opens: hold
+    await act(async () => land());
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Row count on load is outside its normal range");
+    expect(within(s).getByLabelText("Type abcd1234 to confirm")).toBeInTheDocument();
+    expect(await within(s).findByText("This incident changed. Reload.")).toBeInTheDocument();
+  });
+
+  it("after a final failure, switching the fix away and back can't re-enable the button", async () => {
+    renderAt(detail(), { approve: () => [503, { error: "The store got busy partway. Your decision was saved, but the fix may not have finished. Reload the incident.", busy: true, partial: true }] });
+    const s = await previewRerun();
+    fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
+    await within(s).findByText(/Your decision was saved/);
+    expect(within(s).getByLabelText("Fix")).toBeDisabled();
+    for (const name of ["Not a problem", "Wrong diagnosis", "Fix by hand", "Snooze", "Cancel"]) {
+      expect(within(s).getByRole("button", { name })).toBeDisabled();
+    }
+    fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "quarantine_batch|cleaned" } });
+    fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "rerun_job|load" } });
+    const button = within(s).getByRole("button", { name: "Rerun load" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    await act(async () => {});
+    expect(approves()).toHaveLength(1);
+    expect(within(s).getByRole("button", { name: "Reload" })).toBeEnabled();
+  });
+
+  it("a late answer for an incident left behind does not touch the one now shown", async () => {
+    const ID2 = "ffff0000-5678-90ab-cdef-000000000000";
+    let answer!: (r: Reply) => void;
+    renderAt((id: string) => (id === ID ? detail({ related: [{ incident_id: ID2, summary: "the other one", outcome: null }] })
+      : detail({ incident_id: ID2, short_id: ID2.slice(0, 8), sentence: "The other incident" })),
+    { approve: () => new Promise<Reply>((r) => { answer = r; }) });
+    const s = await previewRerun();
+    fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
+    await waitFor(() => expect(approves()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("link", { name: ID2.slice(0, 8) }));
+    expect(await screen.findByRole("heading", { level: 1, name: "The other incident" })).toBeInTheDocument();
+    await act(async () => answer([200, { ...summary("acted"), result: { success: true } }]));
+    await act(async () => {});
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("The other incident");
+    expect(screen.getByRole("region", { name: "Decision" })).toBeInTheDocument();
+    expect(screen.queryByText(/Reran load/)).toBeNull();
+  });
+
+  it("does not promise a mute for a test run", async () => {
+    renderAt(detail({ probe: true }));
+    const s = await strip();
+    fireEvent.click(within(s).getByRole("button", { name: "Not a problem" }));
+    expect(within(s).getByText("This is a test run, so nothing is muted. The incident closes.")).toBeInTheDocument();
+    expect(within(s).queryByText(/Sentinel mutes/)).toBeNull();
+    fireEvent.click(within(s).getByRole("button", { name: "Mark not a problem" }));
+    expect(await within(s).findByText("Marked not a problem.")).toBeInTheDocument();
+  });
+
+  it("after snoozing, says the time the server set", async () => {
+    const until = "2026-12-16T09:30:00+00:00";
+    renderAt(detail(), { snooze: () => { current = detail({ status: "snoozed", snoozed_until: until }); return [200, summary("snoozed")]; } });
+    const s = await strip();
+    fireEvent.click(within(s).getByRole("button", { name: "Snooze" }));
+    fireEvent.click(within(s).getByRole("button", { name: "Snooze for 24 hours" }));
+    expect(await within(s).findByText(`Snoozed until ${formatTime(until).text}.`)).toBeInTheDocument();
   });
 
   it("reports a fix that did not finish without claiming it worked", async () => {
