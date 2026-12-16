@@ -31,12 +31,10 @@ from sentinel.governance.approval import (
 from sentinel.governance.audit import verify_audit_chain
 from sentinel.governance.decisions import DecisionRefused, approve, check_approval, decide, undo
 from sentinel.governance.resolution import WATCHABLE, unreported
-from sentinel.intent.parser import load_contract, load_intent
+from sentinel.intent.parser import load_contract
 from sentinel.memory.store import MemoryStore
 from sentinel.observability.store import SentinelStore, StoreBusy
-from sentinel.orchestrator import process_run
-from sentinel.pipeline.faults import FaultSpec
-from sentinel.pipeline.flows import run_pipeline
+from sentinel.pipeline.demo import FAULTS, run_demo_batch
 from sentinel.schemas import (
     ActionType,
     DecisionType,
@@ -314,26 +312,8 @@ def _render_page(store: SentinelStore):
 
 # ── Pipeline Flow ──────────────────────────────────────────────────────────
 
-# Fault presets keyed by the selectbox label.
-_FAULT_PRESETS = {
-    "None (clean run)": None,
-    "row_drop (data: volume)": ("row_drop", "", {"drop_pct": 0.6}),
-    "column_null (data: nulls)": ("column_null", "amount", {"null_pct": 0.3}),
-    "schema_change (data: schema)": ("schema_change", "oldbalanceOrg", {"action": "drop"}),
-    "distribution_shift (data: drift)": ("distribution_shift", "amount", {"factor": 10.0}),
-    "stale_data (data: freshness)": ("stale_data", "", {"stale_days": 7}),
-    "operational_cause (pipeline → data)": (
-        "operational_cause", "enriched",
-        {"job_status": "failed", "downstream_fault_type": "row_drop",
-         "downstream_target": "rows", "downstream_params": {"drop_pct": 0.85}},
-    ),
-    "duplicate_rows (data: uniqueness)": ("duplicate_rows", "", {"dup_pct": 0.3}),
-    "out_of_range (data: validity)": ("out_of_range", "amount", {"pct": 0.1, "value": -1.0}),
-    "oom (pipeline: out-of-memory)": ("oom", "enriched", {}),
-    "timeout (pipeline: timeout)": ("timeout", "enriched", {}),
-    "slow_job (pipeline: compute)": ("slow_job", "enriched", {}),
-    "retry_storm (pipeline: retries)": ("retry_storm", "cleaned_typed", {"retries": 5}),
-}
+# Fault presets keyed by the selectbox label (the presets themselves are shared with the web app).
+_FAULT_PRESETS = {label: key for key, (label, _) in FAULTS.items()}
 
 
 def _run_label(store: SentinelStore, run_id: str, tz: str | None = None) -> str:
@@ -347,7 +327,6 @@ def _run_label(store: SentinelStore, run_id: str, tz: str | None = None) -> str:
 
 def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
     """Run a PaySim batch, optionally with an injected fault (the demo dataset only)."""
-    intent = load_intent("transactions")
 
     st.caption("Run a batch through the four stages, optionally with an injected fault. "
                "Stages light up where it breaks: 🟠 data error · 🔴 pipeline error · ╌▶ caused-by.")
@@ -360,14 +339,6 @@ def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
     run_clicked = c3.button("▶ Run a batch", key="flow_run", use_container_width=True)
 
     if run_clicked:
-        last = store.max_run_day(intent.dataset)
-        day = max(600, (last or 0) + 1)  # from the store: unique across sessions/reloads
-        preset = _FAULT_PRESETS[fault_label]
-        fault_spec = None
-        if preset is not None:
-            ftype, target, params = preset
-            fault_spec = FaultSpec(fault_type=ftype, target=target, params=params, seed=day)
-
         reporter = None
         if use_llm:
             try:
@@ -377,13 +348,11 @@ def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
                 st.warning(f"LLM disabled: {exc}")
 
         with st.spinner(f"Running batch ({fault_label})…"):
-            manifest = run_pipeline(day=day, fault_spec=fault_spec)
-            process_run(manifest, store, intent, memory_store=memory_store,
-                        reporter=reporter, auto_resolve=True)
-        st.session_state["flow_run_id"] = manifest["run_id"]
+            ran = run_demo_batch(store, memory_store, _FAULT_PRESETS[fault_label], reporter=reporter)
+        st.session_state["flow_run_id"] = ran["run_id"]
         # Point the (keyed) run picker at the new run so the view follows it.
-        st.session_state["flow_pick_run_transactions"] = manifest["run_id"]
-        st.session_state["flow_msg"] = f"Ran batch → run `{manifest['run_id']}` ({fault_label})"
+        st.session_state["flow_pick_run_transactions"] = ran["run_id"]
+        st.session_state["flow_msg"] = f"Ran batch → run `{ran['run_id']}` ({fault_label})"
         st.rerun()  # refresh the header counters with the new run
     if msg := st.session_state.pop("flow_msg", None):
         st.success(msg)

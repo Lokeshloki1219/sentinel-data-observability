@@ -1,4 +1,8 @@
 import { Route, Routes, useParams } from "react-router-dom";
+import { AiSettings } from "./pages/AiSettings";
+import { Audit } from "./pages/Audit";
+import { Flow } from "./pages/Flow";
+import { Health } from "./pages/Health";
 import { Incident } from "./pages/Incident";
 import { Incidents } from "./pages/Incidents";
 import { Placeholder } from "./pages/Placeholder";
@@ -26,10 +30,10 @@ export default function App() {
       <Route element={<Shell />}>
         <Route index element={<Inbox />} />
         <Route path="incidents/:id" element={<Inbox />} />
-        <Route path="health" element={<Placeholder title="Health" text="Health for the chosen dataset loads here." />} />
-        <Route path="flow" element={<Placeholder title="Flow" text="The stages of the chosen run load here." />} />
-        <Route path="audit" element={<Placeholder title="Audit" text="The audit log loads here." />} />
-        <Route path="settings/ai" element={<Placeholder title="AI settings" text="The AI provider settings load here." />} />
+        <Route path="health" element={<Health />} />
+        <Route path="flow" element={<Flow />} />
+        <Route path="audit" element={<Audit />} />
+        <Route path="settings/ai" element={<AiSettings />} />
         <Route path="*" element={<Placeholder title="Page not found" text="Choose a page from the navigation above." />} />
       </Route>
     </Routes>
