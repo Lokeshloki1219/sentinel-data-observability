@@ -8,8 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # so `python stran
 import argparse  # noqa: E402
 import hashlib  # noqa: E402
 import secrets  # noqa: E402
+import subprocess  # noqa: E402
 import time  # noqa: E402
-from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+from concurrent.futures import Future, ThreadPoolExecutor  # noqa: E402
 from datetime import datetime  # noqa: E402
 
 from stranger_tests import containers  # noqa: E402
@@ -17,9 +18,11 @@ from stranger_tests.checks import busy_ports, caught, read_planted, redact_tree 
 from stranger_tests.results import (  # noqa: E402
     TesterResult,
     assemble_report,
+    decide_outcome,
     folder,
     harness_problems,
     parse_claude_json,
+    read_tester_report,
     summary_line,
 )
 from stranger_tests.settings import REPO_URL, ROLES, install_line, read_env, split_budget  # noqa: E402
@@ -46,10 +49,20 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _ensure_image() -> None:
+def _tail(text: str, lines: int = 15) -> str:
+    return "\n".join((text or "").strip().splitlines()[-lines:])
+
+
+def _ensure_image() -> str | None:
+    """None when Docker is up and the image exists (built here the first time); else what went wrong."""
+    if containers._docker("version").returncode != 0:
+        return "Docker isn't running. Start Docker Desktop, then start the round again."
     if containers._docker("image", "inspect", containers.IMAGE).returncode != 0:
         _say(f"building {containers.IMAGE} (first time only, a few minutes)")
-        containers._docker("build", "-t", containers.IMAGE, str(HERE), check=True)
+        built = containers._docker("build", "-t", containers.IMAGE, str(HERE))
+        if built.returncode != 0:
+            return f"Building {containers.IMAGE} failed:\n{_tail(built.stderr or built.stdout)}"
+    return None
 
 
 def _prompt(role_file: str) -> str:
@@ -64,42 +77,53 @@ def _check_isolation(round_id: str, rounds: Path, key: str) -> int:
     with containers.Round(round_id) as rnd:
         name = f"stranger-{round_id}-isolation"
         rnd.track(name)
-        done = containers._docker("run", "--rm", "--name", name, "--network", rnd.network, "-v", f"{out}:/out",
-                                  "-e", "ANTHROPIC_API_KEY", "-e", "EXPECTED_KEY_SHA", containers.IMAGE,
-                                  "check_isolation.sh", env=env)
+        done = containers._docker("run", "--rm", "--init", "--name", name, "--network", rnd.new_network("isolation"),
+                                  "-v", f"{out}:/out", "-e", "ANTHROPIC_API_KEY", "-e", "EXPECTED_KEY_SHA",
+                                  containers.IMAGE, "check_isolation.sh", env=env)
     print(done.stdout, end="")
     return done.returncode
 
 
 def _run_one(rnd: containers.Round, role_id: int, budget: float, round_dir: Path, base_env: dict[str, str],
-             pg_env: dict[str, str], minutes: int) -> TesterResult:
+             pg_env: dict[str, str], minutes: int, network: str) -> TesterResult:
     role = ROLES[role_id]
     out = round_dir / folder(role)
     out.mkdir(parents=True, exist_ok=True)
     env = {**base_env, **(pg_env if role.needs_postgres else {})}
-    args = containers.tester_args(rnd.round_id, role, out, rnd.network, env, _prompt(f"{folder(role)}.md"), budget)
+    args = containers.tester_args(rnd.round_id, role, out, network, env, _prompt(f"{folder(role)}.md"), budget)
     rnd.track(containers.container_name(rnd.round_id, role))
     _say(f"{role.name}: started (budget {budget:.2f} dollars, {minutes} min)")
     start = time.monotonic()
     stdout, ran = containers.run_tester(args, env, minutes, out / "log.txt")
     took = (time.monotonic() - start) / 60
-    cost, is_error = parse_claude_json(stdout)
-    has_report = (out / "report.md").is_file()
-    if ran == "stopped at the limit":
-        outcome = ran
-    elif has_report and not is_error:
-        outcome = "finished"
-    elif cost is None and is_error and not has_report:
-        outcome = "stopped"  # no result from claude at all: a crash, or killed mid-run
-    else:
-        outcome = "stuck"
+    cost, is_error, subtype = parse_claude_json(stdout)
+    said_outcome, setup, tester_says = read_tester_report(out)
+    outcome = decide_outcome(ran, cost, is_error, subtype, said_outcome, (out / "report.md").is_file())
     planted = read_planted(out) if role.builder else None
     catch = caught(out, planted) if planted else None
     _say(f"{role.name}: {outcome} after {took:.0f} min, cost "
          f"{'unknown' if cost is None else f'{cost:.2f} dollars'}"
          + (f", fault {'caught' if catch.caught else 'not caught' if catch.caught is False else 'unchecked'}"
             if catch else ""))
-    return TesterResult(role, outcome, took, cost, planted, catch)
+    return TesterResult(role, outcome, took, cost, planted, catch, setup, tester_says)
+
+
+def _wait_for(futures: list[Future]) -> list[TesterResult]:
+    """Results in order; sleeps in short steps so Ctrl+C reaches the main thread on Windows too."""
+    while not all(f.done() for f in futures):
+        if any(f.done() and not f.cancelled() and f.exception() for f in futures):
+            break  # one tester failed: stop the rest now, not after they finish
+        time.sleep(0.5)
+    return [f.result() for f in futures]
+
+
+def _stop_testers(rnd: containers.Round, futures: list[Future]) -> None:
+    """Ctrl+C or a failure: remove the containers until no tester is left running. Removing a container
+    ends its `docker run`; repeating catches a tester that was starting at that moment.
+    (Not futures.wait: it never returns for a future cancelled before a worker took it.)"""
+    while not all(f.done() for f in futures):
+        rnd.remove_containers()
+        time.sleep(2)
 
 
 def _merge(rnd: containers.Round, round_dir: Path, results: list[TesterResult], key: str) -> tuple[str, float | None]:
@@ -107,7 +131,7 @@ def _merge(rnd: containers.Round, round_dir: Path, results: list[TesterResult], 
     out.mkdir(exist_ok=True)
     name = f"stranger-{rnd.round_id}-merge"
     rnd.track(name)
-    args = ["run", "--rm", "--name", name, "--network", rnd.network, "-v", f"{out}:/out"]
+    args = ["run", "--rm", "--init", "--name", name, "--network", rnd.new_network("merge"), "-v", f"{out}:/out"]
     for r in results:
         args += ["-v", f"{round_dir / folder(r.role)}:/in/{folder(r.role)}:ro"]
     args += ["-e", "ANTHROPIC_API_KEY", containers.IMAGE, "claude", "-p",
@@ -116,7 +140,7 @@ def _merge(rnd: containers.Round, round_dir: Path, results: list[TesterResult], 
              "--max-budget-usd", f"{MERGE_RESERVE:g}", "--model", containers.MODEL]
     _say("merging the reports")
     stdout, _ = containers.run_tester(args, {"ANTHROPIC_API_KEY": key}, 20, out / "log.txt")
-    cost, _ = parse_claude_json(stdout)
+    cost, _, _ = parse_claude_json(stdout)
     merged = out / "merged.md"
     return (merged.read_text(encoding="utf-8") if merged.is_file() else ""), cost
 
@@ -125,9 +149,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     env_file = read_env(ROOT / ".env")
     key = env_file.get("STRANGER_ANTHROPIC_API_KEY", "")
-    if not key:
-        print("Set STRANGER_ANTHROPIC_API_KEY in .env: a separate Anthropic key with a monthly spend limit, "
-              "used only by testers (see stranger_tests/README.md).", file=sys.stderr)
+    if not key or key == env_file.get("ANTHROPIC_API_KEY"):
+        print("Set STRANGER_ANTHROPIC_API_KEY in .env: a separate Anthropic key (not your ANTHROPIC_API_KEY) "
+              "with a monthly spend limit, used only by testers (see stranger_tests/README.md).", file=sys.stderr)
         return 2
     busy = busy_ports()
     if busy:
@@ -144,7 +168,10 @@ def main(argv: list[str] | None = None) -> int:
 
     round_id = f"{datetime.now():%Y%m%d-%H%M%S}"
     rounds = ROOT / "stranger_tests" / "rounds"
-    _ensure_image()
+    problem = _ensure_image()
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     if args.check_isolation:
         return _check_isolation(round_id, rounds, key)
 
@@ -156,33 +183,42 @@ def main(argv: list[str] | None = None) -> int:
     if gemini:
         base_env |= {"GEMINI_API_KEY": gemini, "SENTINEL_LLM_PROVIDER": "gemini"}
     else:
-        _say("no GEMINI_API_KEY in .env: Sentinel will run without AI reports in this round")
+        _say("no GEMINI_API_KEY in .env: Sentinel's own AI reports will use the stranger key, "
+             "and their cost is not in the round's total")
     pg_password = secrets.token_urlsafe(16)
     hide = [key, gemini, pg_password, env_file.get("ANTHROPIC_API_KEY", "")]
     _say(f"round {round_id}: testers {ids}, budget {args.budget:.2f} dollars, report in {round_dir}")
+    redactions = 0
     try:
-        with containers.Round(round_id) as rnd:
+        with containers.Round(round_id) as rnd, ThreadPoolExecutor(max_workers=args.parallel) as pool:
+            networks = {i: rnd.new_network(str(i)) for i in ids}  # one each: testers can't reach each other
             pg_env = {}
-            if any(ROLES[i].needs_postgres for i in ids):
-                host = rnd.start_postgres(pg_password)
+            pg_ids = [i for i in ids if ROLES[i].needs_postgres]
+            if pg_ids:
+                host = rnd.start_postgres(pg_password, networks[pg_ids[0]])
+                for i in pg_ids[1:]:
+                    containers._docker("network", "connect", networks[i], host, check=True)
                 pg_env = {"PGHOST": host, "PGUSER": "tester", "PGPASSWORD": pg_password, "PGDATABASE": "warehouse"}
-            with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-                results = list(pool.map(
-                    lambda i: _run_one(rnd, i, shares[i], round_dir, base_env, pg_env, args.minutes), ids))
-            redact_tree(round_dir, hide)  # before the merge reads the reports
+            futures = [pool.submit(_run_one, rnd, i, shares[i], round_dir, base_env, pg_env, args.minutes,
+                                   networks[i]) for i in ids]
+            try:
+                results = _wait_for(futures)
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                _stop_testers(rnd, futures)
+                raise
+            redactions += redact_tree(round_dir, hide)  # before the merge reads the reports
             merged, merge_cost = _merge(rnd, round_dir, results, key)
     except KeyboardInterrupt:
-        redact_tree(round_dir, hide)
-        print("Stopped. The round's containers and network were removed.", file=sys.stderr)
+        _stopped(round_dir, hide, "Stopped.")
         return 130
     except Exception as e:  # docker or a check failed: the logs still get redacted
-        redact_tree(round_dir, hide)
-        print(f"The round failed: {e}. Its containers and network were removed; "
-              f"partial output is in {round_dir}", file=sys.stderr)
+        detail = f"{e}\n{_tail(e.stderr)}" if isinstance(e, subprocess.CalledProcessError) else str(e)
+        _stopped(round_dir, hide, f"The round failed: {detail}\n")
         return 1
     harness = sorted({p for r in results for p in harness_problems(
         (round_dir / folder(r.role) / "log.txt").read_text(encoding="utf-8", errors="replace"))})
-    redactions = redact_tree(round_dir, hide)
+    redactions += redact_tree(round_dir, hide)
     summary = summary_line(results, merge_cost)
     report = round_dir / "report.md"
     report.write_text(assemble_report(summary, results, merged, redactions, harness), encoding="utf-8")
@@ -190,6 +226,12 @@ def main(argv: list[str] | None = None) -> int:
     print(summary)
     print(f"Report: {report}")
     return 0
+
+
+def _stopped(round_dir: Path, hide: list[str], first: str) -> None:
+    removed = redact_tree(round_dir, hide)
+    print(f"{first} The round's containers and networks were removed; partial output is in {round_dir}"
+          + (f" ({removed} key values blanked out)" if removed else ""), file=sys.stderr)
 
 
 if __name__ == "__main__":

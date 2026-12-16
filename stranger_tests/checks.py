@@ -1,6 +1,7 @@
 """Checks the runner makes itself: the planted fault, whether Sentinel caught it, key removal, busy ports."""
 
 import json
+import os
 import socket
 from dataclasses import dataclass
 from datetime import date
@@ -46,13 +47,15 @@ def caught(out_dir: Path, planted: Planted) -> Catch:
     """An incident on the planted stage for a run whose period ends on or after the planted day."""
     path = _host_path(out_dir, planted.store)
     try:
-        if path is None or not path.is_file():
+        if path is None or path.is_symlink() or not path.is_file():
             raise FileNotFoundError(planted.store)
         con = duckdb.connect(str(path), read_only=True)
         try:
+            con.execute("SET TimeZone='UTC'")  # Sentinel's days are UTC days, whatever this host's zone
+            # period_end is the exclusive end (the next midnight), so step back a microsecond for its day
             rows = con.execute(
                 "SELECT i.incident_id FROM incidents i JOIN runs r ON r.run_id = i.run_id"
-                " WHERE i.dataset = ? AND i.stage = ? AND CAST(r.period_end AS DATE) >= ?"
+                " WHERE i.dataset = ? AND i.stage = ? AND CAST(r.period_end - INTERVAL 1 MICROSECOND AS DATE) >= ?"
                 " ORDER BY r.period_end",
                 [planted.dataset, planted.stage, planted.day]).fetchall()
         finally:
@@ -65,11 +68,13 @@ def caught(out_dir: Path, planted: Planted) -> Catch:
 
 
 def redact_tree(folder: Path, secrets: list[str]) -> int:
-    """Replace every secret with *** in each UTF-8 text file under folder; return the count."""
+    """Replace every secret with *** in each UTF-8 text file under folder; return the count.
+    Symlinks are skipped: a tester could point one at a file of the user's."""
     secrets = [s for s in secrets if s]
     count = 0
-    for f in folder.rglob("*"):
-        if not f.is_file():
+    files = [Path(d, n) for d, _, names in os.walk(folder) for n in names]  # walk doesn't enter linked folders
+    for f in files:
+        if f.is_symlink() or not f.is_file():
             continue
         try:
             text = f.read_text(encoding="utf-8")

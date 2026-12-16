@@ -12,7 +12,8 @@ runner checks "caught" itself and writes one report per round. Design:
    (for example 30 dollars), and an API key in it. Put it in this repository's `.env`:
    `STRANGER_ANTHROPIC_API_KEY=...`. Your main key is never passed to a container.
 2. Optional: `GEMINI_API_KEY` in `.env` (a free key from Google AI Studio) for Sentinel's own
-   reports inside the testers' projects. Without it Sentinel runs on rules.
+   reports inside the testers' projects. Without it Sentinel's reports use the stranger key, and
+   that cost is not in the round's total.
 3. Docker Desktop running. Stop the NYC 311 example first (`docker compose down`); the runner
    refuses to start while something listens on ports 8080 or 8501.
 

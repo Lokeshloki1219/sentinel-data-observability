@@ -31,7 +31,7 @@ def read_env(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
     env = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():  # -sig: PowerShell 5.1 writes a BOM
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

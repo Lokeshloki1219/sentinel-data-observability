@@ -1,4 +1,4 @@
-"""Docker for a round: each tester's `docker run` arguments, the round's network and Postgres, the time
+"""Docker for a round: each tester's `docker run` arguments, a network per tester, Postgres, the time
 limit, and cleanup. Every docker call goes through _docker so tests can replace it."""
 
 import os
@@ -27,7 +27,7 @@ def container_name(round_id: str, role: Role) -> str:
 def tester_args(round_id: str, role: Role, out_dir: Path, network: str, env: dict[str, str], prompt: str,
                 budget: float) -> list[str]:
     """`docker run` arguments for one tester: only /out is shared, env values never on the command line."""
-    args = ["run", "--rm", "--name", container_name(round_id, role), "--network", network,
+    args = ["run", "--rm", "--init", "--name", container_name(round_id, role), "--network", network,
             "-v", f"{out_dir}:/out"]
     for name in env:
         args += ["-e", name]
@@ -36,25 +36,35 @@ def tester_args(round_id: str, role: Role, out_dir: Path, network: str, env: dic
 
 
 class Round:
-    """The round's network and every container started in it; all removed on exit, Ctrl+C included."""
+    """The round's networks (one per tester, so testers can't reach each other) and every container
+    started in it; all removed on exit, Ctrl+C included."""
 
     def __init__(self, round_id: str):
         self.round_id = round_id
-        self.network = f"stranger-{round_id}"
+        self.networks: list[str] = []
         self.containers: list[str] = []
 
     def __enter__(self) -> "Round":
-        _docker("network", "create", self.network, check=True)
         return self
+
+    def new_network(self, suffix: str) -> str:
+        name = f"stranger-{self.round_id}-{suffix}"
+        self.networks.append(name)
+        _docker("network", "create", name, check=True)
+        return name
 
     def track(self, name: str) -> None:
         self.containers.append(name)
 
-    def start_postgres(self, password: str) -> str:
-        """Postgres 17 on the round's network; returns its host name for the dbt tester."""
+    def remove_containers(self) -> None:
+        for name in list(self.containers):
+            _docker("rm", "-f", name)
+
+    def start_postgres(self, password: str, network: str) -> str:
+        """Postgres 17 on one tester's network; returns its host name for that tester."""
         name = f"stranger-{self.round_id}-pg"
         self.track(name)
-        _docker("run", "-d", "--name", name, "--network", self.network, "-e", "POSTGRES_PASSWORD",
+        _docker("run", "-d", "--name", name, "--network", network, "-e", "POSTGRES_PASSWORD",
                 "-e", "POSTGRES_USER=tester", "-e", "POSTGRES_DB=warehouse", "postgres:17",
                 env={"POSTGRES_PASSWORD": password}, check=True)
         for _ in range(30):  # up to 60 s for the server to accept connections
@@ -64,9 +74,9 @@ class Round:
         return name
 
     def __exit__(self, *exc) -> bool:
-        for name in self.containers:
-            _docker("rm", "-f", name)
-        _docker("network", "rm", self.network)
+        self.remove_containers()
+        for name in self.networks:
+            _docker("network", "rm", name)
         return False
 
 
@@ -76,6 +86,7 @@ def run_tester(args: list[str], env: dict[str, str], minutes: int, log: Path) ->
     try:
         done = _docker(*args, env=env, timeout=minutes * 60)
         stdout, stderr, outcome = done.stdout or "", done.stderr or "", "ran"
+        stderr += f"\n--- docker exit code {done.returncode} ---"
     except subprocess.TimeoutExpired as e:
         _docker("kill", name)
         stdout = e.output.decode("utf-8", "replace") if isinstance(e.output, bytes) else (e.output or "")

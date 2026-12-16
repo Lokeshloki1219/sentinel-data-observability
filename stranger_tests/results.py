@@ -1,8 +1,10 @@
 """A tester's result, the round's summary line and the round report."""
 
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 
 from stranger_tests.checks import Catch, Planted
 from stranger_tests.settings import Role
@@ -19,6 +21,8 @@ class TesterResult:
     cost: float | None  # None: claude -p reported no cost
     planted: Planted | None
     catch: Catch | None
+    setup: str = ""  # the tester's own "Setup time:" line
+    tester_says: bool | None = None  # the tester's own "Caught by Sentinel:" answer
 
 
 def folder(role: Role) -> str:
@@ -26,8 +30,8 @@ def folder(role: Role) -> str:
     return f"{role.id}-{role.slug}"
 
 
-def parse_claude_json(stdout: str) -> tuple[float | None, bool]:
-    """(total_cost_usd, is_error) from the last JSON object line of `claude -p --output-format json`."""
+def parse_claude_json(stdout: str) -> tuple[float | None, bool, str | None]:
+    """(total_cost_usd, is_error, subtype) from the last JSON object line of `claude -p --output-format json`."""
     for line in reversed(stdout.strip().splitlines()):
         try:
             data = json.loads(line)
@@ -35,8 +39,32 @@ def parse_claude_json(stdout: str) -> tuple[float | None, bool]:
             continue
         if isinstance(data, dict):
             cost = data.get("total_cost_usd")
-            return (float(cost) if isinstance(cost, (int, float)) else None), bool(data.get("is_error", False))
-    return None, True
+            return ((float(cost) if isinstance(cost, (int, float)) else None), bool(data.get("is_error", False)),
+                    data.get("subtype"))
+    return None, True, None
+
+
+def read_tester_report(out_dir: Path) -> tuple[str | None, str, bool | None]:
+    """(Outcome, Setup time, Caught by Sentinel) from the tester's own report.md, where it wrote them."""
+    try:
+        text = (out_dir / "report.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, "", None
+    outcome = re.search(r"^Outcome:\s*(finished|stuck|stopped at the limit)\s*$", text, re.M | re.I)
+    setup = re.search(r"^Setup time:\s*(.+?)\s*$", text, re.M | re.I)
+    said = re.search(r"^Caught by Sentinel:\s*(yes|no)\b", text, re.M | re.I)
+    return (outcome.group(1).lower() if outcome else None, setup.group(1) if setup else "",
+            said.group(1).lower() == "yes" if said else None)
+
+
+def decide_outcome(ran: str, cost: float | None, is_error: bool, subtype: str | None,
+                   report_outcome: str | None, has_report: bool) -> str:
+    """The runner's own limits first, then the tester's own word, then what claude -p returned."""
+    if ran == "stopped at the limit" or subtype == "error_max_budget_usd":
+        return "stopped at the limit"
+    if has_report:
+        return report_outcome or ("stuck" if is_error else "finished")
+    return "stopped" if cost is None and is_error else "stuck"
 
 
 def harness_problems(log_text: str) -> list[str]:
@@ -45,6 +73,8 @@ def harness_problems(log_text: str) -> list[str]:
     problems = ["Gemini quota ran out"] if quota else []
     if '"terminal_reason":"api_error"' in log_text.replace(" ", ""):
         problems.append("Claude couldn't reach the Anthropic API (check STRANGER_ANTHROPIC_API_KEY)")
+    if "--- docker exit code 125 ---" in log_text:
+        problems.append("Docker could not start a container (see that tester's log.txt)")
     return problems
 
 
@@ -69,15 +99,20 @@ def summary_line(results: list[TesterResult], merge_cost: float | None) -> str:
 def assemble_report(summary: str, results: list[TesterResult], merged_md: str, redactions: int,
                     harness: list[str]) -> str:
     lines = [summary, "", "## Testers", "",
-             "| Tester | Outcome | Minutes | Cost | Planted fault | Caught (runner's check) | Report |",
-             "|---|---|---|---|---|---|---|"]
+             "| Tester | Outcome | Minutes | Setup | Cost | Planted fault | Caught (runner's check) | Tester says "
+             "| Report |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         cost = f"{r.cost:.2f}" if r.cost is not None else "unknown"
         planted = f"{r.planted.stage}.{r.planted.column} on {r.planted.day}" if r.planted else (
             "none recorded" if r.role.builder else "")
         catch = r.catch.detail if r.catch else ""
+        says = "" if r.tester_says is None else ("yes" if r.tester_says else "no")
+        if says and r.catch and r.catch.caught is not None and r.catch.caught != r.tester_says:
+            says += " (differs)"
         f = folder(r.role)
-        lines.append(f"| {r.role.name} | {r.outcome} | {r.minutes:.0f} | {cost} | {planted} | {catch} "
+        lines.append(f"| {r.role.name} | {r.outcome} | {r.minutes:.0f} | {r.setup} | {cost} | {planted} | {catch} "
+                     f"| {says} "
                      f"| [{f}/report.md]({f}/report.md), [log]({f}/log.txt) |")
     lines += ["", merged_md.strip() or "No merged findings (the merge step wrote nothing).", ""]
     if harness:
