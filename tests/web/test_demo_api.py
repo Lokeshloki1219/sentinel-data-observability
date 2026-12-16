@@ -82,3 +82,40 @@ def test_a_clean_batch_runs_and_says_what_changed(app_client):
     assert set(body) == {"run_id", "fault", "label", "incidents"} and body["fault"] == "none"
     runs = app_client.get("/api/runs", params={"dataset": "transactions"}).json()
     assert body["run_id"] in [x["run_id"] for x in runs]
+
+
+def test_default_run_never_builds_a_reporter(app_client, monkeypatch):
+    _named(app_client)
+    monkeypatch.setattr(api_demo, "provider_configured", lambda: True)
+
+    def boom():
+        raise AssertionError("a paid report was asked for")
+    monkeypatch.setattr("sentinel.reasoning.reporter.make_reporter", boom)
+    assert app_client.post("/api/demo/run", json={"fault": "none"}).status_code == 200
+
+
+def test_report_asked_for_without_a_provider_is_refused(app_client):
+    _named(app_client)
+    r = app_client.post("/api/demo/run", json={"fault": "none", "report": True})
+    assert r.status_code == 409 and r.json()["error"] == "No AI provider is set up on this machine."
+
+
+def test_report_asked_for_builds_the_reporter(app_client, monkeypatch):
+    _named(app_client)
+    monkeypatch.setattr(api_demo, "provider_configured", lambda: True)
+    seen = []
+    monkeypatch.setattr("sentinel.reasoning.reporter.make_reporter", lambda: "R")
+    monkeypatch.setattr(api_demo, "run_demo_batch",
+                        lambda s, m, f, reporter=None: seen.append(reporter) or {"run_id": "r", "day": 600})
+    assert app_client.post("/api/demo/run", json={"fault": "none", "report": True}).status_code == 200
+    assert seen == ["R"]
+
+
+def test_faults_come_from_the_server(app_client):
+    from sentinel.pipeline.demo import FAULTS
+    got = app_client.get("/api/demo/faults").json()
+    assert [f["key"] for f in got] == list(FAULTS) and got[0] == {"key": "none", "label": "None (clean run)"}
+
+
+def test_faults_need_sign_in(make_client):
+    assert make_client().get("/api/demo/faults").status_code == 401

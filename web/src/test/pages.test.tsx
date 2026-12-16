@@ -75,6 +75,7 @@ const FLOW = {
   incidents: [{ id: "abcd1234-0000", short_id: "abcd1234", dataset: "orders", severity: "high", stage: "clean", status: "open",
     needs_attention: true, headline: "Clean failed", created_at: at(2), last_decision: null }],
 };
+const FAULT_LIST = [{ key: "none", label: "None (clean run)" }, { key: "row_drop", label: "row_drop (data: volume)" }];
 const RUNS = [{ run_id: "r2", period_end: at(2), attempt: 1, superseded: false }, { run_id: "r1", period_end: at(1), attempt: 1, superseded: false }];
 
 describe("Flow page", () => {
@@ -104,19 +105,55 @@ describe("Flow page", () => {
     let runs = 0;
     const post = vi.fn(() => [200, { run_id: "r9", fault: "row_drop", label: "row_drop (data: volume)", incidents: 2 }] as [number, unknown]);
     const f = go("/flow?dataset=transactions", {
-      "/api/runs": () => { runs++; return [200, RUNS]; }, "/api/flow": [200, FLOW], "POST /api/demo/run": post,
+      "/api/runs": () => { runs++; return [200, RUNS]; }, "/api/flow": [200, FLOW], "POST /api/demo/run": post, "/api/demo/faults": [200, FAULT_LIST],
     });
     await screen.findByRole("list", { name: "Stages in run order" });
     await userEvent.selectOptions(screen.getByLabelText("Inject fault"), "row_drop");
     await userEvent.click(screen.getByRole("button", { name: "Run a batch" }));
     expect(await screen.findByText(/Ran a batch with row_drop.*2 incidents/)).toBeInTheDocument();
     const call = f.mock.calls.find((c) => c[0] === "/api/demo/run")!;
-    expect(JSON.parse(call[1]!.body as string)).toEqual({ fault: "row_drop" });
+    expect(JSON.parse(call[1]!.body as string)).toEqual({ fault: "row_drop", report: false });
     await waitFor(() => expect(runs).toBe(2));
   });
 
+  it("offers an AI report only as an unchecked box, and sends it when ticked", async () => {
+    const post = vi.fn(() => [200, { run_id: "r9", fault: "none", label: "None (clean run)", incidents: 0 }] as [number, unknown]);
+    const f = go("/flow?dataset=transactions", { "/api/runs": [200, RUNS], "/api/flow": [200, FLOW], "/api/demo/faults": [200, FAULT_LIST], "POST /api/demo/run": post });
+    const box = await screen.findByRole("checkbox", { name: "Write an AI report (uses your AI provider, may cost money)" });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Run a batch" }));
+    await waitFor(() => expect(f.mock.calls.some((c) => c[0] === "/api/demo/run")).toBe(true));
+    expect(JSON.parse(f.mock.calls.find((c) => c[0] === "/api/demo/run")![1]!.body as string)).toEqual({ fault: "none", report: true });
+  });
+
+  it("takes the fault choices from the server", async () => {
+    go("/flow?dataset=transactions", { "/api/runs": [200, RUNS], "/api/flow": [200, FLOW], "/api/demo/faults": [200, FAULT_LIST] });
+    const select = await screen.findByLabelText("Inject fault");
+    await waitFor(() => expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["None (clean run)", "row_drop (data: volume)"]));
+  });
+
+  it("warns that other pages may be busy during a batch, and the shell shows its banner, not an error", async () => {
+    let release: (v: [number, unknown]) => void = () => {};
+    let busy = false;
+    go("/flow?dataset=transactions", {
+      "/api/runs": [200, RUNS], "/api/flow": [200, FLOW], "/api/demo/faults": [200, FAULT_LIST],
+      "/api/changes": () => (busy ? [503, { error: "store busy", busy: true }] : [200, { token: "t", changed: false }]),
+      "POST /api/demo/run": () => new Promise((r) => { release = r; }),
+    });
+    await screen.findByRole("list", { name: "Stages in run order" });
+    await userEvent.click(screen.getByRole("button", { name: "Run a batch" }));
+    expect(await screen.findByText("Running a batch. Other pages may say the store is busy until it finishes.")).toBeInTheDocument();
+    busy = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await screen.findByText("Store busy, trying again shortly")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    release([200, { run_id: "r9", fault: "none", label: "None (clean run)", incidents: 0 }]);
+    expect(await screen.findByText(/Ran a batch with None/)).toBeInTheDocument();
+  });
+
   it("shows the server's sentence when a batch is refused", async () => {
-    go("/flow?dataset=transactions", { "/api/runs": [200, RUNS], "/api/flow": [200, FLOW], "POST /api/demo/run": [409, { error: "A demo run is already going." }] });
+    go("/flow?dataset=transactions", { "/api/runs": [200, RUNS], "/api/flow": [200, FLOW], "/api/demo/faults": [200, FAULT_LIST], "POST /api/demo/run": [409, { error: "A demo run is already going." }] });
     await screen.findByRole("list", { name: "Stages in run order" });
     await userEvent.click(screen.getByRole("button", { name: "Run a batch" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("A demo run is already going.");

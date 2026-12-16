@@ -22,6 +22,12 @@ NOT_DEMO = "Fault controls work only on the built-in demo dataset."
 class RunBody(BaseModel):
     fault: str
     dataset: str = DEMO_DATASET
+    report: bool = False  # an AI report costs money: only when asked, as the dashboard's checkbox does
+
+
+@router.get("/faults", dependencies=[Depends(current_session)])
+def faults():
+    return [{"key": key, "label": label} for key, (label, _) in FAULTS.items()]
 
 
 @router.post("/run")
@@ -31,16 +37,19 @@ def run(body: RunBody, request: Request, session: Session = Depends(current_sess
         raise HTTPException(422, "Choose one of the listed faults.")  # never echoes what was sent
     if body.dataset != DEMO_DATASET:
         raise HTTPException(409, NOT_DEMO)
+    if body.report and not provider_configured():
+        raise HTTPException(409, "No AI provider is set up on this machine.")
     if not _one_at_a_time.acquire(blocking=False):
         raise HTTPException(409, "A demo run is already going.")
     try:
+        # shortcut: the batch holds the store for its whole run (seconds), so other requests answer "busy"; fine here
         with write_store(request.app) as store:
             for run_id in store.list_runs(DEMO_DATASET, 5):  # a real dataset that shares the name is not the demo
                 found = store.get_run(run_id)
                 if found and (found.get("source") or {}).get("kind") != "demo":
                     raise HTTPException(409, NOT_DEMO)
             reporter = None
-            if provider_configured():  # a report only when a provider is set up, as in the dashboard
+            if body.report:
                 from sentinel.reasoning.reporter import make_reporter
                 reporter = make_reporter()
             ran = run_demo_batch(store, _memory(request.app), body.fault, reporter=reporter)

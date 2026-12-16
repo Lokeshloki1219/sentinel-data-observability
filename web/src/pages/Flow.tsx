@@ -14,15 +14,6 @@ type FlowReply = {
 type Run = { run_id: string; period_end: string; attempt: number; superseded: boolean };
 
 const DEMO = "transactions"; // the built-in demo's dataset
-// the keys the server accepts (sentinel/pipeline/demo.py); it checks them again
-const FAULTS: [string, string][] = [
-  ["none", "None (clean run)"], ["row_drop", "row_drop (data: volume)"], ["column_null", "column_null (data: nulls)"],
-  ["schema_change", "schema_change (data: schema)"], ["distribution_shift", "distribution_shift (data: drift)"],
-  ["stale_data", "stale_data (data: freshness)"], ["operational_cause", "operational_cause (pipeline → data)"],
-  ["duplicate_rows", "duplicate_rows (data: uniqueness)"], ["out_of_range", "out_of_range (data: validity)"],
-  ["oom", "oom (pipeline: out-of-memory)"], ["timeout", "timeout (pipeline: timeout)"],
-  ["slow_job", "slow_job (pipeline: compute)"], ["retry_storm", "retry_storm (pipeline: retries)"],
-];
 const STATE: Record<string, { kind: "ok" | "warn" | "bad"; text: string }> = {
   healthy: { kind: "ok", text: "Healthy" },
   data_error: { kind: "warn", text: "Data error" },
@@ -31,7 +22,9 @@ const STATE: Record<string, { kind: "ok" | "warn" | "bad"; text: string }> = {
 const state = (s: string) => STATE[s] ?? { kind: "warn" as const, text: s };
 
 function DemoControls({ onRan }: { onRan: (runId: string) => void }) {
+  const faults = useRead<{ key: string; label: string }[]>("/api/demo/faults", 0).data ?? [];
   const [fault, setFault] = useState("none");
+  const [report, setReport] = useState(false);
   const [going, setGoing] = useState(false);
   const [done, setDone] = useState("");
   const [problem, setProblem] = useState("");
@@ -39,7 +32,7 @@ function DemoControls({ onRan }: { onRan: (runId: string) => void }) {
   async function run() {
     setGoing(true); setDone(""); setProblem("");
     try {
-      const r = await api<{ run_id: string; label: string; incidents: number }>("/api/demo/run", { method: "POST", body: { fault } });
+      const r = await api<{ run_id: string; label: string; incidents: number }>("/api/demo/run", { method: "POST", body: { fault, report } });
       const n = r.incidents === 0 ? "No incidents opened" : r.incidents === 1 ? "1 incident opened" : `${r.incidents} incidents opened`;
       setDone(`Ran a batch with ${r.label}. ${n}. Run ${r.run_id}.`);
       onRan(r.run_id);
@@ -58,12 +51,13 @@ function DemoControls({ onRan }: { onRan: (runId: string) => void }) {
         <div className="field">
           <label htmlFor="demo-fault">Inject fault</label>
           <select id="demo-fault" className="input" value={fault} disabled={going} onChange={(e) => setFault(e.target.value)}>
-            {FAULTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {faults.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
           </select>
         </div>
+        <label className="check"><input type="checkbox" checked={report} disabled={going} onChange={(e) => setReport(e.target.checked)} /> Write an AI report (uses your AI provider, may cost money)</label>
         <button type="button" className="button button-primary" disabled={going} onClick={run}>{going ? "Running…" : "Run a batch"}</button>
       </div>
-      <p role="status" className="hint">{going ? "Running a batch. This takes a few seconds." : done}</p>
+      <p role="status" className="hint">{going ? "Running a batch. Other pages may say the store is busy until it finishes." : done}</p>
       {problem && <p className="problem" role="alert">{problem}</p>}
     </section>
   );

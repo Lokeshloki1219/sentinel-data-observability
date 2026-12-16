@@ -701,3 +701,9 @@ textarea.input {
   display: grid;
   gap: var(--sn-space-3);
 }
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--sn-space-2);
+  min-height: 2.25rem;
+}
