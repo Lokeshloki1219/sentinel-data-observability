@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import functools
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Literal, Optional
 
@@ -16,15 +16,17 @@ from pydantic import BaseModel
 
 from sentinel.action.executor import ActionExecutor
 from sentinel.action.registry import get_action
+from sentinel.config import config
 from sentinel.governance.approval import snooze_expired
 from sentinel.governance.audit import verify_audit_chain
 from sentinel.governance.decisions import DecisionRefused, check_approval
 from sentinel.governance.resolution import WATCHABLE, unreported
 from sentinel.intent.parser import load_contract
 from sentinel.observability.store import to_utc
-from sentinel.schemas import ActionType, Incident, IncidentStatus, IntentConfig
+from sentinel.schemas import ActionType, DecisionType, Incident, IncidentStatus, IntentConfig
 from sentinel.views import (
     CLOSED,
+    REPORT_WAIT,
     SEVERITY_RANK,
     actor_name,
     audit_payload,
@@ -36,6 +38,7 @@ from sentinel.views import (
     needs_attention,
     report_state,
     run_context,
+    sentence,
     severity,
     timeline,
 )
@@ -105,16 +108,31 @@ def _contract(store, dataset: str) -> Optional[IntentConfig]:
         return None
 
 
-def _resurfaced_at(i: Incident) -> Optional[datetime]:
-    """When an expired snooze brought the incident back (derived at read time, never stored)."""
-    return i.snoozed_until if i.snoozed_until is not None and snooze_expired(i) else None
+def _resurfaced(i: Incident, store) -> list[datetime]:
+    """When each snooze ran out with nobody deciding (derived at read time, never stored). A snooze
+    expires at its own ``snoozed_until`` if it is the latest, else its decision plus the snooze hours;
+    any later decision, or the incident resolving, before that means it never came back."""
+    if i.snoozed_until is None:
+        return []
+    rs = store.get_resolutions(i.incident_id)
+    snoozes = [r for r in rs if r.decision == DecisionType.snoozed]
+    now = datetime.now(timezone.utc)
+    done = to_utc(i.outcome.resolved_at) if i.outcome and i.outcome.resolved_at else None
+    out = []
+    for r in snoozes:
+        start = to_utc(r.decided_at)
+        expiry = to_utc(i.snoozed_until) if r is snoozes[-1] else start + timedelta(hours=config.SNOOZE_HOURS)
+        later = [to_utc(x.decided_at) for x in rs if to_utc(x.decided_at) > start] + ([done] if done else [])
+        if expiry <= now and not any(t < expiry for t in later):
+            out.append(expiry)
+    return out
 
 
-def _row(i: Incident) -> dict:
+def _row(i: Incident, back: Optional[datetime] = None) -> dict:
     r = i.resolution
     return {"id": i.incident_id, "short_id": i.incident_id[:8], "dataset": i.dataset, "severity": severity(i),
             "stage": i.stage, "status": i.status.value, "needs_attention": needs_attention(i),
-            "headline": headline(i), "created_at": i.created_at, "resurfaced_at": _resurfaced_at(i),
+            "headline": headline(i), "created_at": i.created_at, "resurfaced_at": back, "sentence": sentence(i),
             "last_decision": r and {"decision": r.decision.value, "reason": r.reason.value,
                                     "by": r.decided_by, "at": r.decided_at}}
 
@@ -168,6 +186,7 @@ def incidents(request: Request, dataset: Optional[str] = None,
                                                           id_prefix=q) if i.incident_id not in seen]
         else:
             shown = mine
+        back = {i.incident_id: max(_resurfaced(i, store), default=None) for i in shown}
     shown = [i for i in shown if VIEWS[view](i)]
     if statuses_wanted := _split(status):
         shown = [i for i in shown if i.status.value in statuses_wanted]
@@ -177,7 +196,7 @@ def incidents(request: Request, dataset: Optional[str] = None,
         def hay(i):
             return " ".join([i.incident_id, i.run_id, i.stage, i.dataset] + [a.metric for a in i.anomalies]).lower()
         shown = [i for i in shown if q in hay(i)]
-    return utc({"rows": [_row(i) for i in _order(shown)], "header": header, "elsewhere": elsewhere,
+    return utc({"rows": [_row(i, back[i.incident_id]) for i in _order(shown)], "header": header, "elsewhere": elsewhere,
                 "truncated": truncated})
 
 
@@ -214,20 +233,27 @@ def incident_detail(incident_id: str, request: Request):
             raise HTTPException(404, "No such incident.")
         decidable = inc.status in DECIDABLE
         similar = inc.context_used.similar_incidents if inc.context_used else []
+        came_back = _resurfaced(inc, store)
+        state = report_state(inc, datetime.now(timezone.utc), provider_configured())
         detail = {
             **inc.model_dump(exclude={"context_used", "embedding_id", "anomalies"}),
             "short_id": inc.incident_id[:8],
+            "sentence": sentence(inc),
+            "report_due_at": detected_at(inc) + REPORT_WAIT if state == "writing" else None,
             "severity": severity(inc),
             "needs_attention": needs_attention(inc),
             "detected_at": detected_at(inc),
-            "report_state": report_state(inc, datetime.now(timezone.utc), provider_configured()),
+            "report_state": state,
             "anomalies": [{**a.model_dump(), "metric_series": metric_series(store, inc, a)} for a in inc.anomalies],
             "run": run_context(store, inc),
             "related": [{"incident_id": m.incident_id, "summary": m.summary_text, "outcome": m.outcome}
                         for m in similar],
             "no_later_metric": unreported(inc, store) if inc.status in WATCHABLE else [],
-            "timeline": timeline(store.get_audit_rows(1000, incident_id=inc.incident_id))
-            + ([{"at": back, "event": "resurfaced", "by": "system"}] if (back := _resurfaced_at(inc)) else []),
+            "timeline": sorted(
+                timeline(store.get_audit_rows(1000, incident_id=inc.incident_id))
+                + [{"at": t, "event": "resurfaced", "by": "system"} for t in came_back],
+                key=lambda e: to_utc(e["at"])),
+            "resurfaced_at": max(came_back, default=None),
             "decidable": decidable,
             "can_undo": inc.status == IncidentStatus.acted and inc.executed_action is not None
             and bool((done := get_action(inc.executed_action.type)) and done.reversible),
@@ -268,8 +294,8 @@ def flow_route(request: Request, run_id: str):
         if run is None:
             raise HTTPException(404, "No such run.")
         found = flow(store, run_id, run["dataset"])
-    return utc({"run_id": run_id, "dataset": run["dataset"], "stages": found["stages"],
-                "incidents": [_row(i) for i in _order(found["incidents"])]})
+        rows = [_row(i, max(_resurfaced(i, store), default=None)) for i in _order(found["incidents"])]
+    return utc({"run_id": run_id, "dataset": run["dataset"], "stages": found["stages"], "incidents": rows})
 
 
 @router.get("/audit")

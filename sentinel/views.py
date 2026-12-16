@@ -59,6 +59,28 @@ def headline(inc: Incident) -> str:
     return what + more
 
 
+def sentence(inc: Incident) -> str:
+    """One plain sentence about the first anomaly, for the list and the page (no LLM text)."""
+    if not inc.anomalies:
+        return f"No signals recorded on {inc.stage}"
+    a = inc.anomalies[0]
+    stage, col = a.stage, a.metric.split(".")[-1].replace("_", " ")
+    ct = a.check_type.value
+    what = {
+        "volume": f"{col} on {stage} is outside its normal range",
+        "freshness": f"{stage} data is older than expected",
+        "schema": f"The schema of {stage} changed",
+        "null_rate": f"{col} on {stage} has more nulls than usual",
+        "distribution": f"The values of {col} on {stage} shifted",
+        "validity": f"{col} on {stage} has values outside the allowed range",
+        "uniqueness": f"{stage} has duplicate rows",
+        "operational": f"Job {stage} had a problem: {op_badge(a)}",
+        "external": f"Check {a.metric.removeprefix('external.').replace('_', ' ')} failed on {stage}",
+    }.get(ct, f"{col} on {stage} needs a look")
+    more = f" and {len(inc.anomalies) - 1} more" if len(inc.anomalies) > 1 else ""
+    return (what[0].upper() + what[1:]) + more
+
+
 def detected_at(i: Incident) -> datetime:
     """Detection wall clock (``created_at`` is the batch's business date, synthetic in the demo)."""
     return i.anomalies[0].detected_at if i.anomalies else i.created_at

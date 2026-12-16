@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { MetricChart, type Series } from "../charts/MetricChart";
 import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
-import { SEVERITY, STATUS } from "./Incidents";
+import { SEVERITY, statusLabel } from "./Incidents";
 
 type Anomaly = { anomaly_id: string; metric: string; stage: string; observed: unknown; metric_series: Series | null };
 type Detail = {
   incident_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
+  sentence: string; needs_attention: boolean; report_due_at: string | null;
   report_state: "writing" | "not_configured" | "failed" | "present";
   report: { likely_root_cause: string; confidence: number; evidence: string[] } | null;
   snoozed_until: string | null;
@@ -20,14 +21,15 @@ type Detail = {
   timeline: { at: string; event: string; by: string }[];
 };
 
-const sentence = (s: string) => (s === "resurfaced" ? "Came back" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
+const sentence = (s: string) => (s === "resurfaced" ? "Came back after the snooze ended" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
 
-function headlineOf(d: Detail): string {
-  const a = d.anomalies[0];
-  if (!a) return `Incident on ${d.stage}`;
-  const more = d.anomalies.length > 1 ? ` and ${d.anomalies.length - 1} more` : "";
-  return `${a.metric} is outside its normal range on ${d.stage}${more}`;
-}
+/** One line of plain Markdown text: whitespace collapsed, control characters escaped. */
+const md = (t: string) => t.replace(/\s+/g, " ").trim().replace(/([\\`*_[\]<>#|~])/g, "\\$1");
+
+/** Task 12's decision strip calls hold() while a decision is open, so the page never redraws under it,
+ *  and release() when done: that refetches once if anything was held back. */
+const HoldContext = createContext<{ hold: () => void; release: () => void }>({ hold: () => {}, release: () => {} });
+export const useIncidentHold = () => useContext(HoldContext);
 
 function Time({ iso }: { iso: string }) {
   const t = formatTime(iso);
@@ -38,36 +40,52 @@ export function Incident() {
   const { id = "" } = useParams();
   const { search } = useLocation();
   const { changes } = useOutletContext<ShellContext>();
-  const [detail, setDetail] = useState<Detail | null>(null);
+  const [fetched, setDetail] = useState<Detail | null>(null);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
   const h1 = useRef<HTMLHeadingElement>(null);
-  // The one place the incident is refetched. Task 12 sets `held` while a decision is open so the page never redraws under it.
   const held = useRef(false);
-  const currentId = useRef(id);
-  currentId.current = id;
+  const missed = useRef(false);
+  const loaded = useRef<string | null>(null);
+  const seq = useRef(0);
+  const detail = fetched?.incident_id === id ? fetched : null; // never the old incident under the new id
 
+  // The one place the incident is refetched. While held, a refetch waits (the first load never does).
   const refresh = useCallback(async () => {
-    if (held.current) return;
-    const asked = id;
+    if (held.current && loaded.current === id) { missed.current = true; return; }
+    const mine = ++seq.current; // an older answer never overwrites a newer one
     try {
       const d = await api<Detail>(`/api/incidents/${encodeURIComponent(id)}`);
-      if (currentId.current === asked) { setDetail(d); setProblem(""); }
+      if (mine === seq.current) { loaded.current = id; setDetail(d); setProblem(""); }
     } catch (e) {
-      if (currentId.current === asked) setProblem((e as ApiError).error);
+      if (mine === seq.current) setProblem((e as ApiError).error);
     }
   }, [id]);
+  const hold = useCallback(() => { held.current = true; }, []);
+  const release = useCallback(() => {
+    held.current = false;
+    if (missed.current) { missed.current = false; void refresh(); }
+  }, [refresh]);
 
   useEffect(() => {
-    setDetail(null); setProblem(""); setNote("");
+    loaded.current = null; held.current = false; missed.current = false;
+    setProblem(""); setNote("");
     void refresh();
-    h1.current?.focus(); // selecting an incident lands on its headline
   }, [id, refresh]);
+  useEffect(() => { h1.current?.focus(); }, [id, detail?.incident_id]); // the headline, now and again once it has text
 
   const writing = detail?.report_state === "writing";
   useEffect(() => {
     if (writing && changes > 0) void refresh();
   }, [changes, writing, refresh]);
+
+  // the server turns "writing" into "failed" by elapsed time alone: look again when it does
+  const due = writing ? detail?.report_due_at : null;
+  useEffect(() => {
+    if (!due) return;
+    const t = setTimeout(() => void refresh(), Math.max(new Date(due).getTime() - Date.now(), 0) + 250);
+    return () => clearTimeout(t);
+  }, [due, refresh]);
 
   const until = detail?.status === "snoozed" ? detail.snoozed_until : null;
   useEffect(() => {
@@ -78,34 +96,32 @@ export function Incident() {
     return () => clearTimeout(t);
   }, [until, refresh]);
 
-  const title = detail ? headlineOf(detail) : `Incident ${id.slice(0, 8)}`;
+  const title = detail ? detail.sentence : `Incident ${id.slice(0, 8)}`;
   useTitle(title);
 
-  async function copy(text: string, done: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setNote(done);
-    } catch {
-      setNote("Sentinel can't copy in this browser. Copy the address from the address bar instead.");
-    }
+  function copy(text: string, done: string) {
+    const say = (m: string) => { setNote(""); setTimeout(() => setNote(m), 50); }; // cleared first, so a repeat is read out again
+    if (!navigator.clipboard) return say("Sentinel can't copy in this browser. Copy the address from the address bar instead.");
+    navigator.clipboard.writeText(text).then(() => say(done), () => say("Sentinel can't copy in this browser. Copy the address from the address bar instead."));
   }
-  const link = `${location.origin}/incidents/${id}`;
+  const link = `${location.origin}/incidents/${encodeURIComponent(id)}`;
   function summary(d: Detail) {
-    return [`**${headlineOf(d)}**`, "", `- Severity: ${SEVERITY[d.severity] ?? d.severity}`, `- Stage: ${d.stage}`,
-      `- Diagnosis: ${d.report?.likely_root_cause ?? "No report yet"}`, `- Link: ${link}`].join("\n");
+    return [`**${md(d.sentence)}**`, "", `- Severity: ${md(SEVERITY[d.severity] ?? d.severity)}`, `- Stage: ${md(d.stage)}`,
+      `- Diagnosis: ${md(d.report?.likely_root_cause ?? "No report yet")}`, `- Link: ${link}`].join("\n");
   }
 
   const charts = (detail?.anomalies ?? []).filter((a) => a.metric_series);
 
   return (
+    <HoldContext.Provider value={{ hold, release }}>
     <div className="page incident" data-state={problem ? "error" : detail ? "ready" : "loading"}>
       <div className="inc-head">
         <code className="inc-id">{detail?.short_id ?? id.slice(0, 8)}</code>
         <h1 ref={h1} tabIndex={-1}>{title}</h1>
-        {detail && <span className="inc-status">{STATUS[detail.status] ?? detail.status}</span>}
+        {detail && <span className="inc-status">{statusLabel(detail.status, detail.needs_attention)}</span>}
         <span className="inc-actions">
-          <button type="button" className="button" onClick={() => void copy(link, "Link copied.")}>Copy link</button>
-          {detail && <button type="button" className="button" onClick={() => void copy(summary(detail), "Summary copied.")}>Copy summary</button>}
+          <button type="button" className="button" onClick={() => copy(link, "Link copied.")}>Copy link</button>
+          {detail && <button type="button" className="button" onClick={() => copy(summary(detail), "Summary copied.")}>Copy summary</button>}
         </span>
       </div>
       <p role="status" className="hint">{note}</p>
@@ -140,7 +156,7 @@ export function Incident() {
             <h2 id="inc-timeline">Timeline</h2>
             <ol className="timeline" aria-label="Timeline">
               {detail.timeline.map((e, i) => (
-                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{` by ${e.by}`}</li>
+                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{e.event === "resurfaced" ? "" : ` by ${e.by}`}</li>
               ))}
             </ol>
           </section>
@@ -160,6 +176,7 @@ export function Incident() {
         </>
       )}
     </div>
+    </HoldContext.Provider>
   );
 }
 
@@ -172,7 +189,7 @@ function Report({ d }: { d: Detail }) {
         {d.report.evidence.length > 0 && (
           <>
             <h3>Evidence</h3>
-            <ul>{d.report.evidence.map((e) => <li key={e}>{e}</li>)}</ul>
+            <ul>{d.report.evidence.map((e, i) => <li key={`${i}-${e}`}>{e}</li>)}</ul>
           </>
         )}
       </div>

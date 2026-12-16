@@ -25,6 +25,7 @@ from sentinel.schemas import (
     ActionType,
     Anomaly,
     CausedBy,
+    CheckType,
     DecisionType,
     ExpectedVolume,
     Incident,
@@ -32,6 +33,7 @@ from sentinel.schemas import (
     IntentConfig,
     ReasonCode,
     ReasoningOutput,
+    Resolution,
     RunMetrics,
     SeverityLevel,
     SuggestedAction,
@@ -183,21 +185,100 @@ def test_closed_view_truncates_at_500_and_search_finds_older(app_client, store_u
     assert app_client.get("/api/incidents", params={"view": "attention"}).json()["truncated"] is False
 
 
+def _decide_at(store, inc, decision, at):
+    store.save_resolution(Resolution(incident_id=inc.incident_id, decision=decision, decided_by="ann", decided_at=at))
+
+
+def _back(app_client, inc):
+    row = next(r for r in app_client.get("/api/incidents", params={"view": "all"}).json()["rows"]
+               if r["id"] == inc.incident_id)
+    events = app_client.get(f"/api/incidents/{inc.incident_id}").json()["timeline"]
+    return row["resurfaced_at"], [e for e in events if e["event"] == "resurfaced"], events
+
+
 def test_an_expired_snooze_resurfaces_in_the_row_and_the_timeline(app_client, seeded, store_url):
     inc, _ = seeded
     ended = datetime.now(timezone.utc) - timedelta(hours=1)
     with _Store(store_url) as store:
+        _decide_at(store, inc, DecisionType.snoozed, ended - timedelta(hours=24))
         store.update_incident(inc.model_copy(update={"status": IncidentStatus.snoozed, "snoozed_until": ended}))
-    row = app_client.get("/api/incidents").json()["rows"][0]
-    assert datetime.fromisoformat(row["resurfaced_at"]) == ended
-    events = app_client.get(f"/api/incidents/{inc.incident_id}").json()["timeline"]
-    assert events[-1]["event"] == "resurfaced" and datetime.fromisoformat(events[-1]["at"]) == ended
+    at, found, events = _back(app_client, inc)
+    assert datetime.fromisoformat(at) == ended and len(found) == 1
+    assert datetime.fromisoformat(found[0]["at"]) == ended
+    assert [e["at"] for e in events] == sorted(e["at"] for e in events)
     with _Store(store_url) as store:  # still snoozed: nothing came back yet
+        later = datetime.now(timezone.utc) + timedelta(hours=3)
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.snoozed, "snoozed_until": later}))
+    assert _back(app_client, inc)[:2] == (None, [])
+
+
+def test_resurfacing_survives_a_later_approval(app_client, seeded, store_url):
+    inc, _ = seeded
+    ended = datetime.now(timezone.utc) - timedelta(hours=2)
+    with _Store(store_url) as store:
+        _decide_at(store, inc, DecisionType.snoozed, ended - timedelta(hours=24))
+        _decide_at(store, inc, DecisionType.approved, ended + timedelta(hours=1))
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.resolved, "snoozed_until": ended}))
+    at, found, _ = _back(app_client, inc)
+    assert datetime.fromisoformat(at) == ended and len(found) == 1
+
+
+def test_approval_during_the_snooze_means_it_never_came_back(app_client, seeded, store_url):
+    inc, _ = seeded
+    start = datetime.now(timezone.utc) - timedelta(hours=30)
+    with _Store(store_url) as store:
+        _decide_at(store, inc, DecisionType.snoozed, start)
+        _decide_at(store, inc, DecisionType.approved, start + timedelta(hours=2))
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.resolved,
+                                                     "snoozed_until": start + timedelta(hours=24)}))
+    assert _back(app_client, inc)[:2] == (None, [])
+
+
+def test_an_earlier_snooze_expires_at_its_decision_plus_the_snooze_hours(app_client, seeded, store_url):
+    inc, _ = seeded
+    first = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=100)
+    with _Store(store_url) as store:
+        _decide_at(store, inc, DecisionType.snoozed, first)
+        _decide_at(store, inc, DecisionType.snoozed, first + timedelta(hours=config.SNOOZE_HOURS + 1))
         store.update_incident(inc.model_copy(update={"status": IncidentStatus.snoozed,
-                                                     "snoozed_until": datetime.now(timezone.utc) + timedelta(hours=3)}))
-    assert app_client.get("/api/incidents", params={"view": "all"}).json()["rows"][0]["resurfaced_at"] is None
-    detail = app_client.get(f"/api/incidents/{inc.incident_id}").json()
-    assert all(e["event"] != "resurfaced" for e in detail["timeline"])
+                                                     "snoozed_until": datetime.now(timezone.utc) + timedelta(hours=9)}))
+    at, found, _ = _back(app_client, inc)
+    assert len(found) == 1 and datetime.fromisoformat(found[0]["at"]) == first + timedelta(hours=config.SNOOZE_HOURS)
+    assert datetime.fromisoformat(at) == datetime.fromisoformat(found[0]["at"])  # the latest one that ran out
+
+
+def test_a_naive_snooze_time_works(app_client, seeded, store_url):
+    inc, _ = seeded
+    ended = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(tzinfo=None, microsecond=0)
+    with _Store(store_url) as store:
+        _decide_at(store, inc, DecisionType.snoozed, ended - timedelta(hours=24))
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.snoozed, "snoozed_until": ended}))
+    assert _back(app_client, inc)[0] is not None
+
+
+def _anomaly(check, metric, stage="load", observed=1, expected=2):
+    return Anomaly(anomaly_id="a", run_id="r", dataset="d", stage=stage, metric=metric, check_type=check,
+                   observed=observed, expected=expected, deviation=1.0, severity_hint=SeverityLevel.high,
+                   detected_at=datetime.now(timezone.utc))
+
+
+@pytest.mark.parametrize("check, metric, words", [
+    (CheckType.volume, "row_count", "row count on load is outside its normal range"),
+    (CheckType.freshness, "freshness_minutes", "load data is older than expected"),
+    (CheckType.schema, "schema", "schema of load changed"),
+    (CheckType.null_rate, "null_rate.amount", "amount on load has more nulls than usual"),
+    (CheckType.distribution, "mean_range.amount", "values of amount on load shifted"),
+    (CheckType.validity, "row_rule.positive", "positive on load has values outside the allowed range"),
+    (CheckType.uniqueness, "uniqueness.duplicate_rate", "load has duplicate rows"),
+    (CheckType.operational, "job.oom", "job load had a problem: OOM"),
+    (CheckType.external, "external.not_null_id", "check not null id failed on load"),
+])
+def test_the_sentence_reads_plainly_for_each_check(check, metric, words):
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="d", stage="load", run_id="r",
+                   anomalies=[_anomaly(check, metric), _anomaly(check, metric)])
+    out = views.sentence(inc)
+    assert words.lower() in out.lower() and out.endswith("and 1 more")
+    assert views.sentence(inc.model_copy(update={"anomalies": []})) == "No signals recorded on load"
 
 
 def test_changes_token_moves_after_run_and_decision(app_client, seeded, store_url, tmp_path):
@@ -341,3 +422,15 @@ def test_run_records_while_app_polls(store_url, tmp_path):
     result = json.loads(out.strip().splitlines()[-1])
     assert set(result["codes"]) <= {200, 503} and result["codes"].count(200) > len(result["codes"]) / 2
     assert result["tokens"] > 1  # the polls saw the runs being recorded
+
+
+def test_a_writing_report_says_when_it_stops_waiting(app_client, seeded, store_url, monkeypatch):
+    inc, _ = seeded
+    monkeypatch.setattr("sentinel.web.api_read.provider_configured", lambda: True)
+    now = datetime.now(timezone.utc)
+    fresh = [a.model_copy(update={"detected_at": now}) for a in inc.anomalies]
+    with _Store(store_url) as store:
+        store.update_incident(inc.model_copy(update={"report": None, "anomalies": fresh}))
+    body = app_client.get(f"/api/incidents/{inc.incident_id}").json()
+    assert body["report_state"] == "writing" and body["sentence"]
+    assert datetime.fromisoformat(body["report_due_at"]) == fresh[0].detected_at + views.REPORT_WAIT

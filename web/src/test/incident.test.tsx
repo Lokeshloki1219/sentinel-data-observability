@@ -10,7 +10,7 @@ const REPORT = {
   suggested_action: { type: "rerun_job", target: "load", rationale: "" },
 };
 const detail = (o: Record<string, unknown> = {}) => ({
-  incident_id: ID, short_id: ID.slice(0, 8), dataset: "orders", stage: "load", status: "open", severity: "high",
+  incident_id: ID, short_id: ID.slice(0, 8), sentence: "Row count on load is outside its normal range", report_due_at: null, dataset: "orders", stage: "load", status: "open", severity: "high",
   report: REPORT, report_state: "present", created_at: "2026-12-04T06:00:00+00:00", snoozed_until: null,
   anomalies: [{ anomaly_id: "a", metric: "row_count", check_type: "volume", observed: 20, expected: 100, stage: "load",
     metric_series: { points: [{ run_id: "r1", at: "2026-12-03T06:00:00+00:00", value: 100, in_baseline: true },
@@ -22,7 +22,7 @@ const detail = (o: Record<string, unknown> = {}) => ({
   ...o,
 });
 
-let current: unknown;
+let current: unknown | ((id: string) => unknown);
 let fetches = 0;
 function renderAt(d: unknown) {
   current = d; fetches = 0;
@@ -33,7 +33,7 @@ function renderAt(d: unknown) {
       : path === "/api/datasets" ? []
       : path === "/api/changes" ? { token: "t", changed: true }
       : path === "/api/incidents" ? { rows: [], header: { needs_attention: 0, critical: 0, confirming: 0, runs: 1, audit_intact: true }, elsewhere: 0, truncated: false }
-      : path.startsWith("/api/incidents/") ? (current ?? { error: "No such incident." }) : null;
+      : path.startsWith("/api/incidents/") ? ((typeof current === "function" ? current(decodeURIComponent(path.slice(15))) : current) ?? { error: "No such incident." }) : null;
     return new Response(JSON.stringify(reply), { status: current === null && path.startsWith("/api/incidents/") ? 404 : 200, headers: { "Content-Type": "application/json" } });
   }));
   render(<MemoryRouter initialEntries={[`/incidents/${ID}`]}><App /></MemoryRouter>);
@@ -51,6 +51,7 @@ describe("Incident page", () => {
     const h1 = await within(pane()).findByRole("heading", { level: 1 });
     await waitFor(() => expect(h1).toHaveFocus());
     expect(within(pane()).getByText("abcd1234")).toBeInTheDocument();
+    expect(h1).toHaveTextContent("Row count on load is outside its normal range");
     expect(within(pane()).getByText("Open")).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
@@ -107,7 +108,8 @@ describe("Incident page", () => {
 
   it("shows a came-back event as 'Came back'", async () => {
     renderAt(detail({ timeline: [{ at: "2026-12-05T06:00:00+00:00", event: "resurfaced", by: "system" }] }));
-    expect(await screen.findByText("Came back")).toBeInTheDocument();
+    const item = (await screen.findByText("Came back after the snooze ended")).closest("li")!;
+    expect(item).not.toHaveTextContent("by system");
   });
 
   it("copies the link and a Markdown summary, and says so politely", async () => {
@@ -156,6 +158,57 @@ describe("Incident page", () => {
   it("charts the anomaly's metric", async () => {
     renderAt(detail());
     expect(await screen.findByRole("img", { name: /row_count/ })).toBeInTheDocument();
+  });
+
+  it("says Open, came back for an expired snooze", async () => {
+    renderAt(detail({ status: "snoozed", needs_attention: true }));
+    expect(await within(pane()).findByText("Open, came back")).toBeInTheDocument();
+    expect(within(pane()).queryByText("Snoozed")).toBeNull();
+  });
+
+  it("refetches when the report's wait runs out, so 'being written' cannot stick", async () => {
+    renderAt(detail({ report: null, report_state: "writing", report_due_at: new Date(Date.now() + 300).toISOString() }));
+    await screen.findByText(/being written/);
+    const before = fetches;
+    current = detail({ report: null, report_state: "failed" });
+    expect(await screen.findByText(/could not write a report/)).toBeInTheDocument();
+    expect(fetches).toBeGreaterThan(before);
+  });
+
+  it("never shows the old incident under the new id, and focuses the new headline", async () => {
+    const B = "bbbb2222-0000";
+    renderAt((id: string) => (id === B ? detail({ incident_id: B, short_id: "bbbb2222", sentence: "Job load had a problem: OOM" })
+      : detail({ related: [{ incident_id: B, summary: "Other", outcome: null }] })));
+    fireEvent.click(await screen.findByRole("link", { name: /bbbb2222/ }));
+    expect(screen.queryByText("The upstream export dropped a partition.")).toBeNull();
+    const h1 = await within(pane()).findByRole("heading", { level: 1, name: "Job load had a problem: OOM" });
+    await waitFor(() => expect(h1).toHaveFocus());
+  });
+
+  it("escapes Markdown and keeps the copied summary to single lines", async () => {
+    renderAt(detail({ report: { ...REPORT, likely_root_cause: "Bad load\n\n**now**" } }));
+    fireEvent.click(await screen.findByRole("button", { name: "Copy summary" }));
+    const write = navigator.clipboard.writeText as ReturnType<typeof vi.fn>;
+    await waitFor(() => expect(write).toHaveBeenCalled());
+    const md = write.mock.calls[0][0] as string;
+    expect(md).toContain("- Diagnosis: Bad load \\*\\*now\\*\\*");
+    expect(md.split("\n").filter((l) => l.startsWith("- ")).length).toBe(4);
+  });
+
+  it("encodes the id in the copied link", async () => {
+    renderAt(detail());
+    fireEvent.click(await screen.findByRole("button", { name: "Copy link" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`${location.origin}/incidents/${encodeURIComponent(ID)}`);
+  });
+
+  it("announces a repeated copy again", async () => {
+    renderAt(detail());
+    const button = await screen.findByRole("button", { name: "Copy link" });
+    fireEvent.click(button);
+    await waitFor(() => expect(within(pane()).getByRole("status")).toHaveTextContent("Link copied."));
+    fireEvent.click(button);
+    await waitFor(() => expect(within(pane()).getByRole("status")).toBeEmptyDOMElement()); // cleared first, so the next text is read out
+    await waitFor(() => expect(within(pane()).getByRole("status")).toHaveTextContent("Link copied."));
   });
 
   it("says when a missing incident is missing", async () => {

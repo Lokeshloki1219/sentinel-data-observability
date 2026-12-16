@@ -49,6 +49,11 @@ describe("MetricChart", () => {
     await userEvent.click(screen.getByRole("button", { name: "Show as table" }));
     const table = screen.getByRole("table", { name: "row_count" });
     expect(within(table).getAllByRole("row")).toHaveLength(5);
+    const rows = within(table).getAllByRole("row");
+    expect(rows[4]).toHaveTextContent("Anomaly"); // r4
+    expect(rows[1]).not.toHaveTextContent("Anomaly");
+    expect(rows[3]).toHaveTextContent("No"); // r3 is outside the baseline
+    expect(screen.getByText("Expected range: 90 to 110")).toBeInTheDocument();
     expect(container.querySelector("svg")).toBeNull();
     expect(screen.getByRole("button", { name: "Show as chart" })).toBeInTheDocument();
   });

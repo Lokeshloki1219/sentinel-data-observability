@@ -9,7 +9,7 @@ import { ContractPanel } from "./ContractPanel";
 
 type Row = {
   id: string; short_id: string; dataset: string; severity: string; stage: string; status: string;
-  headline: string; created_at: string;
+  headline: string; sentence?: string; needs_attention?: boolean; created_at: string;
   last_decision: { decision: string; by: string | null } | null;
   resurfaced_at?: string | null; // an expired snooze brought it back
 };
@@ -26,6 +26,9 @@ export const STATUS: Record<string, string> = {
   suppressed: "Suppressed", acknowledged_manual: "Fixed by hand", snoozed: "Snoozed", rejected: "Rejected",
   report_invalid: "Report invalid",
 };
+/** A snooze that ran out is still "snoozed" in the store but needs attention again. */
+export const statusLabel = (status: string, needsAttention?: boolean) =>
+  status === "snoozed" && needsAttention ? "Open, came back" : STATUS[status] ?? status;
 export const SEVERITY: Record<string, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 const SHAPE: Record<string, string> = { // one silhouette each, so the grade reads without colour
   critical: "5,1 11,1 15,5 15,11 11,15 5,15 1,11 1,5",
@@ -285,11 +288,11 @@ export function Incidents() {
                   <time dateTime={r.created_at} title={formatTime(r.created_at).title}>{ago(r.created_at)}</time>
                   {m && <span className="row-mark">{m}</span>}
                 </span>
-                <span className="row-headline">{r.headline}</span>
+                <span className="row-headline">{r.sentence ?? r.headline}</span>
                 <span className="row-meta">
                   <code>{r.stage}</code>
                   {!dataset && <span>{r.dataset}</span>}
-                  <span>{STATUS[r.status] ?? r.status}</span>
+                  <span>{statusLabel(r.status, r.needs_attention)}</span>
                   {r.last_decision && (
                     <span>{`${r.last_decision.decision}${r.last_decision.by ? ` by ${r.last_decision.by}` : ""}`}</span>
                   )}

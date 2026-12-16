@@ -13,6 +13,9 @@ const W = 640, H = 225, L = 56, R = 16, T = 16, B = 34; // the drawing's own uni
 const num = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 3 });
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
+const range = (b: { low: number | null; high: number | null }) =>
+  b.low === null ? `Expected range: up to ${num(b.high!)}` : b.high === null ? `Expected range: from ${num(b.low)}` : `Expected range: ${num(b.low)} to ${num(b.high)}`;
+
 /** One measure over the stage's runs, with the detector's expected range. Reused by Health. */
 export function MetricChart({ series, title }: { series: Series; title: string }) {
   const [table, setTable] = useState(false);
@@ -41,8 +44,10 @@ export function MetricChart({ series, title }: { series: Series; title: string }
       </figcaption>
       {forming && <p className="hint">{`Baseline forming: ${forming.have} of ${forming.need} runs`}</p>}
       {table ? (
+        <>
+        {band && <p className="hint">{range(band)}</p>}
         <table className="chart-table" aria-label={title}>
-          <thead><tr><th scope="col">Run</th><th scope="col">Time</th><th scope="col">Value</th><th scope="col">In baseline</th></tr></thead>
+          <thead><tr><th scope="col">Run</th><th scope="col">Time</th><th scope="col">Value</th><th scope="col">In baseline</th><th scope="col">Marker</th></tr></thead>
           <tbody>
             {points.map((p) => (
               <tr key={p.run_id}>
@@ -50,10 +55,12 @@ export function MetricChart({ series, title }: { series: Series; title: string }
                 <td>{formatTime(p.at).text}</td>
                 <td>{p.value === null ? "none" : num(p.value)}</td>
                 <td>{p.in_baseline ? "Yes" : "No"}</td>
+                <td>{anomaly?.run_id === p.run_id ? "Anomaly" : ""}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        </>
       ) : (
         <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-labelledby={id} className="chart-svg">
           <title id={id}>{`${title} over ${points.length} runs${anomaly ? `; anomaly ${String(anomaly.value)}` : ""}`}</title>
