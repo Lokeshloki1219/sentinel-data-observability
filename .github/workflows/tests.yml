@@ -82,6 +82,8 @@ jobs:
           /tmp/clean/bin/python -c "import sentinel; sentinel.observe_run"
           /tmp/clean/bin/sentinel --help
           /tmp/clean/bin/sentinel try --help
+      - name: The wheel carries the screens
+        run: python -c "import glob, zipfile; assert 'sentinel/web/static/index.html' in zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist()"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel

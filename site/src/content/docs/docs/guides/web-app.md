@@ -16,7 +16,7 @@ With no accounts, it prints a link such as `Open http://127.0.0.1:8600/?key=...`
 
 ## Accounts
 
-Add an account and the link stops working for good. The app then asks everyone to sign in.
+Add an account and the link stops working. The app then asks everyone to sign in. If you remove every account, the app stays closed until you start it with `--no-accounts`; that brings the private link back.
 
 ```bash
 sentinel web add-user ana          # asks for the password twice

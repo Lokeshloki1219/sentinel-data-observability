@@ -4,9 +4,11 @@
 # The web app's screens are built here, so the final image needs no Node.
 FROM node:22-slim AS web
 WORKDIR /src
+COPY web/package.json web/package-lock.json /src/web/
+RUN cd web && npm ci
 COPY design /src/design
 COPY web /src/web
-RUN cd web && npm ci && npm run build
+RUN cd web && npm run build
 
 FROM apache/airflow:3.4.0-python3.12
 
