@@ -275,3 +275,21 @@ def test_refuses_when_ports_busy(monkeypatch, tmp_path, capsys):
 def test_harness_problems_claude_api_error():
     log = '{"total_cost_usd":0,"terminal_reason":"api_error","is_error":true}'
     assert harness_problems(log) == ["Claude couldn't reach the Anthropic API (check STRANGER_ANTHROPIC_API_KEY)"]
+
+
+def test_tester_error_still_redacts_and_cleans_up(monkeypatch, tmp_path, capsys):
+    (tmp_path / ".env").write_text("STRANGER_ANTHROPIC_API_KEY=sk-secret-123\n")
+    monkeypatch.setattr(run_round, "ROOT", tmp_path)
+    monkeypatch.setattr(run_round, "busy_ports", lambda: [])
+    calls = _no_docker(monkeypatch)
+
+    def boom(rnd, role_id, budget, round_dir, *rest):
+        (round_dir / "leak.txt").write_text("key sk-secret-123")
+        raise RuntimeError("docker died")
+
+    monkeypatch.setattr(run_round, "_run_one", boom)
+    assert run_round.main(["--testers", "1"]) == 1
+    (leak,) = (tmp_path / "stranger_tests" / "rounds").glob("*/leak.txt")
+    assert "sk-secret-123" not in leak.read_text()
+    assert any(a[:2] == ("network", "rm") for a in calls)
+    assert "docker died" in capsys.readouterr().err

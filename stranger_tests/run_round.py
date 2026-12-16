@@ -175,6 +175,11 @@ def main(argv: list[str] | None = None) -> int:
         redact_tree(round_dir, hide)
         print("Stopped. The round's containers and network were removed.", file=sys.stderr)
         return 130
+    except Exception as e:  # docker or a check failed: the logs still get redacted
+        redact_tree(round_dir, hide)
+        print(f"The round failed: {e}. Its containers and network were removed; "
+              f"partial output is in {round_dir}", file=sys.stderr)
+        return 1
     harness = sorted({p for r in results for p in harness_problems(
         (round_dir / folder(r.role) / "log.txt").read_text(encoding="utf-8", errors="replace"))})
     redactions = redact_tree(round_dir, hide)
