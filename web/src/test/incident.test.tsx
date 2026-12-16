@@ -17,6 +17,7 @@ const detail = (o: Record<string, unknown> = {}) => ({
       { run_id: "r2", at: "2026-12-04T06:00:00+00:00", value: 20, in_baseline: false }],
       band: { low: 90, high: 110 }, anomaly: { run_id: "r2", value: 20 }, forming: null } }],
   related: [], no_later_metric: [], outcome: null,
+  decidable: true, can_undo: false, options: [], targets: [], terms: { clean_runs: 3, snooze_hours: 24, mute_days: 30, mute_margin: 1.5 },
   timeline: [{ at: "2026-12-04T06:01:00+00:00", event: "incident_created", by: "system" },
     { at: "2026-12-04T07:00:00+00:00", event: "decision_made", by: "ann" }],
   ...o,
@@ -56,10 +57,10 @@ describe("Incident page", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
-  it("puts an empty decision slot under the chart", async () => {
+  it("puts the decision strip under the chart", async () => {
     renderAt(detail());
     const slot = await waitFor(() => { const s = pane().querySelector("[data-slot='decision']"); expect(s).not.toBeNull(); return s!; });
-    expect(slot.childElementCount).toBe(0);
+    expect(within(slot as HTMLElement).getByRole("region", { name: "Decision" })).toBeInTheDocument();
     expect(slot.previousElementSibling).toBe(pane().querySelector(".chart-block"));
   });
 

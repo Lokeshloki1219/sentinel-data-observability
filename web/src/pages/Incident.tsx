@@ -2,12 +2,13 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { MetricChart, type Series } from "../charts/MetricChart";
+import { DecisionPanel, type Option, type Terms } from "../decide/DecisionPanel";
 import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
 import { SEVERITY, statusLabel } from "./Incidents";
 
-type Anomaly = { anomaly_id: string; metric: string; stage: string; observed: unknown; metric_series: Series | null };
+type Anomaly = { anomaly_id: string; metric: string; check_type?: string; stage: string; observed: unknown; metric_series: Series | null };
 type Detail = {
   incident_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
   sentence: string; needs_attention: boolean; report_due_at: string | null;
@@ -19,6 +20,7 @@ type Detail = {
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
   timeline: { at: string; event: string; by: string }[];
+  decidable: boolean; can_undo: boolean; options: Option[]; terms: Terms;
 };
 
 const sentence = (s: string) => (s === "resurfaced" ? "Came back after the snooze ended" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
@@ -132,7 +134,7 @@ export function Incident() {
             {charts.length === 0 && <p className="hint">This check has no numbers per run to chart.</p>}
             {charts.map((a) => <MetricChart key={a.anomaly_id} title={a.metric} series={a.metric_series!} />)}
           </div>
-          <div data-slot="decision" />
+          <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={refresh} /></div>
           {detail.no_later_metric.length > 0 && (
             <p className="inc-warn">{`No later run reported this metric: ${detail.no_later_metric.join(", ")}. The incident stays open until one does.`}</p>
           )}

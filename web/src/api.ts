@@ -6,8 +6,9 @@ export class ApiError extends Error {
   stale?: boolean;
   busy?: boolean;
   needName?: boolean;
+  partial?: boolean;
 
-  constructor(status: number, body: { error?: unknown; stale?: unknown; busy?: unknown; need_name?: unknown }) {
+  constructor(status: number, body: { error?: unknown; stale?: unknown; busy?: unknown; need_name?: unknown; partial?: unknown }) {
     const error = typeof body.error === "string" ? body.error : `Sentinel sent an unexpected reply (${status}).`;
     super(error);
     this.status = status;
@@ -15,6 +16,7 @@ export class ApiError extends Error {
     if (body.stale === true) this.stale = true;
     if (body.busy === true) this.busy = true;
     if (body.need_name === true) this.needName = true;
+    if (body.partial === true) this.partial = true;
   }
 }
 

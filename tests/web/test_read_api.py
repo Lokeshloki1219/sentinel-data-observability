@@ -139,6 +139,7 @@ def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     assert body["decidable"] is True and body["can_undo"] is False and inc.stage in body["targets"]
     assert "incident_created" in [t["event"] for t in body["timeline"]]
     assert all("metric_series" in a for a in body["anomalies"])
+    assert body["terms"] == {"clean_runs": 3, "snooze_hours": 24, "mute_days": 30, "mute_margin": 1.5}
     assert app_client.get("/api/incidents/nope").status_code == 404
 
 

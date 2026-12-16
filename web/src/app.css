@@ -564,3 +564,66 @@ time,
 .chart-table { border-collapse: collapse; width: 100%; }
 .chart-table th,
 .chart-table td { text-align: left; padding: var(--sn-space-1) var(--sn-space-3); border-bottom: 1px solid var(--hairline); }
+
+/* The decision strip: under the chart, preview -> confirm -> result. Motion only on state change. */
+.decision {
+  display: grid;
+  gap: var(--sn-space-3);
+  padding: var(--sn-space-4) 0;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+.decision h2 {
+  margin: 0;
+}
+.decision .problem,
+.decision .name-prompt {
+  margin: 0;
+}
+.decision p {
+  margin: 0;
+}
+.decide-fix,
+.decide-go,
+.decide-other,
+.decide-result,
+.decide-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sn-space-3);
+}
+.decide-go,
+.decide-result,
+.decide-note {
+  align-items: center;
+}
+.decide-preview {
+  display: grid;
+  gap: var(--sn-space-3);
+  padding: var(--sn-space-4);
+  background: var(--sn-surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--sn-radius);
+  animation: decide-open var(--sn-motion-fast) var(--sn-ease);
+}
+.decide-note {
+  padding: var(--sn-space-3) var(--sn-space-4);
+  border: 1px solid var(--sn-sev-medium);
+  border-radius: var(--sn-radius);
+  font-weight: 700;
+}
+.decide-result p {
+  font-weight: 700;
+}
+.decide-warn {
+  font-weight: 700;
+}
+textarea.input {
+  min-height: 4.5rem;
+  padding: var(--sn-space-2) var(--sn-space-3);
+}
+@keyframes decide-open {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
