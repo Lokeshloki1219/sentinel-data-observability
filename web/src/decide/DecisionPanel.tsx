@@ -177,7 +177,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
                 </select>
               </div>
               {!option && shown && (
-                <button type="button" className="button" disabled={locked}
+                <button type="button" className="button button-primary" disabled={locked}
                   onClick={() => dispatch({ type: "choose", fix: shown, expected: incident.status })}>
                   Preview fix
                 </button>
@@ -185,7 +185,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
             </div>
           )}
           {incident.options.filter((o) => o.refused).map((o) => (
-            <p key={keyOf(o)} className="hint">{`${what(o, 0)}: `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
+            <p key={keyOf(o)} className="hint">{`Not offered here: ${what(o, 0)}. `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
           ))}
           {option && p && (
             <div className="decide-preview">
@@ -238,8 +238,11 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
           )}
           <div className="decide-other" role="group" aria-label="Other choices">
             {CHOICES.map(([c, label]) => (
-              <button key={c} type="button" className="button" aria-pressed={m.pending === c} disabled={locked}
-                onClick={() => dispatch({ type: "pick", choice: c, expected: incident.status })}>{label}</button>
+              <span key={c} className="decide-choice" data-choice={c}>
+                {c === "not_a_problem" && <span className="hint">Or reject:</span>}
+                <button type="button" className={c === "will_fix_manually" ? "link-button" : "button"} aria-pressed={m.pending === c} disabled={locked}
+                  onClick={() => dispatch({ type: "pick", choice: c, expected: incident.status })}>{label}</button>
+              </span>
             ))}
           </div>
         </>

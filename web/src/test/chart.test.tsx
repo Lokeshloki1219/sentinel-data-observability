@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { MetricChart, type Series } from "../charts/MetricChart";
+import { MetricChart, ticks, type Series } from "../charts/MetricChart";
 
 const at = (d: number) => `2026-12-${String(d).padStart(2, "0")}T06:00:00+00:00`;
 const series = (o: Partial<Series> = {}): Series => ({
@@ -70,5 +70,12 @@ describe("MetricChart", () => {
     expect(screen.getByText("Expected range: 90 to 110")).toBeInTheDocument();
     expect(container.querySelector("svg")).toBeNull();
     expect(screen.getByRole("button", { name: "Show as chart" })).toBeInTheDocument();
+  });
+});
+
+describe("ticks", () => {
+  it("gives round values inside the range", () => {
+    expect(ticks(1750, 5400)).toEqual([2000, 3000, 4000, 5000]);
+    expect(ticks(0, 1)).toEqual([0, 0.25, 0.5, 0.75, 1]);
   });
 });

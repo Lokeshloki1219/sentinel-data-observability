@@ -78,6 +78,7 @@ describe("Shell", () => {
   it("toggles the theme with a pressed button and remembers it", async () => {
     document.documentElement.dataset.theme = "light";
     renderAt("/");
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Account/ }));
     const toggle = screen.getByRole("button", { name: "Dark theme" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     await userEvent.setup().click(toggle);
@@ -99,7 +100,9 @@ describe("Shell", () => {
 
   it("signs out and goes to sign-in", async () => {
     renderAt("/");
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Sign out" }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^Account/ }));
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByTestId("where")).toHaveTextContent(/^\/sign-in$/);
   });
 

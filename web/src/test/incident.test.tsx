@@ -58,11 +58,11 @@ describe("Incident page", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
-  it("puts the decision strip under the chart", async () => {
+  it("puts the decision strip above the chart", async () => {
     renderAt(detail());
     const slot = await waitFor(() => { const s = pane().querySelector("[data-slot='decision']"); expect(s).not.toBeNull(); return s!; });
     expect(within(slot as HTMLElement).getByRole("region", { name: "Decision" })).toBeInTheDocument();
-    expect(slot.previousElementSibling).toBe(pane().querySelector(".chart-block"));
+    expect(slot.nextElementSibling).toBe(pane().querySelector(".chart-block"));
   });
 
   it("shows the cause, confidence and evidence when the report is present", async () => {
