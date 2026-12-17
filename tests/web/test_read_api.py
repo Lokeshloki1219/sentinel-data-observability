@@ -474,11 +474,12 @@ def test_health_names_the_metrics_that_were_flagged(app_client, seeded):
 
 
 def test_openai_key_counts_only_for_api_openai_com(monkeypatch):
-    from sentinel.config import config
     from sentinel.reasoning import ping
+    config = ping.config  # the object key_set reads, even if another test reloaded sentinel.config
     monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
     monkeypatch.setattr(config, "LLM_API_KEY", "")
     monkeypatch.setattr(config, "LLM_BASE_URL", "")
+    monkeypatch.setattr(ping, "BASE_URLS", {"openai": ""})
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     assert ping.key_set() is True

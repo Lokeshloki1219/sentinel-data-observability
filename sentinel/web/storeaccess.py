@@ -73,11 +73,14 @@ def _postgres(app, read_only: bool, busy: dict) -> Iterator[SentinelStore]:
     try:
         yield store
     except _DROPPED:
-        # a restart, failover or idle timeout killed the connection: forget it so the next request reconnects
+        # A statement timeout or deadlock is also an OperationalError, but its connection is healthy
+        # and shared with other requests: leave it alone. Only a connection that is really gone is dropped.
+        if not (store.con.closed or store.con.broken):
+            raise
         with _locked(busy):
             if getattr(app.state, attr, None) is store:
                 setattr(app.state, attr, None)
-        with contextlib.suppress(Exception):
+        with store._lock, contextlib.suppress(Exception):
             store.close()
         raise StoreBusy("connection lost") from None
 

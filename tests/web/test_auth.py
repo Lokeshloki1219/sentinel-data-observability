@@ -234,8 +234,27 @@ def test_sign_in_floods_stay_bounded(make_client, store_url):
     assert big.status_code == 422 and "xxxx" not in big.text
     for _ in range(30):
         accounts.record_sign_in_failure("nobody", "1.2.3.4")
-    with accounts._db() as db:
-        assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    assert len(accounts._pending) == 1
     for i in range(7):
         accounts.record_event(AuditEvent.mode_changed, {"i": i})
     assert accounts.flush_events(SentinelStore(":memory:"), limit=3) == 3
+
+
+def test_rotating_hosts_stay_under_the_cap_and_names_are_summarised(make_client, store_url):
+    accounts = make_client().app.state.accounts
+    for n in ("ana", "bob", "cy", "di", "ed"):
+        accounts.add_user(n, PW)
+    accounts.flush_events(SentinelStore(":memory:"))
+    for i in range(1500):
+        accounts.record_sign_in_failure("not an account", f"2001:db8::{i}")
+    assert len(accounts._pending) <= 1001 and accounts._pending["(other clients)"]["count"] == 500
+    accounts._pending.clear()
+    for n in ("ana", "bob", "cy", "di", "ed", "ed", "junk!"):
+        accounts.record_sign_in_failure(n, "1.1.1.1")
+    store = SentinelStore(store_url)
+    try:
+        assert accounts.flush_events(store) == 1
+        (row,) = [r["detail"] for r in store.get_audit_chain() if AuditEvent.sign_in_failed.value in r["detail"]]
+        assert "ana, bob, cy (+2)" in row and "junk" not in row and '"count":7' in row
+    finally:
+        store.close()

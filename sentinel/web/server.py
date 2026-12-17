@@ -141,7 +141,7 @@ def create_app(settings: WebSettings) -> FastAPI:
         else:
             ok = False
         if not ok:
-            accounts.record_sign_in_failure(name, client)
+            await run_in_threadpool(accounts.record_sign_in_failure, name, client)
             raise HTTPException(401, "Wrong name or password.")
         old = raw_session_id(request)
         if old:

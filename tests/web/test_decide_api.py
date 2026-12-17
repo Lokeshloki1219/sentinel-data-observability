@@ -274,3 +274,26 @@ def test_postgres_reconnects_after_a_dropped_connection(app_client, seeded, stor
     app.state.read_store.con.close()
     assert app_client.get("/api/incidents").status_code == 503
     assert app_client.get("/api/incidents").status_code == 200
+
+
+def test_a_timeout_keeps_the_shared_postgres_connection(app_client, seeded, store_url):
+    if not is_postgres_url(store_url):
+        pytest.skip("only Postgres keeps a long-lived connection")
+    import psycopg
+    from fastapi import HTTPException
+
+    from sentinel.web.storeaccess import read_store
+    app = app_client.app
+    with read_store(app) as first:
+        pass
+    with pytest.raises(psycopg.errors.QueryCanceled):  # healthy connection, one slow statement
+        with read_store(app) as store:
+            raise psycopg.errors.QueryCanceled("statement timeout")
+    assert app.state.read_store is first and not first.con.closed
+    with pytest.raises(HTTPException) as gone:  # a connection that is really gone
+        with read_store(app) as store:
+            store.con.close()
+            raise psycopg.OperationalError("server closed the connection")
+    assert gone.value.status_code == 503 and app.state.read_store is None
+    with read_store(app) as again:
+        assert again is not first and not again.con.closed

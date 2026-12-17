@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +23,8 @@ NAME_RE = re.compile(r"[a-z0-9._-]{1,64}")
 MIN_PASSWORD = 12
 SESSION_HOURS = 12
 _WINDOW = timedelta(minutes=15)
+_MAX_PENDING = 1000  # clients with failures waiting for a flush
+_MAX_NAMES = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, hash TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -67,6 +70,8 @@ class Accounts:
     def __init__(self, path: Path, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.path = Path(path)
         self._now = now
+        self._pending: dict[str, dict] = {}  # client -> failed sign-ins waiting for a flush
+        self._pending_lock = threading.Lock()
         fresh = not self.path.exists()
         with self._db() as db:
             db.executescript(_SCHEMA)
@@ -246,31 +251,51 @@ class Accounts:
             self._event(db, event, detail)
 
     def record_sign_in_failure(self, name: Optional[str], client: str) -> None:
-        """Queue a failed sign-in. The typed name is kept only when it is an existing account (a
-        password typed into the name box must never reach the permanent audit log), and repeats from
-        one client collapse into a single queued entry with a count, so a flood stays one row."""
+        """Count a failed sign-in in memory, one entry per client, written as one audit event by the
+        next flush. The typed name is noted only when it is an existing account (a password typed into
+        the name box must never reach the permanent audit log). At most _MAX_PENDING clients are kept;
+        the rest share one overflow entry, so a flood of rotating addresses stays bounded and O(1)."""
         with self._db() as db:
             known = name is not None and db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone()
-            row = db.execute(
-                "SELECT id, detail FROM events WHERE event=? AND json_extract(detail, '$.client')=?",
-                (AuditEvent.sign_in_failed.value, client[:64])).fetchone()
-            if row:
-                detail = json.loads(row[1])
-                detail["count"] = detail.get("count", 1) + 1
-                if known and "name" not in detail:
-                    detail["name"] = name
-                db.execute("UPDATE events SET detail=? WHERE id=?", (json.dumps(detail), row[0]))
-            else:
-                detail = {"client": client[:64], "count": 1, **({"name": name} if known else {})}
-                self._event(db, AuditEvent.sign_in_failed, detail)
+        with self._pending_lock:
+            key = client[:64]
+            if key not in self._pending and len(self._pending) >= _MAX_PENDING:
+                key = "(other clients)"
+            entry = self._pending.setdefault(key, {"count": 0, "names": [], "extra": set()})
+            entry["count"] += 1
+            if known and name not in entry["names"]:
+                if len(entry["names"]) < _MAX_NAMES:
+                    entry["names"].append(name)
+                else:
+                    entry["extra"].add(name)  # existing accounts only, so this set is small
+
+    def _drain_failures(self, store) -> int:
+        from sentinel.governance.audit import log_event
+
+        done = 0
+        while True:
+            with self._pending_lock:
+                if not self._pending:
+                    return done
+                client, entry = self._pending.popitem()
+            detail: dict = {"client": client, "count": entry["count"]}
+            if entry["names"]:
+                detail["names"] = ", ".join(entry["names"]) + (f" (+{len(entry['extra'])})" if entry["extra"] else "")
+            try:
+                log_event(store, AuditEvent.sign_in_failed, None, detail, actor=ActorType.human)
+            except BaseException:
+                with self._pending_lock:
+                    self._pending.setdefault(client, entry)
+                raise
+            done += 1
 
     def flush_events(self, store, limit: int = 500) -> int:
         from sentinel.governance.audit import log_event
 
         # One row per transaction: an entry is deleted only after it is in the audit log,
         # and a second flusher waits on BEGIN IMMEDIATE instead of re-reading the same row.
+        flushed = self._drain_failures(store)
         db = sqlite3.connect(self.path, isolation_level=None)
-        flushed = 0
         try:
             while flushed < limit:  # a bounded batch: the rest goes with the next decision
                 db.execute("BEGIN IMMEDIATE")
