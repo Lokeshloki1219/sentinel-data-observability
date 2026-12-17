@@ -52,7 +52,7 @@ Give exactly one of `--day` and `--period-end`. Give `--warehouse`, or set `SENT
 
 ## sentinel dashboard
 
-Open the dashboard. It needs `pip install 'sentinel-observability[dashboard]'`.
+Open the dashboard. It needs the `dashboard` extra: `pip install "sentinel-observability[dashboard] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"`.
 
 ```bash
 sentinel dashboard

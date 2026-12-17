@@ -33,18 +33,21 @@ const items = [
     after: "amount 900   old balance 500   new balance 500",
   },
 ];
+// The front page shows the first few with a link to the full page; the page shows all of them.
+const { limit = items.length, heading = "What it catches" } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 ---
 
 <section aria-labelledby="catches-heading">
-  <h2 id="catches-heading">What it catches</h2>
+  <h2 id="catches-heading">{heading}</h2>
   <p class="intro">
-    Sentinel compares each run with the runs before it and with the rules in your contract. Some of what that
-    catches, including faults that leave the pipeline green:
+    Sentinel compares each run with the runs before it and with the rules in your contract. Here is what that
+    catches. Most of these faults leave the pipeline green.
   </p>
   <p class="sample">Sample data</p>
   <ul>
     {
-      items.map((item) => (
+      items.slice(0, limit).map((item) => (
         <li>
           <div>
             <h3>{item.title}</h3>
@@ -70,12 +73,18 @@ const items = [
       ))
     }
   </ul>
+  {
+    limit < items.length && (
+      <p class="more">
+        <a href={`${base}what-it-catches/`}>Every check, and more examples</a>
+      </p>
+    )
+  }
 </section>
 
 <style>
-  h2 {
-    font-size: 1.728rem;
-    letter-spacing: -0.01em;
+  .more {
+    margin: var(--sn-space-4) 0 0;
   }
   .intro {
     max-width: 68ch;
@@ -135,7 +144,7 @@ const items = [
   }
   tr + tr th {
     color: var(--sn-text);
-    font-weight: 700;
+    font-weight: 600;
   }
   li p code {
     font-size: 0.9em;

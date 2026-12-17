@@ -40,15 +40,20 @@ const { target, label = "Copy command" } = Astro.props;
     min-height: 2.75rem;
     padding: 0 var(--sn-space-4);
     font: inherit;
-    font-weight: 700;
+    font-weight: 600;
     color: var(--sn-text);
-    background: var(--sn-surface);
-    border: 1px solid var(--sn-border);
+    background: var(--sn-bg);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 50%, var(--sn-bg));
     border-radius: var(--sn-radius);
     cursor: pointer;
-    transition: background-color var(--sn-motion-fast) var(--sn-ease);
+    transition:
+      background-color var(--sn-motion-fast) var(--sn-ease),
+      transform var(--sn-motion-fast) var(--sn-ease);
   }
   .copy:hover {
-    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+    background: var(--sn-surface);
+  }
+  .copy:active {
+    transform: translateY(1px);
   }
 </style>

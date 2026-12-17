@@ -1,96 +1,370 @@
 ---
 import Front from "../layouts/Front.astro";
 import Catches from "../components/Catches.astro";
-import Loop from "../components/Loop.astro";
+import WorksWith from "../components/WorksWith.astro";
+import Faq from "../components/Faq.astro";
 import InstallTabs from "../components/InstallTabs.astro";
-import MetricChart from "../components/MetricChart.astro";
+import CopyButton from "../components/CopyButton.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import { pipInstall } from "../data/install";
 import IncidentCard from "../components/IncidentCard.tsx";
+import { SHAPES, WORDS } from "../components/severity";
 import incident from "../data/sample-incident.json";
+import { integrations } from "../data/integrations";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const repo = "https://github.com/Lokeshloki1219/sentinel-data-observability";
 const pitch =
-  "Sentinel watches every run of your Python, dbt or Airflow pipeline. When the data looks wrong, it shows what changed, has an AI explain the likely cause, and offers a fix that runs only after you approve it.";
+  "Sentinel checks every run of your pipeline against its contract and its own history, explains what broke, and runs a fix only after a person approves it. Open source, MIT licensed, nothing to host.";
+
+// Each line is backed by the docs: what-it-detects, six-layers, ai-providers, actions-and-approval, security.
+const features = [
+  {
+    title: "Catches failures that pass",
+    text: "Twelve checks on your data and jobs, plus your own tests: a column gone blank, a half-empty day, a renamed column, a job that passed only after six retries.",
+    link: { href: "what-it-catches/", text: "What it catches" },
+  },
+  {
+    title: "Learns each dataset’s normal",
+    text: "Contract rules apply from the first run. Statistical checks compare each run with the runs before it, once there are 5 to compare with.",
+    link: { href: "docs/concepts/what-it-detects/", text: "How each check works" },
+  },
+  {
+    title: "Explains with your LLM, or none",
+    text: "Claude, Gemini or any OpenAI-style API, including a local Ollama, writes a report with ranked causes. Without one, rules run the whole loop.",
+    link: { href: "docs/guides/ai-providers/", text: "Choose a provider" },
+  },
+  {
+    title: "Waits for a person",
+    text: "Quarantine and re-run happen only after someone approves. Critical datasets need a typed confirmation, and a quarantine can be undone.",
+    link: { href: "how-it-works/", text: "How approval works" },
+  },
+  {
+    title: "Records every decision",
+    text: "Incidents, decisions and outcomes go in an audit log where each entry carries the hash of the one before, so edits show.",
+    link: { href: "docs/concepts/audit-log/", text: "The audit log" },
+  },
+  {
+    title: "Fits the stack you run",
+    text: "A pip package for Python 3.11 and 3.12, with adapters for dbt and Airflow 3. Results go in a DuckDB file or in Postgres.",
+    link: { href: "integrations/", text: "Integrations" },
+  },
+];
+const docker = `git clone ${repo}
+cd sentinel-data-observability/examples/nyc311_airflow_dbt
+docker compose up -d --build`;
+const tryIt = `sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
+sentinel dashboard`;
+
+// The five alerts of the NYC 311 replay (examples/nyc-311-ida), one line each.
+const alerts = [
+  { severity: "critical", when: "Sun 22 Aug", what: "Sewer complaints jump to 11.7%: Tropical Storm Henri" },
+  { severity: "high", when: "Mon 30 Aug", what: "1% of requests closed before they opened: a contract rule breaks" },
+  { severity: "critical", when: "Wed 1 Sep", what: "Sewer complaints jump to 15.7%: the evening Ida arrives" },
+  { severity: "critical", when: "Thu 2 Sep", what: "15,205 requests against 9,166 expected" },
+  { severity: "medium", when: "Tue 7 Sep", what: "Still about 25% above a normal weekday" },
+];
 ---
 
-<Front title="Sentinel: know what broke in your data, and why" description={pitch}>
-  <div class="intro" slot="intro">
-    <h1>Know what broke in last night’s data, and why</h1>
-    <p>{pitch}</p>
-    <div class="actions">
-      <a class="button primary" href={`${base}docs/quick-start/`}>Read the quick start</a>
-      <a class="button" href="https://github.com/Lokeshloki1219/sentinel-data-observability">See the code on GitHub</a>
+<Front title="Sentinel: data observability for Python, dbt and Airflow pipelines" description={pitch}>
+  <section class="hero" aria-labelledby="hero-heading" data-enter>
+    <div class="words">
+      <h1 id="hero-heading">Data observability for Python, dbt and Airflow pipelines</h1>
+      <p class="pitch">{pitch}</p>
+      <div class="command">
+        <pre id="hero-pip" tabindex="0"><code>{pipInstall()}</code></pre>
+        <CopyButton target="hero-pip" label="Copy" />
+      </div>
+      <p class="source">Not on PyPI yet: this installs v0.1 from GitHub.</p>
+      <div class="actions">
+        <a class="button primary" href={`${base}docs/quick-start/`}>Get started</a>
+        <a class="button" href={`${base}examples/nyc-311-ida/`}>See it on NYC 311 data</a>
+      </div>
     </div>
-  </div>
-
-  <Loop slot="loop" />
-
-  <MetricChart slot="chart" />
-
-  <section slot="card" aria-labelledby="card-heading">
-    <h2 id="card-heading">Decide on an incident</h2>
-    <p class="lead">This is the card Sentinel opens for that run. Choose what to do, and see what would happen.</p>
-    <IncidentCard client:onscreen incident={incident} />
+    <InstallTabs panels={integrations} label="Where your pipeline runs" headingLevel={2} />
   </section>
 
-  <Catches />
-
-  <section aria-labelledby="install-heading">
-    <h2 id="install-heading">Install it</h2>
-    <p class="lead">Three ways in, depending on where your pipeline runs.</p>
-    <InstallTabs />
+  <section class="sn-band sn-surface" aria-labelledby="see-heading">
+    <div class="split">
+      <div>
+        <h2 id="see-heading">What you see when a run breaks</h2>
+        <p class="lead">
+          A sample incident as Sentinel reports it: what broke, the likely cause, and a fix that waits for your
+          decision. Choose a decision to see what would happen.
+        </p>
+        <ul class="ticks">
+          <li>Symptoms from every stage and job are grouped into one incident, most upstream first.</li>
+          <li>The cause comes with how sure the model is and the evidence it used.</li>
+          <li>A quarantine can be undone, and a blocked action never runs, whatever you type.</li>
+        </ul>
+      </div>
+      <IncidentCard client:onscreen incident={incident} />
+    </div>
   </section>
+
+  <section aria-labelledby="why-heading">
+    <h2 id="why-heading">Why Sentinel</h2>
+    <ul class="features">
+      {
+        features.map((f) => (
+          <li>
+            <h3>{f.title}</h3>
+            <p>{f.text}</p>
+            <a href={`${base}${f.link.href}`}>{f.link.text}</a>
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+
+  <Catches limit={3} />
+
+  <section class="sn-band sn-surface" aria-labelledby="real-heading">
+    <div class="split">
+      <div>
+        <h2 id="real-heading">Tried on 46 days of New York’s 311 requests</h2>
+        <p class="lead">
+          We replayed NYC Open Data around Hurricane Ida through Sentinel, one run per day. It raised five alerts:
+          four from two storms and one from a broken rule in the contract. None of them changed any data.
+        </p>
+        <a class="button" href={`${base}examples/nyc-311-ida/`}>See the day-by-day record</a>
+      </div>
+      <ol class="alerts">
+        {
+          alerts.map((a) => (
+            <li>
+              <span class="sev">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path class={a.severity} d={SHAPES[a.severity]} />
+                </svg>
+                {WORDS[a.severity]}
+              </span>
+              <span class="when">{a.when}</span>
+              <span>{a.what}</span>
+            </li>
+          ))
+        }
+      </ol>
+    </div>
+  </section>
+
+  <WorksWith />
+
+  <section class="sn-band sn-surface" id="install" aria-labelledby="install-heading">
+    <h2 id="install-heading">Get started</h2>
+    <ol class="steps">
+      <li>
+        <h3>Install it</h3>
+        <p>Python 3.11 or 3.12. The <code>all</code> extra adds the dashboard, Claude reports and incident memory.</p>
+        <CodeBlock id="step-install" code={pipInstall("all")} label="Shell" />
+      </li>
+      <li>
+        <h3>Try it on real data</h3>
+        <p>Two weeks of NYC 311, one run per day. Needs internet access and no API key.</p>
+        <CodeBlock id="step-try" code={tryIt} label="Shell" />
+      </li>
+      <li>
+        <h3>Point it at your pipeline</h3>
+        <p>
+          Write a contract and add the call from the <a href={`${base}docs/guides/plain-python/`}>Python</a>,{" "}
+          <a href={`${base}docs/guides/dbt/`}>dbt</a> or <a href={`${base}docs/guides/airflow/`}>Airflow</a> guide.
+        </p>
+      </li>
+    </ol>
+    <details class="docker">
+      <summary>Or run the whole stack in Docker</summary>
+      <p>Airflow, dbt and Sentinel’s dashboard on real NYC 311 data, with a fault you can approve away. Needs Docker with about 4 GB of memory.</p>
+      <CodeBlock id="step-docker" code={docker} label="Shell" />
+    </details>
+  </section>
+
+  <Faq />
 </Front>
 
 <style>
-  .intro {
-    padding: var(--sn-space-8) 0 var(--sn-space-6);
-    max-width: 46rem;
+  /* Words on the left, the console on the right; stacked on phones and tablets. */
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-7) var(--sn-space-7);
+    align-items: center;
+  }
+  @media (min-width: 64rem) {
+    .hero {
+      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+    }
+  }
+  .hero {
+    padding-top: var(--sn-space-7);
   }
   h1 {
-    font-size: clamp(2.25rem, 1.6rem + 3vw, 3.5rem);
-    font-weight: 800;
-    letter-spacing: -0.02em;
+    max-width: 20ch;
   }
-  .intro p {
-    font-size: 1.2rem;
-    max-width: 60ch;
-    margin: var(--sn-space-5) 0 0;
+  .pitch {
+    font-size: 1.125rem;
+    max-width: 52ch;
+    margin: var(--sn-space-4) 0 var(--sn-space-5);
+    color: var(--sn-text-muted);
+  }
+  .source {
+    margin: var(--sn-space-2) 0 var(--sn-space-5);
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
+  .command {
+    display: flex;
+    gap: var(--sn-space-3);
+  }
+  @media (max-width: 40rem) {
+    .command {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--sn-space-3) var(--sn-space-4);
+    overflow-x: auto;
+    background: var(--sn-surface);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-radius: var(--sn-radius);
+    font-size: 0.875rem;
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sn-space-3);
-    margin-top: var(--sn-space-6);
+    margin-top: 0;
   }
-  .button {
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-6) var(--sn-space-8);
+    align-items: start;
+  }
+  @media (min-width: 64rem) {
+    .split {
+      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    }
+  }
+  .ticks {
+    margin: var(--sn-space-5) 0 0;
+    padding-left: var(--sn-space-5);
+    display: grid;
+    gap: var(--sn-space-2);
+    max-width: 56ch;
+  }
+  /* Rows divided by hairlines: the reason on the left, its facts and a link on the right. */
+  .features {
+    list-style: none;
+    margin: var(--sn-space-6) 0 0;
+    padding: 0;
+  }
+  .features li {
+    display: grid;
+    gap: var(--sn-space-1) var(--sn-space-7);
+    padding: var(--sn-space-4) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  }
+  .features li:last-child {
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  }
+  @media (min-width: 48rem) {
+    .features li {
+      grid-template-columns: 16rem minmax(0, 1fr) auto;
+      align-items: baseline;
+    }
+  }
+  .features p {
+    margin: 0;
+    max-width: 62ch;
+    color: var(--sn-text-muted);
+  }
+  .alerts {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .alerts li {
+    display: grid;
+    grid-template-columns: 6.5rem 6.5rem minmax(0, 1fr);
+    gap: var(--sn-space-3);
+    padding: var(--sn-space-3) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-surface));
+  }
+  @media (max-width: 40rem) {
+    .alerts li {
+      grid-template-columns: auto 1fr;
+    }
+    .alerts li > :last-child {
+      grid-column: 1 / -1;
+    }
+  }
+  .sev {
     display: inline-flex;
     align-items: center;
-    min-height: 2.75rem;
-    padding: 0 var(--sn-space-5);
-    border-radius: var(--sn-radius);
-    border: 1px solid var(--sn-border);
-    background: var(--sn-surface);
-    color: var(--sn-text);
-    font-weight: 700;
-    text-decoration: none;
-    transition: background-color var(--sn-motion-fast) var(--sn-ease);
+    gap: var(--sn-space-1);
+    font-weight: 600;
   }
-  .button:hover {
-    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  .sev svg {
+    width: 1rem;
+    height: 1rem;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
   }
-  .primary {
-    border-color: var(--sn-accent);
-    background: var(--sn-accent);
-    color: var(--sn-bg);
+  .critical {
+    fill: var(--sn-sev-critical);
+    stroke: var(--sn-sev-critical);
   }
-  .primary:hover {
-    background: color-mix(in srgb, var(--sn-accent) 88%, var(--sn-text));
+  .high {
+    fill: var(--sn-sev-high);
+    stroke: var(--sn-sev-high);
   }
-  h2 {
-    font-size: 1.728rem;
-    letter-spacing: -0.01em;
+  .medium {
+    fill: var(--sn-sev-medium);
+    stroke: var(--sn-sev-medium);
   }
-  .lead {
-    margin: var(--sn-space-3) 0 var(--sn-space-5);
+  .when {
+    color: var(--sn-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  /* The steps run down one column, each with its code under it. */
+  .steps {
+    list-style: none;
+    counter-reset: step;
+    margin: var(--sn-space-6) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-6);
+    max-width: 52rem;
+  }
+  .steps li {
+    counter-increment: step;
+  }
+  .steps h3::before {
+    content: counter(step) ". ";
+    color: var(--sn-accent);
+  }
+  .steps p {
+    margin: var(--sn-space-2) 0 var(--sn-space-3);
+    color: var(--sn-text-muted);
+  }
+  .docker {
+    margin-top: var(--sn-space-6);
+  }
+  .docker {
+    max-width: 52rem;
+  }
+  .docker summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding: var(--sn-space-3) 0;
+  }
+  .docker p {
+    color: var(--sn-text-muted);
+    max-width: 68ch;
   }
 </style>

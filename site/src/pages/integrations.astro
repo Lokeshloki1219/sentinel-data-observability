@@ -1,0 +1,211 @@
+---
+// Integrations: the overview (WorksWith), then each way in with its code, then warehouses, LLMs and the store.
+// Facts: guides/plain-python, dbt, airflow, ai-providers, postgres-store; reference/settings.
+import Front from "../layouts/Front.astro";
+import WorksWith from "../components/WorksWith.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import { pipInstall } from "../data/install";
+import { integrations } from "../data/integrations";
+
+const description =
+  "Add Sentinel to a Python, dbt or Airflow pipeline. Which warehouses it reads, which LLMs explain incidents, and where results are kept.";
+
+// What each way in turns into, per the guides.
+const becomes: Record<string, string[]> = {
+  python: [
+    "Each stage’s output you pass becomes a stage, in the order you give.",
+    "Each job’s signals become a job, checked against its own history.",
+    "Your own test results become checks.",
+  ],
+  dbt: [
+    "Every model, seed, snapshot and hook becomes a job. A skipped model counts as upstream_failed.",
+    "Every test becomes a check.",
+    "The tables of the models that built are read, read-only, as stages.",
+  ],
+  airflow: [
+    "Every other task of the DAG run becomes a job: failures, upstream_failed, retries, duration.",
+    "Name the task that ran dbt build, and that build is read too.",
+    "Approving a re-run clears a task in that DAG run, so Airflow runs it again.",
+  ],
+};
+
+const warehouses = [
+  ["DuckDB", "warehouse.duckdb", "included", "Opened read-only"],
+  ["Postgres", "postgresql://…", "[postgres]", "A role with SELECT on the models’ schemas"],
+  ["Snowflake", "snowflake://…", "[snowflake]", "A role with USAGE and SELECT. Tested against a fake driver"],
+  ["BigQuery", "bigquery://project", "[bigquery]", "Data Viewer and Job User. Tested against a fake driver"],
+];
+const llmEnv = `# .env, after the openai extra: ${pipInstall("openai")}
+SENTINEL_LLM_PROVIDER=ollama  # or openai, azure, groq, openrouter, vllm
+SENTINEL_LLM_MODEL=llama3.1`;
+const storeEnv = `${pipInstall("postgres")}
+export SENTINEL_DB_URL=postgresql://user:password@host/sentinel`;
+---
+
+<Front title="Sentinel integrations" {description}>
+  <section class="intro" aria-labelledby="page-heading">
+    <h1 id="page-heading">Integrations</h1>
+    <p class="lead">
+      Sentinel runs inside your pipeline as one more step: Python 3.11 or 3.12, MIT licensed, nothing to host. Pick the
+      way in that matches how your pipeline runs today.
+    </p>
+  </section>
+
+  <WorksWith lead={false} />
+
+  {
+    integrations.map((p, i) => (
+      <section class:list={["way", { "sn-band sn-surface": i % 2 === 0 }]} id={p.id} aria-labelledby={`h-${p.id}`}>
+        <div class="split">
+          <div>
+            <h2 id={`h-${p.id}`}>{p.heading}</h2>
+            <p class="lead">{p.note}</p>
+            <h3>What becomes what</h3>
+            <ul>
+              {becomes[p.id].map((b) => (
+                <li>{b}</li>
+              ))}
+            </ul>
+            <p>
+              <a href={p.link.href}>{p.link.text}</a>
+              {p.link.after}
+            </p>
+          </div>
+          <CodeBlock id={`int-${p.id}`} code={p.command} label={p.file} copy={p.copy} />
+        </div>
+      </section>
+    ))
+  }
+
+  <section aria-labelledby="wh-heading">
+    <h2 id="wh-heading">Warehouses it reads dbt models from</h2>
+    <p class="lead">
+      Sentinel only reads. Give it a role that can’t write, and keep a URL with a password in{" "}
+      <code>SENTINEL_WAREHOUSE_URL</code>, not on the command line.
+    </p>
+    <table>
+      <thead>
+        <tr><th scope="col">Warehouse</th><th scope="col"><code>--warehouse</code></th><th scope="col">Extra</th><th scope="col">Access it needs</th></tr>
+      </thead>
+      <tbody>
+        {
+          warehouses.map(([name, url, extra, access]) => (
+            <tr>
+              <th scope="row">{name}</th>
+              <td data-label="--warehouse"><code>{url}</code></td>
+              <td data-label="Extra"><code>{extra}</code></td>
+              <td data-label="Access it needs">{access}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </section>
+
+  <section class="sn-band sn-surface" aria-labelledby="llm-heading">
+    <div class="split">
+      <div>
+        <h2 id="llm-heading">Choose the model that explains incidents</h2>
+        <p class="lead">
+          Claude is the default, and every published score comes from it. Gemini works with a free key for development.
+          Any OpenAI-style API works through one adapter, local models included. Or run without one: the core does the
+          whole loop with rules.
+        </p>
+      </div>
+      <CodeBlock id="llm-env" code={llmEnv} label=".env" />
+    </div>
+  </section>
+
+  <section aria-labelledby="store-heading">
+    <div class="split">
+      <div>
+        <h2 id="store-heading">Where results are kept</h2>
+        <p class="lead">
+          Runs, metrics, incidents, the audit log and contracts go in one DuckDB file by default, written by one process at
+          a time. For several pipelines or Airflow workers on several machines, use Postgres.
+        </p>
+        <p>
+          High and critical incidents can also go to Slack: set <code>SLACK_WEBHOOK_URL</code>.
+        </p>
+      </div>
+      <CodeBlock id="store-env" code={storeEnv} label="Shell" />
+    </div>
+  </section>
+</Front>
+
+<style>
+  .intro {
+    padding-top: var(--sn-space-7);
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-6) var(--sn-space-8);
+    align-items: start;
+  }
+  @media (min-width: 64rem) {
+    .split {
+      grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+    }
+  }
+  h3 {
+    font-size: 1.1rem;
+    margin-top: var(--sn-space-5);
+  }
+  ul {
+    margin: var(--sn-space-2) 0 var(--sn-space-4);
+    padding-left: var(--sn-space-5);
+    display: grid;
+    gap: var(--sn-space-2);
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin-top: var(--sn-space-5);
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: var(--sn-space-3) var(--sn-space-4) var(--sn-space-3) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  thead th {
+    border-top: 0;
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
+  td:last-child {
+    color: var(--sn-text-muted);
+  }
+  /* Phones: each warehouse becomes a short block, every value under its column's name. */
+  @media (max-width: 48rem) {
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    tr,
+    th,
+    td {
+      display: block;
+    }
+    tbody tr {
+      border-top: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+      padding: var(--sn-space-3) 0;
+    }
+    tbody th,
+    tbody td {
+      border: 0;
+      padding: var(--sn-space-1) 0;
+    }
+    td::before {
+      content: attr(data-label);
+      display: block;
+      font-size: 0.8125rem;
+      color: var(--sn-text-muted);
+    }
+  }
+</style>

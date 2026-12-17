@@ -1,0 +1,573 @@
+---
+// The front page's lead chart: NYC 311 requests per day around Hurricane Ida, as the current Sentinel
+// sees them on a replay (src/data/ida-2021.json, made by scripts/ida-data.py). The shaded range is
+// Sentinel's own volume baseline for each day; a day without one had too few earlier days of its kind.
+// Drawn at build time with no script. Text sits in HTML over the SVG, so it keeps its size at every width.
+import ida from "../data/ida-2021.json";
+import { SHAPES, WORDS } from "./severity";
+import CopyButton from "./CopyButton.astro";
+
+type Day = { date: string; requests: number; weekend: boolean; expected?: number; low?: number; high?: number; z?: number; alert?: string; joined?: string };
+const days: Day[] = ida.days;
+
+const [MIN, MAX] = [5000, 17000];
+const STEP = 96 / (days.length - 1);
+const x = (i: number) => 2 + i * STEP;
+const y = (v: number) => ((MAX - v) / (MAX - MIN)) * 100;
+const ticks = [6000, 8000, 10000, 12000, 14000, 16000];
+const n = (v: number) => v.toLocaleString("en-US");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const at = (iso: string) => new Date(`${iso}T12:00:00Z`);
+const short = (iso: string) => `${at(iso).getUTCDate()} ${MONTHS[at(iso).getUTCMonth()]}`;
+const long = (iso: string) => `${WEEKDAYS[at(iso).getUTCDay()]} ${short(iso)}`;
+
+const line = days.map((d, i) => `${i ? "L" : "M"}${x(i).toFixed(2)} ${y(d.requests).toFixed(2)}`).join("");
+const marks = days.flatMap((d, i) => (d.alert ? [{ d, i }] : []));
+const peakAt = days.findIndex((d) => d.alert === "critical");
+const peak = days[peakAt];
+// Sentinel's range as one stepped shape per stretch of days that had a baseline (no seams, no gaps filled).
+const runs: number[][] = [];
+days.forEach((d, i) => {
+  if (d.low === undefined) return;
+  if (i && days[i - 1].low !== undefined) runs[runs.length - 1].push(i);
+  else runs.push([i]);
+});
+const edge = (i: number, v: number) => [`${(x(i) - STEP / 2).toFixed(2)} ${y(v).toFixed(2)}`, `${(x(i) + STEP / 2).toFixed(2)} ${y(v).toFixed(2)}`];
+const bands = runs.map((r) => {
+  const top = r.flatMap((i) => edge(i, days[i].high!));
+  const bottom = [...r].reverse().flatMap((i) => edge(i, days[i].low!).reverse());
+  return `M${[...top, ...bottom].join("L")}Z`;
+});
+const CHECKS: Record<string, string> = { count: "the daily count", mix: "the mix of complaints", rule: "a contract rule" };
+const STORMS: Record<string, string> = { "2021-08-22": "Henri", "2021-09-01": "Ida" };
+const events = ida.alerts.map((a) => ({ ...a, i: days.findIndex((d) => d.date === a.date) }));
+const sundays = days.flatMap((d, i) => (at(d.date).getUTCDay() === 0 ? [{ d, i }] : []));
+const outside = (d: Day) => d.low !== undefined && (d.requests < d.low || d.requests > d.high!);
+const verdict = (d: Day) =>
+  d.joined
+    ? `${WORDS[d.alert!]}: joined the ${short(d.joined)} alert`
+    : d.alert
+    ? `${WORDS[d.alert]}: alert raised`
+    : d.low === undefined
+      ? "Not judged yet"
+      : outside(d)
+        ? "Outside the range, held back a run"
+        : "Within the range";
+---
+
+<figure class="chart" data-ida-chart>
+  <figcaption>
+    <span class="title">NYC 311 service requests per day, 25 Jul – 8 Sep 2021</span>
+    <span class="muted">Real data from <a href="https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2010-to-Present/erm2-nwe9">NYC Open Data</a>, replayed through Sentinel</span>
+  </figcaption>
+  <ul class="legend">
+    <li><svg viewBox="0 0 24 12" aria-hidden="true"><path class="key-line" d="M1 6h22" /></svg>Requests per day</li>
+    <li><svg viewBox="0 0 24 12" aria-hidden="true"><rect class="key-band" x="1" y="1" width="22" height="10" /></svg>Sentinel’s normal range for that day</li>
+    {["critical", "high", "medium"].map((level) => <li><svg viewBox="0 0 16 16" aria-hidden="true"><path class={level} d={SHAPES[level]} /></svg>{WORDS[level]}</li>)}
+  </ul>
+  <div class="frame">
+    <div class="plot">
+      <div class="area">
+        <svg class="fill" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          {ticks.map((t) => <line class="grid" x1="0" x2="100" y1={y(t)} y2={y(t)} />)}
+          {bands.map((d) => <path class="band" d={d} />)}
+          <path class="line" d={line} />
+        </svg>
+        {ticks.map((t) => <span class="tick" aria-hidden="true" style={`top:${y(t)}%`}>{n(t)}</span>)}
+        {
+          marks.map(({ d, i }) => (
+            <svg
+              class="mark"
+              role="img"
+              aria-label={`${long(d.date)}: ${n(d.requests)} requests against ${n(d.expected!)} expected. ${WORDS[d.alert!]}${d.joined ? `, part of the ${short(d.joined)} alert` : ""}.`}
+              viewBox="0 0 16 16"
+              style={`left:${x(i)}%;top:${y(d.requests)}%`}
+            >
+              <path class={d.alert} d={SHAPES[d.alert!]} />
+            </svg>
+          ))
+        }
+      </div>
+    </div>
+    <div class="dates" aria-hidden="true">
+      {sundays.map(({ d, i }) => <span style={`left:${x(i)}%`}>{short(d.date)}</span>)}
+    </div>
+    <div class="events">
+      <span class="events-label" aria-hidden="true">Alerts</span>
+      {
+        events.map((e) => (
+          <span class="event" style={`left:${x(e.i)}%`}>
+            <svg role="img" aria-label={`${long(e.date)}: ${WORDS[e.severity]} alert on ${CHECKS[e.check]}.`} viewBox="0 0 16 16">
+              <path class={e.severity} d={SHAPES[e.severity]} />
+            </svg>
+            {STORMS[e.date] && <span class="storm">{STORMS[e.date]}</span>}
+          </span>
+        ))
+      }
+    </div>
+    <div class="callout" style={`--peak-right:${(100 - x(peakAt)).toFixed(2)}%`}>
+      <p class="head">
+        <span class="sev"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="critical" d={SHAPES.critical} /></svg>Critical</span>
+        <span class="muted">Thursday 2 September 2021</span>
+      </p>
+      <p class="big">{n(peak.requests)} requests <span>against {n(peak.expected!)} expected</span></p>
+      <dl>
+        <div><dt>z-score</dt><dd>{peak.z}</dd></div>
+        <div><dt>Normal range</dt><dd>{n(peak.low!)} – {n(peak.high!)}</dd></div>
+      </dl>
+    </div>
+  </div>
+  <p class="note">
+    Monday 6 Sep (Labor Day) was outside its range too. A medium change must last two runs in a row before
+    Sentinel raises it, and the weekend before stayed inside its weekend range, so the alert came on the
+    second run, 7 Sep. Weekends are compared only with weekends, so their range starts later and runs wider.
+  </p>
+  <p class="note">Run the same replay yourself:</p>
+  <div class="command">
+    <pre id="ida-replay" tabindex="0"><code>sentinel try nyc311 --from 2021-07-25 --to 2021-09-08</code></pre>
+    <CopyButton target="ida-replay" />
+  </div>
+  <details>
+    <summary><span class="show">Show as table</span><span class="hide">Hide table</span></summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Requests per day, as a table">
+      <table>
+        <caption>Requests per day against Sentinel’s normal range for that day.</caption>
+        <thead>
+          <tr><th scope="col">Day</th><th scope="col">Requests</th><th scope="col">Normal range</th><th scope="col">Sentinel</th></tr>
+        </thead>
+        <tbody>
+          {
+            days.map((d) => (
+              <tr>
+                <th scope="row">{long(d.date)}</th>
+                <td>{n(d.requests)}</td>
+                <td>{d.low === undefined ? "None yet" : `${n(d.low)} – ${n(d.high!)}`}</td>
+                <td>{verdict(d)}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+  </details>
+</figure>
+
+<section class="alerts" aria-labelledby="alerts-heading">
+  <h2 id="alerts-heading">The five alerts</h2>
+  <p class="lead">The daily count is one of the things Sentinel watches. Each alert shows what it measured, and none of them changed any data.</p>
+  <!-- From the same replay's incidents: complaint-mix shares are each alert's own baseline and observed values. -->
+  <ol>
+    <li>
+      <span class="sev"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="critical" d={SHAPES.critical} /></svg>Critical</span>
+      <span class="when">Sun 22 Aug</span>
+      <p>The mix of complaints shifted: sewer complaints went from 0.5% of requests to 11.7%. Tropical Storm Henri reached New York that day.</p>
+    </li>
+    <li>
+      <span class="sev"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="high" d={SHAPES.high} /></svg>High</span>
+      <span class="when">Mon 30 Aug</span>
+      <p>About 1% of the day’s requests were closed before they were opened, which breaks a rule in the dataset’s contract.</p>
+    </li>
+    <li>
+      <span class="sev"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="critical" d={SHAPES.critical} /></svg>Critical</span>
+      <span class="when">Wed 1 Sep</span>
+      <p>Sewer complaints went from 1% of requests to 15.7%, the evening Ida reached New York. The count was still inside its range.</p>
+    </li>
+    <li>
+      <span class="sev"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="critical" d={SHAPES.critical} /></svg>Critical</span>
+      <span class="when">Thu 2 Sep</span>
+      <p>15,205 requests against 9,166 expected. The next day, 11,833 requests (high) joined the same alert.</p>
+    </li>
+    <li>
+      <span class="sev"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="medium" d={SHAPES.medium} /></svg>Medium</span>
+      <span class="when">Tue 7 Sep</span>
+      <p>Still 11,499 requests, about 25% above a normal weekday.</p>
+    </li>
+  </ol>
+</section>
+
+<style>
+  .chart {
+    container: chart / inline-size;
+    margin: var(--sn-space-7) 0 0;
+    padding: var(--sn-space-5);
+    background: var(--sn-surface);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-radius: var(--sn-radius);
+  }
+  .muted {
+    color: var(--sn-text-muted);
+  }
+  figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--sn-space-1) var(--sn-space-4);
+  }
+  .title {
+    font-weight: 600;
+    font-size: 1.2rem;
+  }
+  figcaption .muted {
+    font-size: 0.833rem;
+    align-self: center;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sn-space-2) var(--sn-space-5);
+    margin: var(--sn-space-3) 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.833rem;
+    color: var(--sn-text-muted);
+  }
+  .legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sn-space-2);
+  }
+  .legend svg {
+    width: 1.5rem;
+    height: 0.75rem;
+  }
+  .legend li:nth-child(n + 3) svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  /* Shape then word, on the text's baseline so it lines up with the date beside it. */
+  .sev {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .sev svg {
+    width: 1rem;
+    height: 1rem;
+    margin-right: var(--sn-space-2);
+    vertical-align: -0.15em;
+  }
+  .key-line {
+    stroke: var(--sn-chart-1);
+    stroke-width: 2;
+  }
+  .key-band,
+  .band {
+    fill: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  }
+
+  /* The plot's height is fixed, so its space is reserved before anything paints. */
+  .frame {
+    display: grid;
+    margin-top: var(--sn-space-4);
+    padding-left: 3.5rem;
+    font-size: 0.833rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .plot {
+    grid-area: 1 / 1;
+    position: relative;
+    height: 16rem;
+  }
+  /* The drawing area; on wide screens it leaves sky above it for the callout. */
+  .area {
+    position: absolute;
+    inset: 0;
+  }
+  .fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .grid {
+    stroke: color-mix(in srgb, var(--sn-border) 35%, var(--sn-surface));
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+  }
+  .line {
+    fill: none;
+    stroke: var(--sn-chart-1);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .tick {
+    position: absolute;
+    right: calc(100% + var(--sn-space-2));
+    transform: translateY(-50%);
+    color: var(--sn-text-muted);
+    line-height: 1;
+  }
+  .mark {
+    position: absolute;
+    width: 1rem;
+    height: 1rem;
+    margin: -0.5rem 0 0 -0.5rem;
+    overflow: visible;
+  }
+  /* DESIGN.md, Severity: filled shape, one 1.5px stroke in the same colour. */
+  :is(.mark, .legend, .sev) path {
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+  }
+  .critical {
+    fill: var(--sn-sev-critical);
+    stroke: var(--sn-sev-critical);
+  }
+  .high {
+    fill: var(--sn-sev-high);
+    stroke: var(--sn-sev-high);
+  }
+  .medium {
+    fill: var(--sn-sev-medium);
+    stroke: var(--sn-sev-medium);
+  }
+  .dates {
+    grid-area: 2 / 1;
+    position: relative;
+    height: 1.5em;
+    margin-top: var(--sn-space-2);
+    color: var(--sn-text-muted);
+  }
+  .dates span {
+    position: absolute;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  .dates span:nth-child(even) {
+    display: none; /* every other Sunday until there is room */
+  }
+
+  /* Narrow: the callout follows the chart. Wide: it sits in the empty sky left of the peak. */
+  /* Every alert on one row under the dates, with the storms named. Narrow screens use the list below. */
+  .events {
+    grid-area: 3 / 1;
+    position: relative;
+    display: none;
+    height: 2.75rem;
+    margin-top: var(--sn-space-2);
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-surface));
+  }
+  .events-label {
+    position: absolute;
+    right: calc(100% + var(--sn-space-2));
+    top: var(--sn-space-2);
+    color: var(--sn-text-muted);
+  }
+  .event {
+    position: absolute;
+    top: var(--sn-space-2);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transform: translateX(-50%);
+  }
+  .event svg {
+    width: 1rem;
+    height: 1rem;
+    overflow: visible;
+  }
+  .event path {
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+  }
+  .storm {
+    color: var(--sn-text-muted);
+    line-height: 1.4;
+  }
+  .callout {
+    grid-area: 4 / 1;
+    margin: var(--sn-space-4) 0 0 -3.5rem;
+    padding: var(--sn-space-3) var(--sn-space-4);
+    background: var(--sn-surface);
+    border: 1px solid var(--sn-border);
+    border-radius: var(--sn-radius);
+    font-size: 1rem;
+  }
+  .callout p {
+    margin: 0;
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--sn-space-3);
+  }
+  .head .muted {
+    font-size: 0.833rem;
+  }
+  .big {
+    font-size: 1.728rem;
+    font-weight: 600;
+    line-height: 1.2;
+    margin-top: var(--sn-space-1) !important;
+  }
+  .big span {
+    font-size: 1rem;
+    font-weight: 400;
+    color: var(--sn-text-muted);
+  }
+  dl {
+    display: flex;
+    gap: var(--sn-space-6);
+    margin: var(--sn-space-2) 0 0;
+    padding-top: var(--sn-space-2);
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-surface));
+  }
+  dt {
+    font-size: 0.833rem;
+    color: var(--sn-text-muted);
+  }
+  dd {
+    margin: 0;
+    font-weight: 600;
+  }
+  @container chart (min-width: 46rem) {
+    .plot {
+      height: 28rem;
+    }
+    .area {
+      top: 9.25rem;
+    }
+    .events {
+      display: block;
+    }
+    .dates span:nth-child(even) {
+      display: inline;
+    }
+    .callout {
+      grid-area: 1 / 1;
+      align-self: start;
+      justify-self: end;
+      width: 34rem;
+      margin: var(--sn-space-2) calc(var(--peak-right) + 1rem) 0 0;
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12);
+    }
+    :global(:root[data-theme="dark"]) .callout {
+      box-shadow: none; /* DESIGN.md: a hairline only in dark */
+    }
+  }
+
+  .note {
+    max-width: 68ch;
+    margin: var(--sn-space-4) 0 0;
+    font-size: 0.833rem;
+    color: var(--sn-text-muted);
+  }
+  .command {
+    display: flex;
+    gap: var(--sn-space-3);
+    margin-top: var(--sn-space-2);
+  }
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--sn-space-3) var(--sn-space-4);
+    overflow-x: auto;
+    background: var(--sn-bg);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-radius: var(--sn-radius);
+    font-size: 0.833rem;
+  }
+  @media (max-width: 40rem) {
+    .command {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+  details {
+    margin-top: var(--sn-space-4);
+  }
+  summary {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 var(--sn-space-4);
+    font-weight: 600;
+    background: var(--sn-surface);
+    border: 1px solid var(--sn-border);
+    border-radius: var(--sn-radius);
+    cursor: pointer;
+    list-style: none;
+    transition: background-color var(--sn-motion-fast) var(--sn-ease);
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary:hover {
+    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  }
+  details[open] .show,
+  details:not([open]) .hide {
+    display: none;
+  }
+  .scroll {
+    overflow-x: auto;
+    margin-top: var(--sn-space-3);
+  }
+  table {
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  caption {
+    text-align: left;
+    color: var(--sn-text-muted);
+    padding-bottom: var(--sn-space-2);
+  }
+  th,
+  td {
+    text-align: left;
+    padding: var(--sn-space-1) var(--sn-space-4) var(--sn-space-1) 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    white-space: nowrap;
+  }
+  th[scope="row"] {
+    font-weight: 400;
+  }
+  :is(th, td):nth-child(2) {
+    text-align: right;
+  }
+
+  .alerts {
+    margin-top: var(--sn-space-7);
+  }
+  .alerts h2 {
+    font-size: 1.728rem;
+    letter-spacing: -0.01em;
+  }
+  .lead {
+    max-width: 68ch;
+    margin: var(--sn-space-3) 0 var(--sn-space-4);
+  }
+  .alerts ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .alerts li {
+    display: grid;
+    grid-template-columns: 7rem 6rem minmax(0, 68ch);
+    gap: var(--sn-space-1) var(--sn-space-4);
+    align-items: baseline;
+    padding: var(--sn-space-3) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  .alerts li p {
+    margin: 0;
+  }
+  .when {
+    color: var(--sn-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 40rem) {
+    .alerts li {
+      grid-template-columns: auto 1fr;
+    }
+    .alerts li p {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

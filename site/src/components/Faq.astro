@@ -1,0 +1,98 @@
+---
+// Questions a data engineer asks before installing. Every answer is from the docs: security.md,
+// limitations.md, quick-start.md, concepts/six-layers.md, concepts/what-it-detects.md and the guides.
+// Answers are trusted HTML (inline <code> only).
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const faqs = [
+  {
+    q: "Will it change my data?",
+    a: `Not without you. Every fix waits for a person to approve it. The one fix that touches rows, quarantine, moves them only in Sentinel's own store, and can be undone. Sentinel never deletes or moves rows in a dbt warehouse, and reads the warehouse read-only.`,
+  },
+  {
+    q: "Do I need an LLM or an API key?",
+    a: `No. The core runs the whole loop with rules: detection, incidents, approval and the audit log. An LLM adds the written report with ranked causes. Claude is the default; Gemini and any OpenAI-style API, including a local Ollama or vLLM, also work.`,
+  },
+  {
+    q: "What does the LLM see?",
+    a: `The incident's symptoms (which checks failed, against which baseline) and the jobs' signals, such as duration, retries and exit codes. Its answer is treated as untrusted: an action may only name a pipeline stage, and anything else is replaced and logged.`,
+  },
+  {
+    q: "How is this different from dbt tests?",
+    a: `dbt tests check rules you wrote, one at a time. Sentinel takes those results in as checks, and adds what tests can't see: each dataset's own normal range learned from its history, drift in distributions, jobs that pass after too many retries, and one incident that groups related symptoms with a likely cause and a fix to approve.`,
+  },
+  {
+    q: "How much history does it need?",
+    a: `Contract rules work from the first run. Statistical checks start after 5 earlier runs. If you set <code>weekend_baseline_tz</code>, weekends are compared only with weekends, so a weekend day then needs about 3 weeks of runs.`,
+  },
+  {
+    q: "Where are the results kept?",
+    a: `In a DuckDB file in your project by default, which one process writes at a time. For many writers, point it at Postgres. The dashboard listens on your computer only unless you choose to share it.`,
+  },
+  {
+    q: "What doesn't it do yet?",
+    a: `Two actions can run (quarantine and re-run), so most fixes are still yours. Root-cause labels are the weak spot: Claude named the right cause in 27 of 33 labelled reports. Memory of past incidents doesn't help yet.`,
+  },
+];
+---
+
+<section aria-labelledby="faq-heading">
+  <h2 id="faq-heading">Questions before you install</h2>
+  <div class="list">
+    {
+      faqs.map((f) => (
+        <details>
+          <summary>{f.q}</summary>
+          <p set:html={f.a} />
+        </details>
+      ))
+    }
+  </div>
+  <p class="more">
+    The full list is in <a href={`${base}docs/limitations/`}>limitations</a> and <a href={`${base}docs/security/`}>security</a>.
+  </p>
+</section>
+
+<style>
+  .list {
+    margin-top: var(--sn-space-5);
+    max-width: 52rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  details {
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  summary {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sn-space-4);
+    min-height: 2.75rem;
+    align-items: center;
+    padding: var(--sn-space-3) 0;
+    font-weight: 600;
+    font-size: 1.1rem;
+    cursor: pointer;
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary::after {
+    /* plus that turns into a minus: the state, in shape */
+    content: "+";
+    flex: none;
+    font-size: 1.4rem;
+    line-height: 1;
+    color: var(--sn-accent);
+  }
+  details[open] summary::after {
+    content: "\2212";
+  }
+  details p {
+    margin: 0 0 var(--sn-space-4);
+    max-width: 68ch;
+  }
+  .more {
+    margin: var(--sn-space-4) 0 0;
+    color: var(--sn-text-muted);
+  }
+</style>

@@ -8,26 +8,34 @@ them. Change a colour here and in the tokens together, then run:
 node design/check-contrast.mjs   # prints "contrast ok (light, dark)" or names each failing pair
 ```
 
-## Direction: the gauge station
+## Direction: the usual package site, done well
 
-Sentinel watches data the way a river gauging station watches water: it records a level every
-run, knows the normal band for this time of day, and raises a flag with a clear grade when the
-level leaves it. The visual world comes from that station's paperwork, not from a terminal or a
-control room: cool survey-film paper, blue-black ink, one blue recording line, a pale normal band,
-and graded warning marks that are shapes and words before they are colours.
+The site looks like the Python packages data engineers already install: a white page, one blue
+accent, the code in the hero, plain rows of facts, a quiet sticky bar with the version. The bar is
+the craft of Polars, Pydantic and dlt, played straight. (Chosen by the project owner on
+2026-12-15 over two invented worlds, a railway signal box and a run log, after the earlier
+"Control room" and "Blueprint" pages read as AI-made.)
 
-- **Thesis.** The record is the hero. Every page leads with the thing itself (a run's line and its
-  normal band, an incident and its evidence, a command that installs it), never a mood picture,
-  a stat strip or a card grid about it.
-- **Scene.** An on-call data engineer opens Sentinel from a page: at a desk in daylight most of the
-  time, in a dark room at 3 a.m. some of the time. So light is the default (`:root`) and dark
-  follows the system setting or the visitor's toggle; both themes are designed and checked, neither
-  is an automatic flip.
-- **Mode.** The front page persuades; the docs are read; the app is operated. They share one ink,
-  one type family and one spacing rhythm. The front page spends its boldness in one place, the
-  animated pipeline loop; the docs and app spend it on precision and calm.
-- **What it refuses.** The observability-dashboard look (near-black with neon), the SaaS kit (card
-  grids, gradients, eyebrows), and the editorial look (cream, serif, terracotta).
+- **Thesis.** The product is the hero. Every page leads with the thing itself (the call you add,
+  an incident and its evidence, a command that installs it), never a mood picture, a stat strip
+  or a card grid about it.
+- **Scene.** An on-call data engineer reads this at a desk in daylight most of the time, in a dark
+  room at 3 a.m. some of the time. Light is the default (`:root`); dark follows the system setting
+  or the docs' toggle. Both themes are checked.
+- **Pages.** Home, How it works, What it catches, Integrations, Real data, then the docs. Each page
+  answers one question asked before installing; the home page answers each briefly and links on.
+  Home: hero (headline, pitch, `pip install`, Get started, code tabs for Python, dbt and Airflow),
+  the sample incident, six reasons, three faults it catches, the NYC 311 replay, what it works
+  with, getting started, questions. How it works leads with one diagram of an incident traced from
+  the pipeline to your decision, then the six parts as a table.
+- **Bands.** Sections sit on white; some sit on a full-bleed band of `--sn-surface` (the grey of
+  code blocks) between hairlines. No dark bands inside a light page, no glows.
+- **Copy.** Plain statements with their facts. No slogan pairs ("X, not Y" as a headline), no
+  one-line punches, no trailing periods on headings or buttons. The taste skill's copy checker
+  (`copy-lint.mjs --kind software`) passes on every page.
+- **What it refuses.** The observability-dashboard look (near-black with neon), the SaaS kit
+  (gradients, glows, eyebrows, pills), invented worlds that need explaining, and the editorial look
+  (cream, serif, terracotta).
 
 ## Anti-goals (never ship)
 
@@ -37,7 +45,7 @@ Copied from the plan's Global Constraints; both the site and the app hold to the
 - glows
 - floating blobs
 - emoji labels
-- a three-step trio
+- a three-step trio of equal boxes (real steps run down one column)
 - a grid of identical rounded icon cards
 - all-caps labels over headings
 - monospace micro-labels
@@ -56,11 +64,11 @@ only where there is a severity. Values are hex; contrast is WCAG 2.x against `--
 
 | Token | Role | Light | Dark |
 |---|---|---|---|
-| `--sn-bg` | page ground (survey film) | `#f3f6f7` | `#121a21` |
-| `--sn-surface` | panels, cards, code, chart plot | `#ffffff` | `#1a242d` |
-| `--sn-text` | body and headings | `#14212d` (15.1:1; 16.3 on surface) | `#e4eaef` (14.5; 13.0) |
-| `--sn-text-muted` | secondary text, captions, axis ticks | `#4b5966` (6.6; 7.2) | `#9aa7b3` (7.2; 6.4) |
-| `--sn-border` | control edges, table rules, input outlines | `#7a8794` (3.4) | `#64727f` (3.6) |
+| `--sn-bg` | page ground | `#ffffff` | `#121a21` |
+| `--sn-surface` | code blocks, bands, panels, chart plot | `#f5f7f9` | `#1a242d` |
+| `--sn-text` | body and headings | `#14212d` (16.3:1; 15.2 on surface) | `#e4eaef` (14.5; 13.0) |
+| `--sn-text-muted` | secondary text, captions, axis ticks | `#4b5966` (7.2; 6.7) | `#9aa7b3` (7.2; 6.4) |
+| `--sn-border` | control edges, table rules, input outlines | `#7a8794` (3.7; 3.4 on surface) | `#64727f` (3.6) |
 | `--sn-accent` | links, primary buttons, selection, Sentinel's line | `#1f55c0` (6.2) | `#7ea2f2` (7.0) |
 | `--sn-focus` | focus ring | `#173e94` (9.0) | `#a9c1ff` (9.8) |
 
@@ -118,9 +126,13 @@ filter changes the count. A seventh series folds into "Other".
 
 Chart rules (from the `dataviz` method): one y-axis; 2px lines, markers at least 8px; recessive
 grid in the hairline colour; a legend for two or more series and direct labels for up to four;
-a table view or visible values for every chart. The metric chart's anomaly is marked by colour,
-a square (never a severity shape) and a text label, set beside the mark with a surface-coloured halo. Scatter-like charts, where every series touches every other, use slots
-1 to 3 only.
+a table view or visible values for every chart. On the website, alerts on a chart are marked by
+their severity shape and colour, named in the legend, and given an accessible label with the
+measured and expected values. In the web app's metric chart, the anomaly is marked by colour, a
+square (never a severity shape) and a text label, set beside the mark with a surface-coloured
+halo. A normal range is drawn only from Sentinel's own baseline, day by day; where there was none
+yet, nothing is drawn. Scatter-like charts, where every series touches every other, use slots 1
+to 3 only.
 
 ### Validation
 
@@ -155,11 +167,11 @@ which matters when the text is a column name or a run id read at 3 a.m.
   SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace`.
   `--sn-font-display` points at the body stack; headings differ by size and weight, not face.
 - **Scale.** rem, ratio 1.2: 0.833, 1, 1.2, 1.44, 1.728, 2.074rem. The app and docs stay on this
-  fixed scale. Only the front-page headline goes larger: `clamp(2.25rem, 1.6rem + 3vw, 3.5rem)`.
-- **Weights.** 400 body, 700 headings and buttons, 800 for the front-page headline only.
+  fixed scale. Page headlines (h1) use `clamp(2rem, 1.5rem + 2vw, 2.75rem)`; nothing goes larger.
+- **Weights.** 400 body, 600 headings, buttons and labels. Nothing heavier.
   No italics for emphasis in headings; no single accented word in a headline.
-- **Setting.** Body 1rem / 1.6, measure 65–72ch. Headings line-height 1.15, tracking
-  `-0.01em` from 1.728rem up and `-0.02em` on the front-page headline; `text-wrap: balance` on
+- **Setting.** Body 1rem / 1.6, measure 65–72ch. Headings line-height 1.2, tracking
+  `-0.01em`; `text-wrap: balance` on
   headings, `pretty` on paragraphs. More space above a heading than below it.
 - **Case.** Sentence case everywhere: headings, buttons, labels, table headers. No all-caps labels.
 - **Numbers.** `font-variant-numeric: tabular-nums` in tables, axes, timestamps and counts that
@@ -171,10 +183,9 @@ which matters when the text is a column name or a run id read at 3 a.m.
 
 - **Space.** 4px base: `--sn-space-1` 0.25rem, 2 0.5rem, 3 0.75rem, 4 1rem, 5 1.5rem, 6 2rem,
   7 3rem, 8 4rem. Tight inside a group (1–3), clear between groups (5–6), sections apart (7–8).
-- **Radius.** One small radius, `--sn-radius` 0.25rem, on controls, code blocks and panels. Pills
-  only for severity chips (full round).
+- **Radius.** One radius, `--sn-radius` 0.5rem, on controls, code blocks and panels. No pills.
 - **Depth.** Flat by default: a surface sits on the ground by colour and a hairline, not a shadow.
-  The one raised thing is an overlay (menu, the incident card when it slides in):
+  The one raised thing is an overlay (menu, the sample incident card):
   `0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12)` in light, a hairline only in dark.
 - **Layout.** Left-aligned text; one content column with a right rail where there is something to
   put in it (docs table of contents, incident evidence). No card grids as page structure.
@@ -189,15 +200,17 @@ Motion explains a change of state; it never decorates (spec, "Rules for motion a
 - `--sn-ease`: `cubic-bezier(0.16, 1, 0.3, 1)`, a fast start that settles. No bounce, no elastic.
 - Animate `transform`, `opacity` and `clip-path`/stroke-dashoffset only; nothing that moves layout.
 - **Reduced motion.** Under `prefers-reduced-motion: reduce` the tokens set both durations to 0ms,
-  so token-driven transitions become instant; longer pieces (the front-page loop, the chart draw)
-  check the media query themselves and show their final, still state.
+  so token-driven transitions become instant; longer pieces check the media query
+  themselves and show their final, still state.
 - **Order.** Text and layout render first, without JavaScript; animation starts after, inside
   space already reserved, and never shifts what the reader is reading. No page-load choreography
   and no fade-up on every section.
 - **Length.** Anything that runs longer than five seconds has a visible, keyboard-operable pause
   control from the start (WCAG 2.2.2), plays only while on screen, and stops when the tab is
   hidden.
-- **One moment per page.** The front page's loop is its one authored sequence; the docs have none;
+- **One moment per page.** The home hero rises into place once on load (transform and opacity,
+  off under reduced motion), and the sample incident changes state after your choice. Buttons step
+  down 1px when pressed. The How it works drawing is still; the docs have none;
   the app moves only in answer to the user.
 
 ## Components (shared basics)
@@ -215,7 +228,7 @@ Motion explains a change of state; it never decorates (spec, "Rules for motion a
 - **Severity chip.** Shape + word, `--sn-text` on `--sn-surface`, hairline edge. Colour sits in
   the shape only.
 - **Sample data.** Anything showing made-up incidents, rows or metrics carries a visible
-  "Sample data" label in `--sn-text-muted`.
+  "Sample data" label in `--sn-text-muted`. Real data says where it came from instead.
 
 ## Web app components
 
