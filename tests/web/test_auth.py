@@ -194,3 +194,48 @@ def test_key_on_any_page_redirects_or_is_refused(make_client):
     assert "sentinel_session=" in res.headers["set-cookie"]
     bad = client.get("/anything", params={"key": "bad"}, follow_redirects=False)
     assert bad.status_code == 403 and "set-cookie" not in bad.headers
+
+
+def _audit(store_url, accounts, event):
+    store = SentinelStore(store_url)
+    try:
+        accounts.flush_events(store)
+        return [r["detail"] for r in store.get_audit_chain() if event.value in r["detail"]]
+    finally:
+        store.close()
+
+
+def test_successful_sign_in_is_audited_with_the_account_name(make_client, store_url):
+    client = make_client()
+    accounts = client.app.state.accounts
+    accounts.add_user("ana", PW)
+    accounts.flush_events(SentinelStore(":memory:"))
+    assert client.post("/api/sign-in", json={"name": "ana", "password": PW}, headers=POST).status_code == 200
+    (detail,) = _audit(store_url, accounts, AuditEvent.signed_in)
+    assert "ana" in detail
+
+
+def test_a_typed_non_account_name_never_reaches_the_audit_log(make_client, store_url):
+    client = make_client()
+    accounts = client.app.state.accounts
+    accounts.add_user("ana", PW)
+    for typed in ("Hunter2 My Real Password!", "ana"):
+        client.post("/api/sign-in", json={"name": typed, "password": "wrong password!!"}, headers=POST)
+    rows = _audit(store_url, accounts, AuditEvent.sign_in_failed)
+    assert len(rows) == 1 and "Hunter2" not in rows[0] and '"count":2' in rows[0] and "ana" in rows[0]
+
+
+def test_sign_in_floods_stay_bounded(make_client, store_url):
+    client = make_client()
+    accounts = client.app.state.accounts
+    accounts.add_user("ana", PW)
+    accounts.flush_events(SentinelStore(":memory:"))
+    big = client.post("/api/sign-in", json={"name": "x" * 65, "password": "p"}, headers=POST)
+    assert big.status_code == 422 and "xxxx" not in big.text
+    for _ in range(30):
+        accounts.record_sign_in_failure("nobody", "1.2.3.4")
+    with accounts._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    for i in range(7):
+        accounts.record_event(AuditEvent.mode_changed, {"i": i})
+    assert accounts.flush_events(SentinelStore(":memory:"), limit=3) == 3

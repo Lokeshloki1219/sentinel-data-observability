@@ -245,7 +245,26 @@ class Accounts:
         with self._db() as db:
             self._event(db, event, detail)
 
-    def flush_events(self, store) -> int:
+    def record_sign_in_failure(self, name: Optional[str], client: str) -> None:
+        """Queue a failed sign-in. The typed name is kept only when it is an existing account (a
+        password typed into the name box must never reach the permanent audit log), and repeats from
+        one client collapse into a single queued entry with a count, so a flood stays one row."""
+        with self._db() as db:
+            known = name is not None and db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone()
+            row = db.execute(
+                "SELECT id, detail FROM events WHERE event=? AND json_extract(detail, '$.client')=?",
+                (AuditEvent.sign_in_failed.value, client[:64])).fetchone()
+            if row:
+                detail = json.loads(row[1])
+                detail["count"] = detail.get("count", 1) + 1
+                if known and "name" not in detail:
+                    detail["name"] = name
+                db.execute("UPDATE events SET detail=? WHERE id=?", (json.dumps(detail), row[0]))
+            else:
+                detail = {"client": client[:64], "count": 1, **({"name": name} if known else {})}
+                self._event(db, AuditEvent.sign_in_failed, detail)
+
+    def flush_events(self, store, limit: int = 500) -> int:
         from sentinel.governance.audit import log_event
 
         # One row per transaction: an entry is deleted only after it is in the audit log,
@@ -253,7 +272,7 @@ class Accounts:
         db = sqlite3.connect(self.path, isolation_level=None)
         flushed = 0
         try:
-            while True:
+            while flushed < limit:  # a bounded batch: the rest goes with the next decision
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     row = db.execute("SELECT id, event, detail FROM events ORDER BY id LIMIT 1").fetchone()
@@ -267,5 +286,6 @@ class Accounts:
                 if not row:
                     return flushed
                 flushed += 1
+            return flushed
         finally:
             db.close()

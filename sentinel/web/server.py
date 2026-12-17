@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -42,8 +42,8 @@ class WebSettings:
 
 
 class SignIn(BaseModel):
-    name: str
-    password: str
+    name: str = Field(max_length=64)  # a longer name can't be an account, so it never reaches the throttle table
+    password: str = Field(max_length=1024)
 
 
 class NameBody(BaseModel):
@@ -141,13 +141,14 @@ def create_app(settings: WebSettings) -> FastAPI:
         else:
             ok = False
         if not ok:
-            accounts.record_event(AuditEvent.sign_in_failed, {"name": (name or "(invalid)")[:64], "client": client})
+            accounts.record_sign_in_failure(name, client)
             raise HTTPException(401, "Wrong name or password.")
         old = raw_session_id(request)
         if old:
             accounts.end_session(old)
         response = JSONResponse({"name": name})
         set_cookie(response, accounts.new_session(name, "accounts"))
+        accounts.record_event(AuditEvent.signed_in, {"name": name, "client": client})  # name is the account's
         return response
 
     @app.post("/api/sign-out", **private)

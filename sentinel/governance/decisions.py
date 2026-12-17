@@ -105,6 +105,8 @@ def approve(
     """Record the approval and run the action; returns the executor's result dict."""
     with DECISION_LOCK:
         incident = _load(incident_id, operator, expected_status, store)
+        if incident.status not in REJECTABLE:  # an acted or closed incident gets no second fix
+            raise DecisionRefused("This incident is already decided or its fix already ran, so it can't be approved.")
         check = check_approval(incident, action_type, target, store=store, executor=executor)
         if not confirmation_ok(check.gate, incident_id, typed):
             raise DecisionRefused(f"Type {check.phrase} to confirm.")

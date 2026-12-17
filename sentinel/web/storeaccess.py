@@ -6,6 +6,7 @@ the app is open (DuckDB lets one process write a file). Postgres: one long-lived
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from contextlib import contextmanager
 from typing import Iterator
@@ -17,6 +18,12 @@ from sentinel.observability.store import SentinelStore, StoreBusy, is_postgres_u
 # shortcut: one store user at a time per process (DuckDB refuses two configurations of one file in
 # a process), fine for a team's app; revisit if pages feel slow.
 STORE_LOCK = threading.Lock()
+
+try:
+    import psycopg
+    _DROPPED: tuple = (psycopg.OperationalError, psycopg.InterfaceError)
+except ImportError:  # DuckDB-only install
+    _DROPPED = ()
 
 READ_BUSY = {"error": "store busy", "busy": True}
 WRITE_BUSY = {"error": "store busy, nothing changed, try again", "busy": True}
@@ -44,8 +51,7 @@ def _locked(busy: dict) -> Iterator[None]:
 @contextmanager
 def _postgres(app, read_only: bool, busy: dict) -> Iterator[SentinelStore]:
     # shortcut: one long-lived connection per app, shared by every request under the store's own
-    # lock (one worker); pages slow down with many viewers and a dropped connection needs a
-    # restart. Use a small pool if a team reports either.
+    # lock (one worker); pages slow down with many viewers. Use a small pool if a team reports it.
     attr = "read_store" if read_only else "write_store"
     with _locked(busy):
         store = getattr(app.state, attr, None)
@@ -64,7 +70,16 @@ def _postgres(app, read_only: bool, busy: dict) -> Iterator[SentinelStore]:
             finally:
                 empty.close()
         return
-    yield store
+    try:
+        yield store
+    except _DROPPED:
+        # a restart, failover or idle timeout killed the connection: forget it so the next request reconnects
+        with _locked(busy):
+            if getattr(app.state, attr, None) is store:
+                setattr(app.state, attr, None)
+        with contextlib.suppress(Exception):
+            store.close()
+        raise StoreBusy("connection lost") from None
 
 
 @contextmanager

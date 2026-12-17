@@ -250,3 +250,27 @@ def test_undo_with_nothing_executed_is_refused(named, seeded):
     inc, _ = seeded
     r = named.post(f"/api/incidents/{inc.incident_id}/undo", json={"expected_status": inc.status.value})
     assert r.status_code == 409 and "nothing to undo" in r.json()["error"]
+
+
+def test_approve_on_an_acted_incident_is_refused_and_runs_nothing(named, seeded, store_url, monkeypatch):
+    if is_postgres_url(store_url):
+        pytest.skip("Postgres keeps no rows to quarantine, so a first approval can't reach acted")
+    inc, _ = seeded
+    assert _approve(named, inc).status_code == 200
+    before = _resolutions(store_url, inc.incident_id)
+    ran = []
+    monkeypatch.setattr(ActionExecutor, "execute", lambda *a, **k: ran.append(1))
+    r = _approve(named, inc, expected_status="acted", action="rerun_job")
+    assert r.status_code == 409 and "already decided" in r.json()["error"]
+    assert ran == [] and _resolutions(store_url, inc.incident_id) == before
+    assert _status(store_url, inc.incident_id) == "acted"
+
+
+def test_postgres_reconnects_after_a_dropped_connection(app_client, seeded, store_url):
+    if not is_postgres_url(store_url):
+        pytest.skip("only Postgres keeps a long-lived connection")
+    assert app_client.get("/api/incidents").status_code == 200
+    app = app_client.app
+    app.state.read_store.con.close()
+    assert app_client.get("/api/incidents").status_code == 503
+    assert app_client.get("/api/incidents").status_code == 200

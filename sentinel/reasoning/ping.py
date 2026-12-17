@@ -7,10 +7,12 @@ with credentials, so only a category and the HTTP status leave this module.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from sentinel.config import config
+from sentinel.reasoning.openai_reporter import BASE_URLS
 from sentinel.reasoning.reporter import make_reporter
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,10 @@ def key_set() -> bool:
     if provider in _LOCAL:
         return bool(config.LLM_API_KEY)
     own = {"claude": config.ANTHROPIC_API_KEY, "gemini": config.GEMINI_API_KEY}.get(provider, "")
+    if provider == "openai":  # the SDK reads OPENAI_API_KEY itself, but only ever sends it to api.openai.com
+        base = config.LLM_BASE_URL or BASE_URLS["openai"] or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com"
+        if urlsplit(base).hostname == "api.openai.com":
+            own = os.getenv("OPENAI_API_KEY", "")
     return bool(config.LLM_API_KEY or own)
 
 
