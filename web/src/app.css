@@ -251,6 +251,7 @@ time,
   text-decoration-thickness: 2px;
 }
 .bar-status {
+  order: 1; /* wide: after the nav, pushing the theme and sign-out to the right */
   margin-left: auto;
   color: var(--sn-text-muted);
   font-size: 0.833rem;
@@ -258,6 +259,15 @@ time,
 .bar-status [role="status"]:not(:empty) {
   color: var(--sn-text);
   font-weight: 700;
+}
+.bar-menu {
+  display: contents; /* wide: its children sit in the bar itself */
+}
+.bar-toggle {
+  display: none;
+}
+.bar-end {
+  order: 2;
 }
 .bar-user {
   display: flex;
@@ -308,6 +318,7 @@ time,
     display: grid;
     flex: 1;
     grid-template-columns: 21.25rem minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr); /* the panes fill the height and scroll on their own */
     min-height: 0;
   }
   .split-list,
@@ -319,6 +330,38 @@ time,
   }
   .split-back {
     display: none;
+  }
+}
+
+/* Narrow (and 400% zoom): one slim row, the rest behind Menu */
+@media (width < 64rem) {
+  .bar {
+    flex-wrap: wrap;
+    gap: var(--sn-space-1) var(--sn-space-3);
+  }
+  .bar-status {
+    order: 0;
+    min-width: 0;
+  }
+  .bar-toggle {
+    display: inline-flex;
+  }
+  .bar-menu {
+    display: none;
+    flex: 1 0 100%;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sn-space-3);
+    padding-block: var(--sn-space-2);
+  }
+  .bar-menu[data-open] {
+    display: flex;
+  }
+  .bar ul {
+    flex-direction: column;
+  }
+  .bar-end {
+    order: 0;
   }
 }
 

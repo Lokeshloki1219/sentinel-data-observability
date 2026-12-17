@@ -62,6 +62,19 @@ describe("Shell", () => {
     expect(screen.getByTestId("where")).toHaveTextContent(/^\/audit$/);
   });
 
+  it("has a Menu button that opens and closes the bar's contents, and closes it on navigation", async () => {
+    renderAt("/");
+    const user = userEvent.setup();
+    const menu = screen.getByRole("button", { name: "Menu" });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    expect(menu).toHaveAttribute("aria-controls", "bar-menu");
+    await user.click(menu);
+    expect(menu).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById("bar-menu")).toHaveAttribute("data-open");
+    await user.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Audit" }));
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("toggles the theme with a pressed button and remembers it", async () => {
     document.documentElement.dataset.theme = "light";
     renderAt("/");

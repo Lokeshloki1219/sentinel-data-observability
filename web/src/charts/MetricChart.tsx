@@ -62,7 +62,7 @@ export function MetricChart({ series, title }: { series: Series; title: string }
         </table>
         </>
       ) : (
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-labelledby={id} className="chart-svg">
+        <svg viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} aria-labelledby={id} className="chart-svg">
           <title id={id}>{`${title} over ${points.length} runs${anomaly ? `; anomaly ${String(anomaly.value)}` : ""}`}</title>
           {band && <rect className="chart-band" x={L} width={W - L - R} y={Math.min(bandTop, bandBottom)} height={Math.abs(bandBottom - bandTop)} />}
           {band && <text className="chart-note" x={W - R - 4} y={Math.min(bandTop, bandBottom) + 12} textAnchor="end">Expected range</text>}
@@ -80,7 +80,7 @@ export function MetricChart({ series, title }: { series: Series; title: string }
               {anomaly?.run_id === p.run_id ? (
                 <g data-anomaly="">
                   <polygon className="chart-anomaly" points={`${p.cx},${p.cy - 8} ${p.cx + 8},${p.cy} ${p.cx},${p.cy + 8} ${p.cx - 8},${p.cy}`} />
-                  <text className="chart-label" x={p.cx} y={p.cy < T + 28 ? p.cy + 24 : p.cy - 14} textAnchor="end">{`Anomaly: ${String(anomaly.value)}`}</text>
+                  <text className="chart-label" x={p.cx} y={p.cy < T + 28 ? p.cy + 24 : p.cy - 14} textAnchor={p.cx < W / 2 ? "start" : "end"}>{`Anomaly: ${String(anomaly.value)}`}</text>
                 </g>
               ) : p.in_baseline ? (
                 <circle className="chart-dot" cx={p.cx} cy={p.cy} r="4" />

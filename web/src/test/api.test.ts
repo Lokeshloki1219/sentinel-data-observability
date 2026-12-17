@@ -87,4 +87,18 @@ describe("api", () => {
       status: 0, error: "Could not reach Sentinel. Check that it is running, then try again.",
     });
   });
+
+  it("gives up on a request that never settles, with a plain sentence", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", vi.fn((_: string, init?: RequestInit) => new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      })));
+      const result = api("/api/me", { method: "POST", body: {} }).catch((e: ApiError) => e);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await result).toMatchObject({ status: 0, error: "Sentinel took too long to answer." });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

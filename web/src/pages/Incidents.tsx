@@ -243,13 +243,13 @@ export function Incidents() {
         />
       </div>
       {h && (
-        <dl className="figures" role="group" aria-label="Figures">
+        <div role="group" aria-label="Figures"><dl className="figures">
           <div><dt>Needs attention</dt><dd className="num">{h.needs_attention}</dd></div>
           <div><dt>Critical</dt><dd className="num">{h.critical}</dd></div>
           <div><dt>Confirming</dt><dd className="num">{h.confirming}</dd></div>
           <div><dt>Runs</dt><dd className="num">{h.runs}</dd></div>
           <div><dt>Audit</dt><dd>{h.audit_intact ? "Intact" : "Broken"}</dd></div>
-        </dl>
+        </dl></div>
       )}
       {reply && reply.elsewhere > 0 && <p className="hint">{reply.elsewhere} need attention in other datasets.</p>}
       {dataset && <ContractPanel dataset={dataset} changes={changes} />}

@@ -38,6 +38,20 @@ describe("MetricChart", () => {
     expect(screen.getByText(/Anomaly: 20/)).toBeInTheDocument();
   });
 
+  it("keeps the anomaly label inside the plot: first point reads rightward, last leftward", () => {
+    const first = series({ anomaly: { run_id: "r1", value: 100 } });
+    const { container, rerender } = render(<MetricChart title="row_count" series={first} />);
+    expect(container.querySelector("[data-anomaly] text")!.getAttribute("text-anchor")).toBe("start");
+    rerender(<MetricChart title="row_count" series={series()} />);
+    expect(container.querySelector("[data-anomaly] text")!.getAttribute("text-anchor")).toBe("end");
+  });
+
+  it("puts the chart in the tab order, and the table toggle before it", () => {
+    const { container } = render(<MetricChart title="row_count" series={series()} />);
+    expect(container.querySelector("svg")!.getAttribute("tabindex")).toBe("0");
+    expect(screen.getByRole("button", { name: "Show as table" })).toBeVisible();
+  });
+
   it("says when the baseline is still forming", () => {
     render(<MetricChart title="row_count" series={series({ forming: { have: 3, need: 7 } })} />);
     expect(screen.getByText("Baseline forming: 3 of 7 runs")).toBeInTheDocument();

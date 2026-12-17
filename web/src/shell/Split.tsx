@@ -7,8 +7,8 @@ export function Split({ list, incident }: { list: ReactNode; incident: ReactNode
   const { search } = useLocation();
   return (
     <div className="split" data-selected={id === undefined ? undefined : ""}>
-      <section className="split-list" aria-label="Incidents">{list}</section>
-      <section className="split-incident" aria-label="Incident">
+      <section className="split-list" aria-label="Incidents" tabIndex={0}>{list}</section>
+      <section className="split-incident" aria-label="Incident" tabIndex={0}>
         <Link className="split-back" to={{ pathname: "/", search }}>Back to incidents</Link>
         {incident}
       </section>

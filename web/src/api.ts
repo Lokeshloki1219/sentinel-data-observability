@@ -20,12 +20,28 @@ export class ApiError extends Error {
   }
 }
 
+const TIMEOUT_MS = 20_000;
+
 export async function api<T>(path: string, init: { method?: "GET" | "POST"; body?: unknown } = {}): Promise<T> {
   const headers: Record<string, string> = { "X-Sentinel": "1" };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), TIMEOUT_MS); // also covers a body that never finishes
+  try {
+    return await request<T>(path, init, headers, abort.signal);
+  } catch (e) {
+    if (abort.signal.aborted) throw new ApiError(0, { error: "Sentinel took too long to answer." });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request<T>(path: string, init: { method?: "GET" | "POST"; body?: unknown }, headers: Record<string, string>, signal: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
+      signal,
       method: init.method ?? "GET",
       credentials: "same-origin",
       headers,

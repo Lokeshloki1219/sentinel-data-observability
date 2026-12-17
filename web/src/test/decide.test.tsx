@@ -45,7 +45,8 @@ function renderAt(d: unknown, r: typeof replies = {}) {
     if (init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
       const kind = path.split("/").pop()!;
-      reply = await (replies[kind]?.() ?? [200, kind === "name" ? { name: "ana" } : { ...summary("open"), result: { success: true } }]);
+      const hung = new Promise<Reply>((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+      reply = await Promise.race([hung, replies[kind]?.() ?? [200, kind === "name" ? { name: "ana" } : { ...summary("open"), result: { success: true } }]]);
     } else {
       const d = path.startsWith("/api/incidents/") ? await (typeof current === "function" ? current(decodeURIComponent(path.slice(15))) : current) : null;
       reply = [200, path === "/api/me" ? { name: "ana", mode: "accounts" }
@@ -269,6 +270,23 @@ describe("DecisionPanel", () => {
     fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
     expect(await within(s).findByText(said)).toBeInTheDocument();
     expect(within(s).queryByText(/nothing changed/)).toBeNull();
+    expect(within(s).getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(within(s).getByRole("button", { name: "Rerun load" })).toBeDisabled();
+  });
+
+  it("a decision that never gets an answer ends as an unknown outcome with Reload, never 'nothing changed'", async () => {
+    renderAt(detail(), { approve: () => new Promise<Reply>(() => {}) });
+    const s = await previewRerun();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
+      expect(await within(s).findByText("Applying the fix…")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await within(s).findByText("Sentinel took too long to answer. Reload the incident to see where it stands.")).toBeInTheDocument();
+    expect(within(s).queryByText(/nothing changed/i)).toBeNull();
     expect(within(s).getByRole("button", { name: "Reload" })).toBeInTheDocument();
     expect(within(s).getByRole("button", { name: "Rerun load" })).toBeDisabled();
   });

@@ -42,9 +42,11 @@ export function Shell() {
   const [problem, setProblem] = useState("");
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [changes, setChanges] = useState(0);
+  const [menu, setMenu] = useState(false); // below 64rem the bar keeps the name and a Menu button; the rest opens under it
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const { updatedAt, busy } = usePoll(() => setChanges((n) => n + 1));
 
+  useEffect(() => setMenu(false), [pathname]);
   useEffect(() => {
     api<Me>("/api/me").then(setMe, (e: ApiError) => setProblem(e.error));
   }, []);
@@ -89,24 +91,6 @@ export function Shell() {
       <a className="skip-link" href="#main">Skip to content</a>
       <header className="bar">
         <Link className="wordmark" to={{ pathname: "/", search: keep }}>Sentinel</Link>
-        <div className="bar-picker">
-          <label htmlFor="dataset">Dataset</label>
-          <select id="dataset" className="input" value={dataset} onChange={(e) => chooseDataset(e.target.value)}>
-            <option value="">All datasets</option>
-            {names.map((name) => <option key={name} value={name}>{name}</option>)}
-          </select>
-        </div>
-        <nav aria-label="Main">
-          <ul>
-            {PAGES.map(([to, label]) => (
-              <li key={to}>
-                <Link to={{ pathname: to, search: keep }} aria-current={isCurrent(to, pathname) ? "page" : undefined}>
-                  {label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </nav>
         <div className="bar-status">
           <span role="status">{busy ? "Store busy, trying again shortly" : ""}</span>
           {!busy && updatedAt && (
@@ -115,10 +99,33 @@ export function Shell() {
             </time>
           )}
         </div>
-        <button type="button" className="button" aria-pressed={dark} onClick={toggleTheme}>Dark theme</button>
-        <div className="bar-user">
-          {me?.name && <span><span className="visually-hidden">Signed in as </span>{me.name}</span>}
-          <button type="button" className="button" onClick={signOut}>Sign out</button>
+        <button type="button" className="button bar-toggle" aria-expanded={menu} aria-controls="bar-menu" onClick={() => setMenu(!menu)}>
+          Menu
+        </button>
+        <div id="bar-menu" className="bar-menu" data-open={menu ? "" : undefined}>
+          <div className="bar-picker">
+            <label htmlFor="dataset">Dataset</label>
+            <select id="dataset" className="input" value={dataset} onChange={(e) => chooseDataset(e.target.value)}>
+              <option value="">All datasets</option>
+              {names.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </div>
+          <nav aria-label="Main">
+            <ul>
+              {PAGES.map(([to, label]) => (
+                <li key={to}>
+                  <Link to={{ pathname: to, search: keep }} aria-current={isCurrent(to, pathname) ? "page" : undefined}>
+                    {label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <button type="button" className="button bar-end" aria-pressed={dark} onClick={toggleTheme}>Dark theme</button>
+          <div className="bar-user bar-end">
+            {me?.name && <span><span className="visually-hidden">Signed in as </span>{me.name}</span>}
+            <button type="button" className="button" onClick={signOut}>Sign out</button>
+          </div>
         </div>
       </header>
       <main id="main" tabIndex={-1}>
