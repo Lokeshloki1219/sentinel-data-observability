@@ -69,6 +69,11 @@ build-backend = "hatchling.build"
 packages = ["sentinel"]  # evaluation/, scripts/ and tests/ stay in the repository
 artifacts = ["sentinel/web/static/**"]  # built by `npm run build` in web/, gitignored, so listed here
 
+[tool.hatch.build.targets.sdist]
+# pip builds the wheel from the sdist, so it must carry the built screens too
+include = ["sentinel", "README.md", "LICENSE"]
+artifacts = ["sentinel/web/static/**"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py311"

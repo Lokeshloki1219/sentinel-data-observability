@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { test, expect } from "@playwright/test";
 import { BASE } from "./helpers";
 
-const PIP = 'pip install "sentinel-observability @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"';
+const PIP = 'pip install "sentinel-observability"';
 const INSTALL_COMMANDS = [
   PIP,
   "git clone https://github.com/Lokeshloki1219/sentinel-data-observability",

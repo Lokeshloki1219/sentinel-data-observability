@@ -5,10 +5,10 @@ description: Install Sentinel, run it on a public sample, then point it at your 
 
 Sentinel needs Python 3.11 or 3.12.
 
-Sentinel isn't on PyPI yet, so install it from this repository:
+Install it from PyPI:
 
 ```bash
-pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
+pip install "sentinel-observability[all]"
 ```
 
 The `all` extra adds incident memory, Claude reports and the dashboard. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
