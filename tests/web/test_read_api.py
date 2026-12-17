@@ -445,11 +445,11 @@ def test_a_writing_report_says_when_it_stops_waiting(app_client, seeded, store_u
 def test_provider_configured_follows_the_key_rule_of_the_ai_settings_page(monkeypatch, provider, key, own, expected):
     from sentinel.reasoning import ping
     from sentinel.web import api_read
-    for config in {id(c): c for c in (ping.config, api_read.config)}.values():  # other tests may reload the module
-        monkeypatch.setattr(config, "LLM_PROVIDER", provider)
-        monkeypatch.setattr(config, "LLM_API_KEY", key)
-        monkeypatch.setattr(config, "ANTHROPIC_API_KEY", own)
-        monkeypatch.setattr(config, "GEMINI_API_KEY", own)
+    for cfg in {id(c): c for c in (ping.config, api_read.config)}.values():  # other tests may reload the module
+        monkeypatch.setattr(cfg, "LLM_PROVIDER", provider)
+        monkeypatch.setattr(cfg, "LLM_API_KEY", key)
+        monkeypatch.setattr(cfg, "ANTHROPIC_API_KEY", own)
+        monkeypatch.setattr(cfg, "GEMINI_API_KEY", own)
     monkeypatch.setattr("sentinel.reasoning.reporter.make_reporter", lambda: object())  # the SDK is not what is tested
     api_read.provider_configured.cache_clear()
     try:
