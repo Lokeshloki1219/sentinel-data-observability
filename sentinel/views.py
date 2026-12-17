@@ -305,8 +305,11 @@ def health(store, dataset: str, stage: Optional[str]) -> Dict[str, Any]:
     metrics = []
     if stage:
         flagged: Dict[str, str] = {}  # runs that raised an incident at this stage, by worst severity
+        raised: Dict[str, set] = {}  # ...and the metrics that were flagged in each
         for inc in store.list_incidents(500):
             for a in inc.anomalies:
+                if a.stage == stage:
+                    raised.setdefault(a.run_id, set()).add(a.metric)
                 if a.stage == stage and SEVERITY_RANK[a.severity_hint.value] < SEVERITY_RANK.get(
                         flagged.get(a.run_id), 9):
                     flagged[a.run_id] = a.severity_hint.value
@@ -314,7 +317,8 @@ def health(store, dataset: str, stage: Optional[str]) -> Dict[str, Any]:
         for m in reversed(store.get_recent_metrics(dataset, stage, n=60, with_replaced=True)):
             metrics.append({"run_id": m.run_id, "at": m.ts_run, "row_count": m.row_count,
                             "freshness_minutes": m.freshness_minutes, "null_rate": m.null_rate,
-                            "incident_severity": flagged.get(m.run_id)})
+                            "incident_severity": flagged.get(m.run_id),
+                            "flagged_metrics": sorted(raised.get(m.run_id, ()))})
     jobs = [{"run_id": r, "period_end": pe, "attempt": att, "job": s.job_name, "status": s.status.value,
              "duration_seconds": s.duration_seconds} for r, pe, att, s in store.get_recent_ops(dataset, 60)]
     checks = store.get_recent_checks(dataset, 60)

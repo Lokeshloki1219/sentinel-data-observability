@@ -45,7 +45,7 @@ export function AiSettings() {
           <div><dt>Provider</dt><dd>{data.provider}</dd></div>
           <div><dt>Model</dt><dd>{data.model || "Not set"}</dd></div>
           <div><dt>Address</dt><dd>{data.base_url || "The provider's own"}</dd></div>
-          <div><dt>Key</dt><dd><Mark kind={data.key_set ? "ok" : "bad"}>{`Key set: ${data.key_set ? "yes" : "no"}`}</Mark></dd></div>
+          <div><dt>Key</dt><dd><Mark kind={data.key_set ? "ok" : "warn"}>{`Key set: ${data.key_set ? "yes" : "no"}`}</Mark></dd></div>
         </dl>
       )}
       <p><button type="button" className="button" disabled={testing || !data} onClick={test}>{testing ? "Testing…" : "Test connection"}</button></p>

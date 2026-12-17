@@ -1,15 +1,25 @@
 import { useState } from "react";
 import { MetricChart, type Series } from "../charts/MetricChart";
 import { useTitle } from "../shell/Shell";
-import { Mark } from "./marks";
+import { Mark, TableScroll } from "./marks";
 import { usePageDataset, useRead } from "./useRead";
 
-type Metric = { run_id: string; at: string; row_count: number | null; freshness_minutes: number | null; null_rate: number | null; incident_severity: string | null };
+type Metric = { run_id: string; at: string; row_count: number | null; freshness_minutes: number | null; null_rate: Record<string, number | null> | null; incident_severity: string | null; flagged_metrics: string[] };
 type Job = { run_id: string; period_end: string; attempt: number; job: string; status: string; duration_seconds: number | null };
 type Test = { test: string; model: string; pass: number; warn: number; fail: number; error: number; last_failure: string };
 type Reply = { stages: string[]; stage: string | null; metrics: Metric[]; jobs: Job[]; tests: Test[]; test_runs: number };
 
-const MEASURES = [["row_count", "Row count"], ["freshness_minutes", "Freshness (minutes)"], ["null_rate", "Null rate"]] as const;
+/** One chart per number: the row count, the freshness, and one null rate per column. A point is flagged only when that metric was. */
+function measures(metrics: Metric[]): { title: string; rows: { run_id: string; at: string; value: number | null; flagged: boolean }[] }[] {
+  const row = (m: Metric, value: number | null | undefined, metric: string) =>
+    ({ run_id: m.run_id, at: m.at, value: value ?? null, flagged: (m.flagged_metrics ?? []).includes(metric) });
+  const columns = [...new Set(metrics.flatMap((m) => Object.keys(m.null_rate ?? {})))].sort();
+  return [
+    { title: "Row count", rows: metrics.map((m) => row(m, m.row_count, "row_count")) },
+    { title: "Freshness (minutes)", rows: metrics.map((m) => row(m, m.freshness_minutes, "freshness_minutes")) },
+    ...columns.map((c) => ({ title: `Null rate · ${c}`, rows: metrics.map((m) => row(m, m.null_rate?.[c], `null_rate.${c}`)) })),
+  ];
+}
 
 /** Every attempt is a point, so a repeated run id gets a number to stay unique. */
 function unique(ids: string[]): string[] {
@@ -71,12 +81,9 @@ export function Health() {
               <h2 id="h-metrics">{`Measures at ${data.stage}`}</h2>
               {data.metrics.length === 0 && <p>No measures recorded for this stage yet.</p>}
               <div className="charts">
-                {data.metrics.length > 0 && MEASURES.map(([key, title]) => {
-                  const rows = data.metrics.map((m) => ({ run_id: m.run_id, at: m.at, value: m[key], flagged: !!m.incident_severity }));
-                  return rows.some((r) => r.value !== null)
-                    ? <MetricChart key={key} title={title} series={series(rows)} />
-                    : <p key={key} className="hint">{`${title}: no values recorded at this stage.`}</p>;
-                })}
+                {measures(data.metrics).map(({ title, rows }) => rows.some((r) => r.value !== null)
+                  ? <MetricChart key={title} title={title} series={series(rows)} />
+                  : <p key={title} className="hint">{`${title}: no values recorded at this stage.`}</p>)}
               </div>
             </section>
           )}
@@ -106,7 +113,7 @@ export function Health() {
                   <Mark kind="bad">{`${total("fail") + total("error")} failed`}</Mark>
                   <span className="hint">{`over the last ${data.test_runs} runs`}</span>
                 </p>
-                <table className="chart-table">
+                <TableScroll label="External checks by test"><table className="chart-table">
                   <thead><tr><th scope="col">Check</th><th scope="col">Model</th><th scope="col">Passed</th><th scope="col">Warned</th><th scope="col">Failed</th><th scope="col">Last problem</th></tr></thead>
                   <tbody>
                     {data.tests.map((t) => (
@@ -116,7 +123,7 @@ export function Health() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></TableScroll>
               </>
             )}
           </section>

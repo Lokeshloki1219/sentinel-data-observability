@@ -26,8 +26,8 @@ const status = () => within(screen.getByRole("main")).findByRole("status");
 const HEALTH = {
   stages: ["load", "clean"], stage: "load", tz: null,
   metrics: [
-    { run_id: "r1", at: at(1), row_count: 100, freshness_minutes: 5, null_rate: 0.01, incident_severity: null },
-    { run_id: "r2", at: at(2), row_count: 20, freshness_minutes: 6, null_rate: 0.02, incident_severity: "high" },
+    { run_id: "r1", at: at(1), row_count: 100, freshness_minutes: 5, null_rate: { amount: 0.01, id: 0 }, incident_severity: null, flagged_metrics: [] },
+    { run_id: "r2", at: at(2), row_count: 20, freshness_minutes: 6, null_rate: { amount: 0.02, id: 0 }, incident_severity: "high", flagged_metrics: ["row_count"] },
   ],
   jobs: [
     { run_id: "r1", period_end: at(1), attempt: 1, job: "load", status: "success", duration_seconds: 30 },
@@ -42,11 +42,15 @@ describe("Health page", () => {
   it("draws a chart per metric, one for job durations and the external checks strip", async () => {
     go("/health?dataset=orders", { "/api/health": [200, HEALTH] });
     expect(await screen.findByRole("heading", { level: 1, name: "Health" })).toBeInTheDocument();
-    for (const m of ["Row count", "Freshness (minutes)", "Null rate"]) {
+    for (const m of ["Row count", "Freshness (minutes)", "Null rate · amount", "Null rate · id"]) {
       expect(await screen.findByText(m, { selector: "strong" })).toBeInTheDocument();
     }
     expect(screen.getByText("Duration of load (seconds)", { selector: "strong" })).toBeInTheDocument();
-    expect(screen.getAllByRole("figure")).toHaveLength(4);
+    expect(screen.getAllByRole("figure")).toHaveLength(5);
+    // only the metric that was flagged gets the anomaly mark, and no label shows an object or an infinity
+    const figures = screen.getAllByRole("figure");
+    expect(figures.filter((f) => f.querySelector("[data-anomaly]")).map((f) => f.querySelector("strong")!.textContent)).toEqual(["Row count"]);
+    expect(document.body.textContent).not.toMatch(/object Object|Infinity/);
     const strip = screen.getByRole("region", { name: "External checks" });
     expect(within(strip).getByText(/7 passed/)).toBeInTheDocument();
     expect(within(strip).getByText(/1 failed/)).toBeInTheDocument();
@@ -73,7 +77,7 @@ const FLOW = {
     { id: "publish", label: "Publish", status: "data_error", badges: ["volume: row_count"], correlated_from: "clean" },
   ],
   incidents: [{ id: "abcd1234-0000", short_id: "abcd1234", dataset: "orders", severity: "high", stage: "clean", status: "open",
-    needs_attention: true, headline: "Clean failed", created_at: at(2), last_decision: null }],
+    needs_attention: true, headline: "Clean failed", created_at: at(2), detected_at: at(2), last_decision: null }],
 };
 const FAULT_LIST = [{ key: "none", label: "None (clean run)" }, { key: "row_drop", label: "row_drop (data: volume)" }];
 const RUNS = [{ run_id: "r2", period_end: at(2), attempt: 1, superseded: false }, { run_id: "r1", period_end: at(1), attempt: 1, superseded: false }];
@@ -181,6 +185,12 @@ describe("Audit page", () => {
     await waitFor(() => expect(f.mock.calls.some((c) => String(c[0]).includes("actor=operator"))).toBe(true));
   });
 
+  it("labels each Show summary with its event and time, and scrolls the table inside a region", async () => {
+    go("/audit", { "/api/audit": [200, { rows: ROWS, fetched: 2, events: [] }] });
+    expect(await screen.findByRole("region", { name: "Audit entries" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getAllByText("Show").every((el) => /^Show detail for \S+ at /.test(el.getAttribute("aria-label")!))).toBe(true);
+  });
+
   it("verifies the chain and shows the result in words", async () => {
     go("/audit", { "/api/audit": [200, { rows: ROWS, fetched: 2, events: [] }], "/api/audit/verify": [200, VERIFY] });
     await userEvent.click(await screen.findByRole("button", { name: "Verify the chain" }));
@@ -228,6 +238,7 @@ describe("AI settings page", () => {
   it("shows no as well", async () => {
     go("/settings/ai", { "/api/settings/ai": [200, { ...AI, key_set: false }] });
     expect(await screen.findByText("Key set: no")).toBeInTheDocument();
+    expect(document.querySelector(".mark-warn")).not.toBeNull(); // missing is a warning, not critical
   });
 
   it.each([

@@ -153,13 +153,13 @@ def run(args: list[str]) -> int:
     base = ns.public_url.rstrip("/") if ns.public_url else f"{'https' if ns.cert else 'http'}://{host_part}:{ns.port}"
     if accounts.mode() == "link":
         link = f"{base}/?key={accounts.new_link_key()}"
-        print("Mode: private link")
-        print(f"Open {link}")
+        print("Mode: private link", flush=True)
+        print(f"Open {link}", flush=True)
         if local and not os.path.exists("/.dockerenv"):
             webbrowser.open(link)
     else:
-        print("Mode: accounts")
-        print(f"Sign in at {base}/")
+        print("Mode: accounts", flush=True)
+        print(f"Sign in at {base}/", flush=True)
     import uvicorn
 
     extra: dict = {"proxy_headers": True, "forwarded_allow_ips": "127.0.0.1"} if ns.public_url else {}

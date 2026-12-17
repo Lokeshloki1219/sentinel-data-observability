@@ -34,7 +34,7 @@ describe("MetricChart", () => {
 
   it("marks the anomaly with a shape and a text label", () => {
     const { container } = render(<MetricChart title="row_count" series={series()} />);
-    expect(container.querySelector("[data-anomaly] polygon")).not.toBeNull();
+    expect(container.querySelector("[data-anomaly] rect")).not.toBeNull();
     expect(screen.getByText(/Anomaly: 20/)).toBeInTheDocument();
   });
 

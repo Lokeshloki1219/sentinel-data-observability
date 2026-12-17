@@ -85,12 +85,13 @@ def utc(x: Any) -> Any:
 @functools.cache
 def provider_configured() -> bool:
     """Whether a report writer can be built: the check ``--llm`` makes (builds a client, calls nothing)."""
+    from sentinel.reasoning.ping import _LOCAL, key_set
     try:
         from sentinel.reasoning.reporter import make_reporter
         make_reporter()
-        return True
-    except Exception:  # SDK missing, no key, unknown provider
+    except Exception:  # SDK missing or unknown provider
         return False
+    return config.LLM_PROVIDER in _LOCAL or key_set()  # the AI settings page's key rule: a client builds without a key
 
 
 def _split(value: Optional[str]) -> set[str]:
@@ -132,7 +133,8 @@ def _row(i: Incident, back: Optional[datetime] = None) -> dict:
     r = i.resolution
     return {"id": i.incident_id, "short_id": i.incident_id[:8], "dataset": i.dataset, "severity": severity(i),
             "stage": i.stage, "status": i.status.value, "needs_attention": needs_attention(i),
-            "headline": headline(i), "created_at": i.created_at, "resurfaced_at": back, "sentence": sentence(i),
+            "headline": headline(i), "created_at": i.created_at,
+            "detected_at": detected_at(i), "resurfaced_at": back, "sentence": sentence(i),
             "last_decision": r and {"decision": r.decision.value, "reason": r.reason.value,
                                     "by": r.decided_by, "at": r.decided_at}}
 
@@ -140,7 +142,7 @@ def _row(i: Incident, back: Optional[datetime] = None) -> dict:
 def _order(incidents: list[Incident]) -> list[Incident]:
     """Needs attention first, then by severity, then newest."""
     return sorted(incidents, key=lambda i: (not needs_attention(i), SEVERITY_RANK.get(severity(i), 9),
-                                            -to_utc(i.created_at).timestamp()))
+                                            -to_utc(detected_at(i)).timestamp()))
 
 
 @router.get("/changes")

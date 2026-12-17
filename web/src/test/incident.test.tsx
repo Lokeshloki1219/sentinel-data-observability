@@ -54,6 +54,7 @@ describe("Incident page", () => {
     expect(within(pane()).getByText("abcd1234")).toBeInTheDocument();
     expect(h1).toHaveTextContent("Row count on load is outside its normal range");
     expect(within(pane()).getByText("Open")).toBeInTheDocument();
+    expect(within(pane()).getByText("High")).toBeInTheDocument(); // the severity: a shape and a word
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 

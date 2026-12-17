@@ -129,6 +129,7 @@ time,
 .button[aria-pressed="true"] {
   background: var(--tint);
   border-color: var(--sn-accent);
+  box-shadow: inset 0 -2px 0 var(--sn-accent); /* a bar as well as a colour */
 }
 .button-primary {
   background: var(--sn-accent);
@@ -551,7 +552,8 @@ time,
 }
 .inc-head h1:focus-visible {
   outline: 2px solid var(--sn-focus);
-  outline-offset: 2px;
+  outline-offset: 0;
+  border-radius: var(--sn-radius);
 }
 .inc-id {
   font-family: var(--sn-font-mono);
@@ -589,11 +591,38 @@ time,
   justify-content: space-between;
   gap: var(--sn-space-3);
 }
+.chart-block {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  column-gap: var(--sn-space-5);
+}
+.chart-block > p {
+  grid-column: 1 / -1;
+}
+/* Narrow: the decision comes before the charts; the heading and the notes stay first */
+@media (width < 48rem) {
+  .incident {
+    display: flex;
+    flex-direction: column;
+  }
+  .incident > * {
+    order: 3;
+  }
+  .incident > .inc-head,
+  .incident > p {
+    order: 0;
+  }
+  .incident > [data-slot="decision"] {
+    order: 1;
+  }
+  .incident > .chart-block {
+    order: 2;
+  }
+}
 .chart-svg {
   display: block;
   width: 100%;
   height: auto;
-  max-height: 15rem;
 }
 .chart-band { fill: var(--tint); }
 .chart-axis { stroke: var(--sn-border); stroke-width: 1; }
@@ -603,8 +632,22 @@ time,
 .chart-hit { fill: transparent; }
 .chart-anomaly { fill: var(--sn-chart-2); stroke: var(--sn-text); stroke-width: 1.5; }
 .chart-note { fill: var(--sn-text-muted); font-size: 12px; }
-.chart-label { fill: var(--sn-text); font-size: 13px; font-weight: 700; }
+.chart-label {
+  fill: var(--sn-text);
+  font-size: 13px;
+  font-weight: 700;
+  paint-order: stroke; /* a surface-coloured halo keeps the line from striking through the words */
+  stroke: var(--sn-surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
 .chart-table { border-collapse: collapse; width: 100%; }
+.table-scroll {
+  overflow-x: auto;
+}
+.chart-table td time {
+  white-space: nowrap;
+}
 .chart-table th,
 .chart-table td { text-align: left; padding: var(--sn-space-1) var(--sn-space-3); border-bottom: 1px solid var(--hairline); }
 
@@ -725,6 +768,17 @@ textarea.input {
   translate: 0 -50%;
   color: var(--sn-text-muted);
 }
+#flow-run {
+  max-width: none;
+}
+@media (width < 40rem) {
+  .flow {
+    flex-direction: column;
+  }
+  .flow-stage:not(:last-child)::after {
+    display: none;
+  }
+}
 .flow-data_error { border-color: var(--sn-sev-medium); }
 .flow-pipeline_error { border-color: var(--sn-sev-critical); border-width: 2px; }
 .plain {
@@ -743,6 +797,8 @@ textarea.input {
 .settings {
   display: grid;
   gap: var(--sn-space-3);
+  margin-inline: 0;
+  font-size: 1rem;
 }
 .check {
   display: flex;

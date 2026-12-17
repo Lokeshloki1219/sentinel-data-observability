@@ -8,7 +8,7 @@ import { lastSeen } from "../lastSeen";
 const HEADER = { needs_attention: 3, critical: 1, confirming: 2, runs: 14, audit_intact: true, unchained: 0 };
 const row = (id: string, o: Record<string, unknown> = {}) => ({
   id, short_id: id.slice(0, 8), dataset: "orders", severity: "high", stage: "load", status: "open",
-  needs_attention: true, headline: `row_count · ${id}`, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+  needs_attention: true, headline: `row_count · ${id}`, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString(), detected_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
   last_decision: null, ...o,
 });
 const DATASETS = [
@@ -64,6 +64,13 @@ describe("Incidents list", () => {
     expect(within(item).getByText("3 hours ago")).toBeInTheDocument();
     expect(within(item).getByText("load")).toBeInTheDocument();
     expect(within(item).getByText("Open")).toBeInTheDocument();
+  });
+
+  it("dates a row by when it was detected, not by its run period", async () => {
+    incidents = () => ({ rows: [row("cccc3333", { created_at: "2024-01-01T00:00:00+00:00" })], header: HEADER, elsewhere: 0, truncated: false });
+    renderAt("/");
+    const item = (await within(list()).findByRole("link", { name: /cccc3333/ })).closest("li")!;
+    expect(within(item).getByText("3 hours ago")).toBeInTheDocument();
   });
 
   it("shows the five figures, with the audit chain as a word", async () => {
@@ -148,7 +155,7 @@ describe("Incidents list", () => {
   it("marks new and came-back rows since this browser last looked", async () => {
     lastSeen.mark(new Date(Date.now() - 2 * 3_600_000)); // 2 hours ago
     incidents = () => reply([
-      row("aaaa1111", { created_at: new Date(Date.now() - 3_600_000).toISOString() }), // after the mark
+      row("aaaa1111", { detected_at: new Date(Date.now() - 3_600_000).toISOString() }), // after the mark
       row("bbbb2222", { resurfaced_at: new Date(Date.now() - 60_000).toISOString() }),
       row("cccc3333", { resurfaced_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }),
     ]);

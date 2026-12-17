@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
-import { Mark } from "./marks";
+import { Mark, TableScroll } from "./marks";
 import { usePageDataset, useRead } from "./useRead";
 
 type Stage = { id: string; label: string; status: string; badges: string[]; correlated_from: string | null };
@@ -128,7 +128,7 @@ export function Flow() {
                 </ol>
               )}
               {stages.length > 0 && list && (
-                <table className="chart-table" aria-label="Stages">
+                <TableScroll label="Stages as a list"><table className="chart-table" aria-label="Stages">
                   <thead><tr><th scope="col">Stage</th><th scope="col">Status</th><th scope="col">Findings</th><th scope="col">Caused by</th></tr></thead>
                   <tbody>
                     {stages.map((s) => (
@@ -140,7 +140,7 @@ export function Flow() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></TableScroll>
               )}
               <h2>Incidents in this run</h2>
               {flow.data.incidents.length === 0 ? <p>No incidents in this run.</p> : (

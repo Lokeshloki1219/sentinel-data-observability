@@ -119,7 +119,7 @@ filter changes the count. A seventh series folds into "Other".
 Chart rules (from the `dataviz` method): one y-axis; 2px lines, markers at least 8px; recessive
 grid in the hairline colour; a legend for two or more series and direct labels for up to four;
 a table view or visible values for every chart. The metric chart's anomaly is marked by colour,
-shape and a text label. Scatter-like charts, where every series touches every other, use slots
+a square (never a severity shape) and a text label, set beside the mark with a surface-coloured halo. Scatter-like charts, where every series touches every other, use slots
 1 to 3 only.
 
 ### Validation

@@ -18,7 +18,7 @@ const RERUN = {
   preview: { description: "Run the pipeline again from load.", estimated_effect: "A new run replaces this one.",
     reversible: false, risk_tier: "safe", rows_affected: null },
 };
-const BACKFILL = { action: "backfill", target: "load", suggested: false, refused: "Backfill is not allowed on this stage." };
+const BACKFILL = { action: "backfill", target: "load", suggested: false, refused: "Backfill is not allowed on `this` stage." };
 const detail = (o: Record<string, unknown> = {}) => ({
   incident_id: ID, short_id: ID.slice(0, 8), sentence: "Row count on load is outside its normal range", report_due_at: null,
   dataset: "orders", stage: "load", status: "open", severity: "high", report: null, report_state: "failed",
@@ -149,7 +149,9 @@ describe("DecisionPanel", () => {
     fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "rerun_job|load" } });
     expect(within(s).getByRole("button", { name: "Rerun load" })).toBeEnabled();
     expect(within(s).getByText("Can't be undone")).toBeInTheDocument();
-    expect(within(s).getByText(/Backfill is not allowed on this stage\./)).toBeInTheDocument();
+    expect(within(s).getByText(/Backfill is not allowed on/)).toBeInTheDocument();
+    expect(within(s).getByText("this", { selector: "code" })).toBeInTheDocument();
+    expect(s.textContent).not.toContain("`");
   });
 
   it("labels the confirmation field with the phrase, and enables the button only on an exact match", async () => {

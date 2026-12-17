@@ -160,3 +160,18 @@ def test_sentinel_web_listed_in_usage_and_dispatched(monkeypatch):
     assert "web [options]" in root_cli.USAGE
     monkeypatch.setattr(cli, "main", lambda args: 7)
     assert root_cli.main(["web", "--port", "1"]) == 7
+
+
+def test_the_link_is_flushed_for_a_piped_stdout(monkeypatch):
+    """Docker and journals pipe stdout, which is block-buffered: the line must be flushed before the server starts."""
+    class Pipe(io.StringIO):
+        flushed = ""
+
+        def flush(self):
+            self.flushed = self.getvalue()
+
+    pipe = Pipe()
+    monkeypatch.setattr("sys.stdout", pipe)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: setattr(pipe, "at_start", pipe.flushed))
+    assert cli.main([]) == 0
+    assert "Mode: private link" in pipe.at_start and "?key=" in pipe.at_start

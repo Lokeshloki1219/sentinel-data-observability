@@ -6,7 +6,7 @@ import { DecisionPanel, type Option, type Terms } from "../decide/DecisionPanel"
 import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
-import { SEVERITY, statusLabel } from "./Incidents";
+import { SEVERITY, SeverityMark, statusLabel } from "./Incidents";
 
 type Anomaly = { anomaly_id: string; metric: string; check_type?: string; stage: string; observed: unknown; metric_series: Series | null };
 type Detail = {
@@ -127,6 +127,7 @@ export function Incident() {
       <div className="inc-head">
         <code className="inc-id">{detail?.short_id ?? id.slice(0, 8)}</code>
         <h1 ref={h1} tabIndex={-1}>{title}</h1>
+        {detail && <SeverityMark severity={detail.severity} />}
         {detail && <span className="inc-status">{statusLabel(detail.status, detail.needs_attention)}</span>}
         <span className="inc-actions">
           <button type="button" className="button" onClick={() => copy(link, "Link copied.")}>Copy link</button>
@@ -139,7 +140,7 @@ export function Incident() {
         <>
           <div className="chart-block">
             {charts.length === 0 && <p className="hint">This check has no numbers per run to chart.</p>}
-            {charts.map((a) => <MetricChart key={a.anomaly_id} title={a.metric} series={a.metric_series!} />)}
+            {charts.map((a) => <MetricChart key={a.anomaly_id} title={`${a.metric} · ${a.stage}`} series={a.metric_series!} />)}
           </div>
           <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={refresh} /></div>
           {detail.no_later_metric.length > 0 && (

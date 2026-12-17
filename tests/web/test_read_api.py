@@ -436,3 +436,38 @@ def test_a_writing_report_says_when_it_stops_waiting(app_client, seeded, store_u
     body = app_client.get(f"/api/incidents/{inc.incident_id}").json()
     assert body["report_state"] == "writing" and body["sentence"]
     assert datetime.fromisoformat(body["report_due_at"]) == fresh[0].detected_at + views.REPORT_WAIT
+
+
+@pytest.mark.parametrize(("provider", "key", "own", "expected"), [
+    ("claude", "", "", False), ("claude", "k", "", True), ("claude", "", "own", True),
+    ("gemini", "", "", False), ("ollama", "", "", True), ("vllm", "", "", True),
+])
+def test_provider_configured_follows_the_key_rule_of_the_ai_settings_page(monkeypatch, provider, key, own, expected):
+    from sentinel.reasoning import ping
+    from sentinel.web import api_read
+    for config in {id(c): c for c in (ping.config, api_read.config)}.values():  # other tests may reload the module
+        monkeypatch.setattr(config, "LLM_PROVIDER", provider)
+        monkeypatch.setattr(config, "LLM_API_KEY", key)
+        monkeypatch.setattr(config, "ANTHROPIC_API_KEY", own)
+        monkeypatch.setattr(config, "GEMINI_API_KEY", own)
+    monkeypatch.setattr("sentinel.reasoning.reporter.make_reporter", lambda: object())  # the SDK is not what is tested
+    api_read.provider_configured.cache_clear()
+    try:
+        assert api_read.provider_configured() is expected
+    finally:
+        api_read.provider_configured.cache_clear()
+
+
+def test_list_rows_carry_the_detection_time_not_only_the_run_period(app_client, seeded):
+    inc, _ = seeded
+    (row,) = [r for r in app_client.get("/api/incidents").json()["rows"] if r["id"] == inc.incident_id]
+    assert row["detected_at"] != row["created_at"]  # the seeded run period is synthetic
+
+
+def test_health_names_the_metrics_that_were_flagged(app_client, seeded):
+    inc, run_id = seeded
+    stage = inc.anomalies[0].stage
+    health = app_client.get("/api/health", params={"dataset": inc.dataset, "stage": stage}).json()
+    flagged = [m for m in health["metrics"] if m["run_id"] == run_id][0]["flagged_metrics"]
+    assert flagged == sorted({a.metric for a in inc.anomalies if a.stage == stage})
+    assert all(not m["flagged_metrics"] for m in health["metrics"] if m["run_id"] != run_id)

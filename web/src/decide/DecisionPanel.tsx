@@ -185,7 +185,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
             </div>
           )}
           {incident.options.filter((o) => o.refused).map((o) => (
-            <p key={keyOf(o)} className="hint">{`${what(o, 0)}: ${o.refused}`}</p>
+            <p key={keyOf(o)} className="hint">{`${what(o, 0)}: `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
           ))}
           {option && p && (
             <div className="decide-preview">

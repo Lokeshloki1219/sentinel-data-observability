@@ -9,7 +9,7 @@ import { ContractPanel } from "./ContractPanel";
 
 type Row = {
   id: string; short_id: string; dataset: string; severity: string; stage: string; status: string;
-  headline: string; sentence?: string; needs_attention?: boolean; created_at: string;
+  headline: string; sentence?: string; needs_attention?: boolean; created_at: string; detected_at: string;
   last_decision: { decision: string; by: string | null } | null;
   resurfaced_at?: string | null; // an expired snooze brought it back
 };
@@ -38,7 +38,7 @@ const SHAPE: Record<string, string> = { // one silhouette each, so the grade rea
 const VISIT_KEY = "sentinel-visit-baseline";
 const SCROLL_KEY = "sentinel-list-scroll";
 
-function SeverityMark({ severity }: { severity: string }) {
+export function SeverityMark({ severity }: { severity: string }) {
   return (
     <span className={`sev sev-${severity}`}>
       <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
@@ -201,7 +201,7 @@ export function Incidents() {
   function mark(r: Row): string | null {
     if (!baseline) return null;
     if (r.resurfaced_at && new Date(r.resurfaced_at) > baseline) return "Came back";
-    return new Date(r.created_at) > baseline ? "New" : null;
+    return new Date(r.detected_at) > baseline ? "New" : null;
   }
 
   function empty() {
@@ -285,7 +285,7 @@ export function Incidents() {
               >
                 <span className="row-top">
                   <SeverityMark severity={r.severity} />
-                  <time dateTime={r.created_at} title={formatTime(r.created_at).title}>{ago(r.created_at)}</time>
+                  <time dateTime={r.detected_at} title={formatTime(r.detected_at).title}>{ago(r.detected_at)}</time>
                   {m && <span className="row-mark">{m}</span>}
                 </span>
                 <span className="row-headline">{r.sentence ?? r.headline}</span>

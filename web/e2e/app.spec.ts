@@ -62,7 +62,7 @@ test("every page passes axe", async ({ page }) => {
 
 test("400% zoom reflows", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  for (const path of ["/", incidentPath()]) {
+  for (const path of ["/", incidentPath(), "/audit", "/health", "/flow"]) {
     await page.goto(path);
     await expect(page.locator("main")).toBeVisible();
     await expect(page.locator('[data-state="loading"]')).toHaveCount(0);

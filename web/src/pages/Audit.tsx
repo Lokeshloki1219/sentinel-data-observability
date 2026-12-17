@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
-import { Mark } from "./marks";
+import { Mark, TableScroll } from "./marks";
 import { useRead } from "./useRead";
 import { useOutletContext } from "react-router-dom";
 import type { ShellContext } from "../shell/Shell";
@@ -95,7 +95,7 @@ export function Audit() {
       {rows && rows.length > 0 && (
         <>
           {log.data!.fetched >= LIMIT && <p className="hint">{`Showing the newest ${LIMIT} entries.`}</p>}
-          <table className="chart-table">
+          <TableScroll label="Audit entries"><table className="chart-table">
             <thead><tr><th scope="col">Time</th><th scope="col">Event</th><th scope="col">By</th><th scope="col">Incident</th><th scope="col">Detail</th></tr></thead>
             <tbody>
               {rows.map((r, i) => {
@@ -106,12 +106,12 @@ export function Audit() {
                     <td>{r.event}</td>
                     <td>{r.by}</td>
                     <td>{r.incident_id ? <Link to={`/incidents/${encodeURIComponent(r.incident_id)}`}>{r.short_id}</Link> : ""}</td>
-                    <td><details><summary>Show</summary><pre className="audit-detail">{JSON.stringify(r.detail, null, 2)}</pre></details></td>
+                    <td><details><summary aria-label={`Show detail for ${r.event} at ${t.text}`}>Show</summary><pre className="audit-detail">{JSON.stringify(r.detail, null, 2)}</pre></details></td>
                   </tr>
                 );
               })}
             </tbody>
-          </table>
+          </table></TableScroll>
         </>
       )}
     </div>
