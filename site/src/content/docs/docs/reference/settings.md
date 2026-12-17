@@ -16,8 +16,10 @@ Sentinel reads settings from the environment and from a `.env` file in its home 
 | `ANTHROPIC_MODEL` | Claude model, when `SENTINEL_LLM_MODEL` is empty. | `claude-sonnet-4-6` |
 | `GEMINI_API_KEY` | Gemini key, when `SENTINEL_LLM_API_KEY` is empty. | none |
 | `GEMINI_MODEL` | Gemini model, when `SENTINEL_LLM_MODEL` is empty. | `gemini-3.5-flash-lite` |
+| `OPENAI_API_KEY` | OpenAI key, when `SENTINEL_LLM_API_KEY` is empty. Used for `openai` at api.openai.com only. | none |
 | `OPENAI_BASE_URL` | The OpenAI SDK's own address setting. Used for `openai` when `SENTINEL_LLM_BASE_URL` is empty. | none |
 | `SLACK_WEBHOOK_URL` | Slack routing of high and critical incidents. | disabled |
+| `SENTINEL_WEB_URL` | Where people reach the web app, such as `https://sentinel.example.com`. Slack alerts link to the incident there. Must start with `http://` or `https://`. | none (no link) |
 | `SENTINEL_CONTRACTS_DIR` | Where `load_intent("<name>")` looks before the built-in contracts. | `contracts/` in the home folder |
 | `SENTINEL_DB_URL` | Where Sentinel keeps its results: a DuckDB file (relative paths resolve from the home folder) or a `postgresql://` or `postgresql+psycopg://` URL. | `data/sentinel.duckdb` |
 | `SENTINEL_WAREHOUSE_URL` | The warehouse for `sentinel observe-dbt` when `--warehouse` is left out. Keeps a password off the command line. | none |

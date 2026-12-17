@@ -12,8 +12,6 @@ import html
 import logging
 import os
 import re
-import threading
-from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import plotly.graph_objects as go
@@ -22,64 +20,43 @@ import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
 from sentinel.action.executor import ActionExecutor
-from sentinel.action.preview import preview_action
-from sentinel.action.registry import ACTION_REGISTRY, get_action, is_blocked
-from sentinel.action.rerun import make_rerun_fn, rerun_unavailable
+from sentinel.action.registry import ACTION_REGISTRY, get_action
+from sentinel.action.rerun import make_rerun_fn
 from sentinel.config import config
 from sentinel.dashboard.flow_graph import render_flow
 from sentinel.governance.approval import (
     StaleIncident,
-    execute_approved_action,
-    process_resolution,
     snooze_expired,
-    undo_action,
 )
 from sentinel.governance.audit import verify_audit_chain
-from sentinel.governance.policy import confirmation_ok, confirmation_phrase, evaluate_gate
-from sentinel.governance.resolution import WATCHABLE, check_auto_resolution, unreported
-from sentinel.integrations.airflow import task_for
-from sentinel.intent.parser import load_contract, load_intent
+from sentinel.governance.decisions import DecisionRefused, approve, check_approval, decide, undo
+from sentinel.governance.resolution import WATCHABLE, unreported
+from sentinel.intent.parser import load_contract
 from sentinel.memory.store import MemoryStore
-from sentinel.observability.detection.engine import max_severity
 from sentinel.observability.store import SentinelStore, StoreBusy
-from sentinel.orchestrator import process_run
-from sentinel.pipeline.faults import FaultSpec
-from sentinel.pipeline.flows import run_pipeline
+from sentinel.pipeline.demo import FAULTS, run_demo_batch
 from sentinel.schemas import (
     ActionType,
     DecisionType,
-    GateType,
     Incident,
     IncidentStatus,
     ReasonCode,
-    Resolution,
 )
+from sentinel.views import CLOSED as _CLOSED
+from sentinel.views import DATA_CHECKS as _DATA_CHECKS
+from sentinel.views import NEEDS_ATTENTION as _NEEDS_ATTENTION
+from sentinel.views import NOT_OK as _NOT_OK
+from sentinel.views import SEVERITY_RANK, airflow_links  # noqa: F401 - airflow_links: tests read it here
+from sentinel.views import STAGE_LABELS as _STAGE_LABELS
+from sentinel.views import STAGE_ORDER as _STAGE_ORDER
+from sentinel.views import data_stages as _data_stages
+from sentinel.views import flow_order as _flow_order
+from sentinel.views import headline as _headline
+from sentinel.views import needs_attention as _needs_attention
+from sentinel.views import op_badge as _op_badge
+from sentinel.views import severity as _severity
 
 logger = logging.getLogger(__name__)
-
-# Pipeline lineage (stage order + display labels) for the flow graph.
-_STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
-_STAGE_LABELS = {
-    "raw_transactions": "raw",
-    "cleaned_typed": "cleaned",
-    "enriched": "enriched",
-    "fraud_scoring_features": "fraud_features",
-}
-_DATA_CHECKS = {"freshness", "volume", "null_rate", "schema", "distribution",
-                "validity", "uniqueness"}
-
-
-def _op_badge(a) -> str:
-    """Human-readable badge for an operational anomaly (reason from metric)."""
-    reason = a.metric.split(".")[-1]
-    return {
-        "oom": "OOM (exit 137)",
-        "timeout": "timeout",
-        "slow": "slow job",
-        "job_failed": "job failed",
-        "retry_storm": f"retry ×{a.observed}",
-    }.get(reason, reason)
-
 
 # ── Initialise singletons ────────────────────────────────────────────────
 
@@ -103,7 +80,6 @@ SEVERITY_COLORS = {
     "high": "#f97316",
     "critical": "#ef4444",
 }
-SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 STATUS_COLORS = {
     "open": "#3b82f6",
@@ -187,10 +163,6 @@ def _status_pill(status: str) -> str:
     return _pill(STATUS_LABELS.get(status, status), STATUS_COLORS.get(status, "#94a3b8"))
 
 
-def _severity(inc: Incident) -> str:
-    return (inc.report.severity if inc.report else max_severity(inc.anomalies)).value
-
-
 def _access_gate() -> bool:
     """Optional shared-password gate (SENTINEL_DASHBOARD_PASSWORD) + required operator name."""
     expected = os.getenv("SENTINEL_DASHBOARD_PASSWORD", "")
@@ -221,10 +193,6 @@ def _access_gate() -> bool:
 
 def _operator() -> str:
     return st.session_state.get("operator", "")
-
-
-def _needs_attention(i: Incident) -> bool:
-    return i.status in _NEEDS_ATTENTION or snooze_expired(i)
 
 
 def _render_header(store: SentinelStore, incidents: list[Incident], dataset: str, elsewhere: int):
@@ -295,28 +263,20 @@ def _render_sidebar(store: SentinelStore) -> str:
     return dataset
 
 
-@st.cache_resource
-def _render_lock() -> threading.Lock:
-    """One page render at a time in this process: two approvals of the same incident must not both
-    see it waiting and both run its action (an Airflow clear can't be taken back)."""
-    return threading.Lock()
-
-
 def main():
     st.markdown(_CSS, unsafe_allow_html=True)
     _access_gate()
     # Opened per rerun, not kept: DuckDB lets one process write a file, so a held store would
     # stop Airflow tasks and scripts from recording runs while the dashboard is open.
-    with _render_lock():
-        try:
-            store = SentinelStore.open(config.DB_URL)
-        except StoreBusy:  # DuckDB's one-writer lock; any other error (e.g. a wrong password) shows
-            st.info("Sentinel is recording a run. Refresh in a moment.")
-            st.stop()
-        try:
-            _render_page(store)
-        finally:
-            store.close()
+    try:
+        store = SentinelStore.open(config.DB_URL)
+    except StoreBusy:  # DuckDB's one-writer lock; any other error (e.g. a wrong password) shows
+        st.info("Sentinel is recording a run. Refresh in a moment.")
+        st.stop()
+    try:
+        _render_page(store)
+    finally:
+        store.close()
 
 
 def _render_page(store: SentinelStore):
@@ -352,26 +312,8 @@ def _render_page(store: SentinelStore):
 
 # ── Pipeline Flow ──────────────────────────────────────────────────────────
 
-# Fault presets keyed by the selectbox label.
-_FAULT_PRESETS = {
-    "None (clean run)": None,
-    "row_drop (data: volume)": ("row_drop", "", {"drop_pct": 0.6}),
-    "column_null (data: nulls)": ("column_null", "amount", {"null_pct": 0.3}),
-    "schema_change (data: schema)": ("schema_change", "oldbalanceOrg", {"action": "drop"}),
-    "distribution_shift (data: drift)": ("distribution_shift", "amount", {"factor": 10.0}),
-    "stale_data (data: freshness)": ("stale_data", "", {"stale_days": 7}),
-    "operational_cause (pipeline → data)": (
-        "operational_cause", "enriched",
-        {"job_status": "failed", "downstream_fault_type": "row_drop",
-         "downstream_target": "rows", "downstream_params": {"drop_pct": 0.85}},
-    ),
-    "duplicate_rows (data: uniqueness)": ("duplicate_rows", "", {"dup_pct": 0.3}),
-    "out_of_range (data: validity)": ("out_of_range", "amount", {"pct": 0.1, "value": -1.0}),
-    "oom (pipeline: out-of-memory)": ("oom", "enriched", {}),
-    "timeout (pipeline: timeout)": ("timeout", "enriched", {}),
-    "slow_job (pipeline: compute)": ("slow_job", "enriched", {}),
-    "retry_storm (pipeline: retries)": ("retry_storm", "cleaned_typed", {"retries": 5}),
-}
+# Fault presets keyed by the selectbox label (the presets themselves are shared with the web app).
+_FAULT_PRESETS = {label: key for key, (label, _) in FAULTS.items()}
 
 
 def _run_label(store: SentinelStore, run_id: str, tz: str | None = None) -> str:
@@ -383,18 +325,8 @@ def _run_label(store: SentinelStore, run_id: str, tz: str | None = None) -> str:
     return f"period ends {when}{attempt} · {run_id}"
 
 
-def _flow_order(store: SentinelStore, run_id: str) -> list[str]:
-    """A run's jobs and data stages in the order they ran.
-
-    shortcut: ordered by start time; a task that never started is drawn last; one row of boxes,
-    draw parallel branches side by side if teams run wide DAGs."""
-    order = [s.job_name for s in sorted(store.get_ops_signals(run_id), key=lambda s: s.started_at)]
-    return order + [d for d in (store.run_stages(run_id) or {}).get("data", []) if d not in order]
-
-
 def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
     """Run a PaySim batch, optionally with an injected fault (the demo dataset only)."""
-    intent = load_intent("transactions")
 
     st.caption("Run a batch through the four stages, optionally with an injected fault. "
                "Stages light up where it breaks: 🟠 data error · 🔴 pipeline error · ╌▶ caused-by.")
@@ -407,14 +339,6 @@ def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
     run_clicked = c3.button("▶ Run a batch", key="flow_run", use_container_width=True)
 
     if run_clicked:
-        last = store.max_run_day(intent.dataset)
-        day = max(600, (last or 0) + 1)  # from the store: unique across sessions/reloads
-        preset = _FAULT_PRESETS[fault_label]
-        fault_spec = None
-        if preset is not None:
-            ftype, target, params = preset
-            fault_spec = FaultSpec(fault_type=ftype, target=target, params=params, seed=day)
-
         reporter = None
         if use_llm:
             try:
@@ -424,13 +348,11 @@ def _render_demo_controls(store: SentinelStore, memory_store: MemoryStore):
                 st.warning(f"LLM disabled: {exc}")
 
         with st.spinner(f"Running batch ({fault_label})…"):
-            manifest = run_pipeline(day=day, fault_spec=fault_spec)
-            process_run(manifest, store, intent, memory_store=memory_store,
-                        reporter=reporter, auto_resolve=True)
-        st.session_state["flow_run_id"] = manifest["run_id"]
+            ran = run_demo_batch(store, memory_store, _FAULT_PRESETS[fault_label], reporter=reporter)
+        st.session_state["flow_run_id"] = ran["run_id"]
         # Point the (keyed) run picker at the new run so the view follows it.
-        st.session_state["flow_pick_run_transactions"] = manifest["run_id"]
-        st.session_state["flow_msg"] = f"Ran batch → run `{manifest['run_id']}` ({fault_label})"
+        st.session_state["flow_pick_run_transactions"] = ran["run_id"]
+        st.session_state["flow_msg"] = f"Ran batch → run `{ran['run_id']}` ({fault_label})"
         st.rerun()  # refresh the header counters with the new run
     if msg := st.session_state.pop("flow_msg", None):
         st.success(msg)
@@ -525,16 +447,6 @@ def _render_pipeline_flow(store: SentinelStore, memory_store: MemoryStore, execu
 
 # ── Health Timeline ──────────────────────────────────────────────────────
 
-def _data_stages(store: SentinelStore, dataset: str) -> list[str]:
-    """The dataset's data stages, from its newest run that read any."""
-    if dataset == "transactions":
-        return _STAGE_ORDER
-    for run_id in store.list_runs(dataset, 10):
-        if data := (store.run_stages(run_id) or {}).get("data"):
-            return list(data)
-    return []
-
-
 def _render_health_timeline(store: SentinelStore, dataset: str):
     tz = load_contract(store, dataset).weekend_baseline_tz
     stages = _data_stages(store, dataset)
@@ -606,9 +518,6 @@ def _render_metric_chart(store: SentinelStore, dataset: str, stage: str, tz: str
                "coloured by severity.")
 
 
-_NOT_OK = {"failed", "skipped", "upstream_failed"}
-
-
 def _render_job_chart(store: SentinelStore, dataset: str, tz: str | None):
     """Each job's duration over the dataset's recent runs; runs where it didn't succeed in red."""
     ops = store.get_recent_ops(dataset, 60)
@@ -660,9 +569,6 @@ def _render_check_strip(store: SentinelStore, dataset: str):
 
 # ── Incidents ────────────────────────────────────────────────────────────
 
-_NEEDS_ATTENTION = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.report_invalid}
-_CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected,
-           IncidentStatus.acknowledged_manual}
 _VIEWS = {
     "Needs attention": lambda i: i.status in _NEEDS_ATTENTION or snooze_expired(i),
     "Confirming": lambda i: i.status == IncidentStatus.acted,
@@ -713,14 +619,6 @@ def _fmt(v) -> str:
     if isinstance(v, float):
         return f"{v:,.4g}"
     return str(v)
-
-
-def _headline(inc: Incident) -> str:
-    """Short, data-derived summary for the card title (no LLM text)."""
-    a = inc.anomalies[0] if inc.anomalies else None
-    what = f"{a.check_type.value} · {a.metric}" if a else "no signals"
-    more = f" +{len(inc.anomalies) - 1}" if len(inc.anomalies) > 1 else ""
-    return what + more
 
 
 def _render_incident_card(
@@ -830,19 +728,6 @@ def _render_incident_card(
                 unsafe_allow_html=True)
 
 
-def airflow_links(run: dict, stage: str, jobs, base: str) -> list[tuple[str, str]]:
-    """``(label, url)`` for the run's DAG run in Airflow's UI, and the task behind *stage*."""
-    src = run.get("source") or {}
-    if src.get("kind") != "airflow" or not base:
-        return []
-    q = lambda x: quote(str(x), safe="")  # noqa: E731 - run ids hold ':' and '+'
-    url = f"{base.rstrip('/')}/dags/{q(src['dag_id'])}/runs/{q(src['dag_run_id'])}"
-    links = [("Open DAG run in Airflow", url)]
-    if src.get("tasks") and (task := task_for(stage, set(jobs), set(src["tasks"]), src.get("dbt_task_id"))):
-        links.append((f"Open task {task}", f"{url}/tasks/{q(task)}"))
-    return links
-
-
 def _render_run_context(incident: Incident, store: SentinelStore, ns: str):
     """The incident's run: its period and attempt, Airflow links, its jobs and its dbt tests."""
     import pandas as pd
@@ -894,33 +779,23 @@ _DECIDABLE = {
 }
 
 
-def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, **extra) -> Incident:
-    resolution = Resolution(incident_id=incident.incident_id, decision=decision, reason=reason,
-                            decided_by=_operator(), **extra)
+def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, note=None) -> Incident:
     try:
-        return process_resolution(resolution, incident, store, memory_store)
-    except StaleIncident as exc:  # another session changed it since this page was drawn
+        return decide(incident.incident_id, decision, reason, operator=_operator(),
+                      expected_status=incident.status.value, note=note, store=store, memory_store=memory_store)
+    except (StaleIncident, DecisionRefused) as exc:  # e.g. another session changed it since this page was drawn
         st.warning(str(exc))
         st.stop()
 
 
 def _render_approval(incident, action_type, target, store, memory_store, executor, key, modified=False):
     """Preview + gate + approve button for one concrete (action, target)."""
-    action_def = get_action(action_type)
-    if action_def is None or is_blocked(action_type):
-        st.warning(f"`{action_type.value}` is blocked by policy — manual intervention required.")
+    try:
+        check = check_approval(incident, action_type, target, store=store, executor=executor)
+    except DecisionRefused as exc:
+        st.warning(str(exc))
         return
-    if not executor.is_valid_target(target, incident.run_id):
-        st.error(f"Target `{target}` is not a stage or job of this run — cannot be approved.")
-        return
-    unavailable = rerun_unavailable(store.get_run(incident.run_id)) if action_type == ActionType.rerun_job \
-        else None
-    if unavailable:
-        st.button("✅ Approve & execute", key=f"{key}_approve", disabled=True, help=unavailable)
-        st.caption(unavailable)
-        return
-
-    preview = preview_action(action_type, target, incident.dataset, run_id=incident.run_id, store=store)
+    preview = check.preview
     rows_line = (f" | Rows that would move: **{preview.rows_affected}**"
                  if preview.rows_affected is not None else "")
     st.info(
@@ -928,26 +803,21 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
         f"Risk: `{preview.risk_tier.value}` | Reversible: `{preview.reversible}`{rows_line} | "
         f"Effect: {preview.estimated_effect}"
     )
-    try:
-        gate = evaluate_gate(action_def, load_contract(store, incident.dataset, incident.run_id).criticality)
-    except Exception:  # no readable contract: ask for the strongest confirmation, never a weaker one
-        logger.exception("No contract for %s; asking for typed confirmation", incident.dataset)
+    if not check.contract_readable:
         st.warning(f"No readable contract for `{incident.dataset}`, so this action needs typed confirmation.")
-        gate = GateType.blocked if action_def.gate == GateType.blocked else GateType.typed_confirmation
 
     typed = ""
-    if gate == GateType.typed_confirmation:
-        typed = st.text_input(f"Type `{confirmation_phrase(incident.incident_id)}` to confirm",
-                              key=f"{key}_confirm")
-    approve_ok = (bool(_operator()) and preview.rows_affected != 0
-                  and confirmation_ok(gate, incident.incident_id, typed))
+    if check.phrase:
+        typed = st.text_input(f"Type `{check.phrase}` to confirm", key=f"{key}_confirm")
+    approve_ok = bool(_operator()) and (check.phrase is None or typed.strip() == check.phrase)
     if st.button("✅ Approve & execute", key=f"{key}_approve", disabled=not approve_ok):
-        extra = {"modified_action": action_def} if modified else {}
-        updated = _decide(incident, store, memory_store,
-                          DecisionType.modified if modified else DecisionType.approved, **extra)
-        result = execute_approved_action(updated, action_type, target, executor, store, _operator())
-        if result.get("success") and action_type == ActionType.rerun_job:
-            check_auto_resolution(store, memory_store)  # the rerun may be the K-th clean run
+        try:
+            result = approve(incident.incident_id, action_type, target, operator=_operator(),
+                             expected_status=incident.status.value, typed=typed, modified=modified,
+                             store=store, memory_store=memory_store, executor=executor)
+        except (StaleIncident, DecisionRefused) as exc:
+            st.warning(str(exc))
+            st.stop()
         if result.get("success"):
             st.success(f"{result.get('description', 'Done')} — incident is `acted`; it resolves "
                        f"once {config.AUTO_RESOLVE_K} later runs are clean.")
@@ -975,7 +845,12 @@ def _render_resolution_controls(
                 f"{config.AUTO_RESOLVE_K} clean runs to confirm the fix.")
         if get_action(ea.type) is not None and get_action(ea.type).reversible:
             if st.button("↩️ Undo", key=f"{key_prefix}_undo", disabled=op_missing):
-                res = undo_action(incident, ea.type, ea.target, executor, store, _operator())
+                try:
+                    res = undo(incident.incident_id, operator=_operator(),
+                               expected_status=incident.status.value, store=store, executor=executor)
+                except (StaleIncident, DecisionRefused) as exc:
+                    st.warning(str(exc))
+                    st.stop()
                 (st.success if res.get("success") else st.error)(
                     res.get("description") or res.get("error"))
                 st.rerun()
@@ -1019,7 +894,7 @@ def _render_resolution_controls(
         note = st.text_area("Describe how you'll fix this:", key=f"{key_prefix}_note")
         if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note", disabled=op_missing):
             _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.will_fix_manually,
-                    manual_fix_note=note[:2000])
+                    note=note[:2000])
             st.session_state.pop(f"{key_prefix}_show_manual", None)
             st.rerun()
 

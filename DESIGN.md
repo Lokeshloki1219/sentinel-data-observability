@@ -126,11 +126,13 @@ filter changes the count. A seventh series folds into "Other".
 
 Chart rules (from the `dataviz` method): one y-axis; 2px lines, markers at least 8px; recessive
 grid in the hairline colour; a legend for two or more series and direct labels for up to four;
-a table view or visible values for every chart. Alerts on a chart are marked by their severity
-shape and colour, named in the legend, and given an accessible label with the measured and
-expected values. A normal range is drawn only from Sentinel's own baseline, day by day; where
-there was none yet, nothing is drawn. Scatter-like charts, where every series touches every
-other, use slots 1 to 3 only.
+a table view or visible values for every chart. On the website, alerts on a chart are marked by
+their severity shape and colour, named in the legend, and given an accessible label with the
+measured and expected values. In the web app's metric chart, the anomaly is marked by colour, a
+square (never a severity shape) and a text label, set beside the mark with a surface-coloured
+halo. A normal range is drawn only from Sentinel's own baseline, day by day; where there was none
+yet, nothing is drawn. Scatter-like charts, where every series touches every other, use slots 1
+to 3 only.
 
 ### Validation
 
@@ -227,3 +229,28 @@ Motion explains a change of state; it never decorates (spec, "Rules for motion a
   the shape only.
 - **Sample data.** Anything showing made-up incidents, rows or metrics carries a visible
   "Sample data" label in `--sn-text-muted`. Real data says where it came from instead.
+
+## Web app components
+
+The app's shared pieces, built in `web/src/` with classes from `web/src/app.css`. Later screens
+reuse these rather than restyle them. Every colour comes from the tokens; the app adds only the
+two mixes named above, as `--hairline` and `--tint`.
+
+| Piece | Where | Use and rules |
+|---|---|---|
+| Shell | `shell/Shell.tsx` | Skip link to `#main`, then `header` (the bar), then `main`. Pages get `{ me, changes }` from `useOutletContext<ShellContext>()`; `changes` rises when `/api/changes` moves, so a page reloads its data on it. |
+| Top bar | `.bar` | One slim line on wide screens, wrapping on narrow ones: wordmark, dataset picker, nav, status, theme toggle, name and Sign out. `--sn-surface` with a hairline under it. |
+| Nav | `nav[aria-label="Main"]` | Incidents, Health, Flow, Audit, AI settings. Every link keeps `?dataset=`. The current page has `aria-current="page"`, the accent colour and a 2px underline. |
+| Dataset picker | `.bar-picker` | A labelled native `select`, filled from `/api/datasets`; "All datasets" clears `?dataset=`. Changing it keeps the page and drops `?run=`. |
+| Status | `.bar-status` | "Updated HH:MM" (UTC in the title) from `usePoll`. A busy store says "Store busy, trying again shortly" in a `role="status"` region and is never an error page. |
+| Theme toggle | `.button[aria-pressed]` | A real button labelled "Dark theme", pressed when dark; sets `data-theme` on `<html>` and remembers it in `localStorage`. `web/public/theme.js`, a classic same-origin script in `<head>`, applies it before the first paint (the CSP allows no inline script). |
+| Buttons | `.button`, `.button-primary` | Secondary by default; one primary per decision. 2.25rem high, weight 700, a verb for a label. Hover: accent tint (primary moves toward `--sn-text`). Pressed toggle: tint and accent edge. Disabled: muted text, hairline edge, no fill. 160ms transitions only. |
+| Fields | `.field`, `.input`, `.hint`, `.form-error` | Label above, optional hint (linked with `aria-describedby`), then the control. Server error sentences show as-is in an `aria-live="polite"` `.form-error`, in `--sn-text` bold, never colour alone. Submit buttons disable while a request is pending. |
+| Panel | `.panel` | `--sn-surface`, hairline edge, `--sn-radius`; no shadow. Used for forms (sign-in, name prompt). |
+| Inbox split | `shell/Split.tsx` | `/` and `/incidents/:id`. From 64rem: a 21.25rem (340px) list pane on `--sn-surface` and the incident on `--sn-bg`, each scrolling on its own, split by a hairline. Below 64rem: the list is the page; a chosen incident takes the full width with "Back to incidents" (keeps the query string). Both panes are named regions. |
+| Sign-in | `shell/SignIn.tsx` | Name (`autocomplete="username"`) and password (`current-password`). After success it goes to `next` only when that is a path on this site and not sign-in itself. |
+| Name prompt | `shell/NamePrompt.tsx` | Shown on a private-link session with no name; says decisions are recorded under it and posts to `/api/me/name`. |
+| Placeholder | `pages/Placeholder.tsx` | A heading and one plain sentence for a page not built yet. No sample data. |
+| Incident list | `pages/Incidents.tsx` | The inbox's left pane. View buttons (Needs attention, Confirming, Closed; `aria-pressed`) and search live in the URL (`view`, `q`, with `dataset`), so Back restores them and the scroll place. Five figures as a `dl` (Audit says Intact or Broken). Each row is one link: severity mark (shape and word), age, headline, mono stage, status, and "New" or "Came back" text marks. The chosen row has the tint, a 2px accent outline and `aria-current="true"`. Polling updates shown rows in place; new rows wait behind "N new: show" in a fixed-height row, and a polite live region announces only count changes. |
+| Contract panel | `pages/ContractPanel.tsx` | A disclosure in the list pane when a dataset is chosen: the written contract, then "Anything not written here is not checked."; a missing one says "No readable contract". |
+| Page title | `useTitle()` in `shell/Shell.tsx` | Every route sets the tab to "<page> · Sentinel". One h1 per route at every width: on `/incidents/:id` the incident's heading is the h1 and the list's is an h2. |

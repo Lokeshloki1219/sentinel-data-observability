@@ -150,6 +150,12 @@ class AuditEvent(str, Enum):
     action_undone = "action_undone"
     outcome_recorded = "outcome_recorded"
     suppression_created = "suppression_created"
+    user_added = "user_added"
+    user_removed = "user_removed"
+    password_reset = "password_reset"
+    signed_in = "signed_in"
+    sign_in_failed = "sign_in_failed"
+    mode_changed = "mode_changed"
 
 
 class ActorType(str, Enum):
