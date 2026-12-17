@@ -1,0 +1,147 @@
+---
+// Code in WAI-ARIA tabs (ids must be unique on the page). Without JavaScript all panels show, stacked,
+// each with its own heading; the script turns them into tabs and hides the headings the tabs repeat.
+import CodeBlock from "./CodeBlock.astro";
+
+interface Panel {
+  id: string;
+  name: string;
+  heading: string;
+  file: string;
+  command: string;
+  note: string;
+  link: { href: string; text: string; after: string };
+  copy: string;
+}
+interface Props {
+  panels: Panel[];
+  label: string;
+  headingLevel?: 2 | 3;
+}
+const { panels, label, headingLevel = 3 } = Astro.props;
+const Heading = `h${headingLevel}`;
+---
+
+<div class="tabs" data-tabs>
+  <div role="tablist" aria-label={label} hidden>
+    {
+      panels.map((p, i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`tab-${p.id}`}
+          aria-controls={`panel-${p.id}`}
+          aria-selected={i === 0 ? "true" : "false"}
+          tabindex={i === 0 ? 0 : -1}
+        >
+          {p.name}
+        </button>
+      ))
+    }
+  </div>
+  {
+    panels.map((p) => (
+      <section class="panel" id={`panel-${p.id}`} aria-labelledby={`heading-${p.id}`} data-panel>
+        <Heading class="panel-heading" id={`heading-${p.id}`}>{p.heading}</Heading>
+        <CodeBlock id={`code-${p.id}`} code={p.command} label={p.file} copy={p.copy} />
+        <p>
+          {p.note} <a href={p.link.href}>{p.link.text}</a>
+          {p.link.after}
+        </p>
+      </section>
+    ))
+  }
+</div>
+
+<script>
+  for (const root of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
+    const tablist = root.querySelector<HTMLElement>('[role="tablist"]')!;
+    const tabs = [...tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const panels = tabs.map((t) => document.getElementById(t.getAttribute("aria-controls")!)!);
+    const select = (index: number, focus = false) => {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        panels[i].hidden = i !== index;
+      });
+      if (focus) tabs[index].focus();
+    };
+    tabs.forEach((tab, i) => {
+      panels[i].setAttribute("role", "tabpanel");
+      panels[i].setAttribute("aria-labelledby", tab.id);
+      tab.addEventListener("click", () => select(i));
+      tab.addEventListener("keydown", (e) => {
+        const n = tabs.length;
+        const next = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        select(next % n, true);
+      });
+    });
+    root.dataset.enhanced = "";
+    tablist.hidden = false;
+    select(0);
+  }
+</script>
+
+<style>
+  /* A grid item that holds long code lines: let it shrink so the code scrolls, not the page. */
+  .tabs {
+    min-width: 0;
+  }
+  /* A tab strip over the code window: the strip and the window share one frame. */
+  [role="tablist"] {
+    display: flex;
+    gap: var(--sn-space-1);
+    padding: 0 var(--sn-space-2);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+    border-bottom: 0;
+    border-radius: var(--sn-radius) var(--sn-radius) 0 0;
+  }
+  [role="tablist"][hidden] {
+    display: none;
+  }
+  [data-enhanced] .panel :global(.code) {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+  [role="tab"] {
+    min-height: 2.75rem;
+    padding: 0 var(--sn-space-3);
+    font: inherit;
+    font-size: 0.9375rem;
+    color: var(--sn-text-muted);
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    transition: color var(--sn-motion-fast) var(--sn-ease), border-color var(--sn-motion-fast) var(--sn-ease);
+  }
+  [role="tab"]:hover {
+    color: var(--sn-text);
+  }
+  [role="tab"][aria-selected="true"] {
+    color: var(--sn-text);
+    font-weight: 600;
+    border-bottom-color: var(--sn-accent);
+  }
+  .panel + .panel {
+    margin-top: var(--sn-space-5);
+  }
+  /* As tabs, the tab names the panel, so its heading would only repeat it. */
+  [data-enhanced] .panel + .panel {
+    margin-top: 0;
+  }
+  [data-enhanced] .panel-heading {
+    display: none;
+  }
+  .panel-heading {
+    font-size: 1rem;
+    margin-bottom: var(--sn-space-2);
+  }
+  .panel p {
+    margin: var(--sn-space-3) 0 0;
+    color: var(--sn-text-muted);
+    font-size: 0.9375rem;
+  }
+</style>

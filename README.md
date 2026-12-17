@@ -56,53 +56,6 @@ Each run goes round this loop once. The highlight shows where the run is; it sto
 
 `sentinel/orchestrator.py` wires these into the full control loop (Spec §10).
 
-## What it detects
-
-Sentinel watches **two signal streams per stage** — the data produced (🟠 *data errors*) and
-the job that produced it (🔴 *pipeline errors*) — and **correlates** them.
-
-| Stream | Check | Catches | How |
-|---|---|---|---|
-| 🟠 Data | **Freshness** | late / stale data | `freshness_minutes` > SLA |
-| 🟠 Data | **Volume** | too few / too many rows | rolling z‑score ≥ 3 or outside bounds |
-| 🟠 Data | **Null‑rate** | completeness spikes | per‑column threshold or z ≥ 3 |
-| 🟠 Data | **Schema** | column added / removed / retyped | schema‑hash diff |
-| 🟠 Data | **Distribution** | value drift | PSI ≥ 0.2 / median z ≥ 3 |
-| 🟠 Data | **Validity / range** | impossible values (negatives, sensor spikes) | min/max vs configured range |
-| 🟠 Data | **Uniqueness** | duplicate rows / non‑idempotent retries | duplicate‑rate on a key |
-| 🔴 Ops | **OOM** | out‑of‑memory kill | job failed, exit code 137 |
-| 🔴 Ops | **Timeout** | hung / over‑SLA job | exit 124 or duration > SLA |
-| 🔴 Ops | **Slow / compute** | compute pressure, skew | duration z‑score spike |
-| 🔴 Ops | **Retry storm** | API throttling (429), instability | retries over ceiling |
-| 🔴 Ops | **Job failed / skipped** | upstream failure | orchestrator status (`failed`, `skipped`, `upstream_failed`) |
-| ⚪ Yours | **External checks** | anything your own tests catch (e.g. dbt tests) | `fail`/`error` → high, `warn` → low |
-
-Operational signals are read from the job's `status / duration / retries / exit_code` — exactly
-how a real orchestrator (Prefect / Airflow / Spark) exposes them. Every job is checked, also a
-job that produces no table (a fetch, a sensor, a dbt task), against that job's own history in the
-same dataset. Duration and retry limits apply to data stages and to the jobs named in the
-contract's `job_limits`, so a long-waiting sensor is not a timeout:
-
-```yaml
-job_limits:
-  fetch_311_day: {max_duration_seconds: 600, max_retries: 3}
-```
-
-Results of your own checks go in as `observe_run(..., checks=[ExternalCheck(name=..., status="fail")])`.
-A check alert clears once later runs report `pass` for it; `not_run` neither alerts nor clears. (Validity, uniqueness, and the
-operational checks **extend** the spec's normative five — additively and opt-in via Intent.)
-
-**The differentiator — correlation:** when an upstream job failure *causes* a downstream data
-fault, Sentinel flags both, groups them into one incident (most upstream stage first) and gives
-the LLM every symptom plus the jobs' operational signals, so it can name the failing job rather
-than the data. How well it *labels* that cause is measured below, and is currently the weak spot.
-
-**Out of scope** (documented, not built): streaming‑runtime failures (backpressure, poison
-pills, rebalance storms), orchestration‑*engine* problems (circular DAGs), and subtle in‑range
-hardware corruption. Sentinel complements crash‑monitoring tools (Datadog / PagerDuty) — it
-catches *silent data* failures and correlates them with job state, rather than re‑alerting
-infrastructure crashes.
-
 ## Live pipeline-flow animation
 
 The dashboard's **🔀 Pipeline Flow** tab renders the real data architecture as a live animated
@@ -150,10 +103,14 @@ python scripts/seed_demo.py --fresh
 sentinel dashboard
 ```
 
-To use Sentinel from your own project, install it from this repository. The core alone runs the
-whole loop with rules. The extras add `memory` (similar past incidents), `llm` (Claude reports) and
-`dashboard`, or all three (`gemini` and `openai` add the other report providers, see
-[Other LLM providers](#other-llm-providers)):
+Install it into your own project, then try it on a public sample (needs internet access):
+
+```bash
+pip install "sentinel-observability[all]"
+sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
+```
+
+Until v0.1 is on PyPI, install the current `main` from this repository:
 
 ```bash
 pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
@@ -200,177 +157,14 @@ for incident in incidents:
 ```
 
 Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
-**dbt.** Run `sentinel observe-dbt` right after each build, from the dbt project folder:
+`sentinel web` is the browser app, with accounts. Its screens come built into the PyPI release. For a git install, run
+`npm ci && npm run build` in `web/` first, then `pip install -e ".[web]"`.
 
-```bash
-dbt build --vars '{day: "2026-12-10"}'
-sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-12-10 --dbt-exit $?
-```
-
-Every model, seed, snapshot and hook becomes a job (a skipped model counts as `upstream_failed`),
-every test a check, and the tables of the models that built are read (read-only) as stages.
-`--day` means the end of that day in the contract's `weekend_baseline_tz`, else UTC. Observing
-the same build twice does nothing. Pass `--dbt-exit $?`: when dbt can't start (a parse error, exit 2) it
-writes no results and leaves the previous build's in `target/`, so Sentinel reads nothing and
-records the `dbt` job as failed. It does the same for results whose `invocation_id` is already
-recorded for another day. From Python: `sentinel.integrations.dbt.observe_dbt(...)`, which also
-takes `not_before` (the build's start time) to refuse older results.
-
-`--warehouse` is where dbt builds: a DuckDB file, or one of these URLs. Give Sentinel a role that
-can only read the models. Put a URL with a password in `SENTINEL_WAREHOUSE_URL` (for example in
-`.env`) and leave `--warehouse` out: a command line is kept in shell history, shown in the process
-list, and printed in Airflow's task log.
-
-| Warehouse | `--warehouse` | Install | Read-only access |
-|---|---|---|---|
-| DuckDB | `warehouse.duckdb` | (included) | opened read-only |
-| Postgres | `postgresql://user:password@host/db` (the database dbt builds into) | `[postgres]` | a role with `SELECT` on the models' schemas; Sentinel's session is read-only too |
-| Snowflake | `snowflake://user:password@account/database?warehouse=WH&role=READER` (other query keys go to `snowflake.connector.connect`) | `[snowflake]` | a role with `USAGE` and `SELECT` on the models |
-| BigQuery | `bigquery://project?location=EU` (signs in with Google's default credentials) | `[bigquery]` | BigQuery Data Viewer and Job User |
-
-Snowflake and BigQuery are tested against fake drivers, not live accounts: please report what
-breaks. Each column is typed from its declared warehouse type, so a column's type doesn't
-change with its values, its NULLs or the computer's time zone, which would raise a false schema
-alarm. A model over `SENTINEL_DBT_MAX_ROWS` rows (or, on BigQuery, over
-`SENTINEL_BIGQUERY_MAX_BYTES` billed) isn't measured: it gets a low `sentinel_model_too_large.<model>`
-warning, and the rest of the build is recorded.
-
-*Upgrading:* models observed from a DuckDB warehouse before this version get **one schema alarm**
-on their next build, because their columns are now typed consistently (for example `int32` →
-`Int64`, `datetime64[us, <your time zone>]` → `datetime64[us, UTC]`). Dismiss that one.
-
-**Airflow 3.** Install Sentinel in the Airflow image (under Airflow's constraints file) and add
-one last task to the DAG that runs whatever happened before it:
-
-```python
-from airflow.sdk import get_current_context, task
-from sentinel.integrations import airflow as sentinel_airflow
-
-@task(trigger_rule="all_done", retries=3)
-def sentinel_check():
-    context = get_current_context()
-    sentinel_airflow.observe(
-        context, "orders",                         # contract
-        # end of the data this DAG run covers (a manual run has no interval: its trigger time)
-        period_end=context["data_interval_end"] or context["dag_run"].run_after,
-        dbt_task_id="dbt_build",                   # optional: the task that ran `dbt build`
-        dbt_target="/opt/airflow/dbt/target", warehouse="/opt/airflow/warehouse.duckdb")
-```
-
-Every other task of the DAG run becomes a job (failed, `upstream_failed`, retries, duration).
-The dbt build is read only if `dbt_task_id` finished in this try of the DAG run, so a run whose
-dbt task never started doesn't report the previous build. A retried or cleared task makes the
-next call a new attempt of the same period; calling it twice on the same state does nothing.
-
-Set `AIRFLOW_API_URL`, `AIRFLOW_USERNAME` and `AIRFLOW_PASSWORD` for both the task and the
-dashboard. Sentinel reads task states through Airflow's REST API, and approving a re-run in the
-dashboard clears a task in that DAG run so Airflow runs it again: the earliest failed task,
-else the incident's stage if it is a task, else the dbt task (a dbt model's incident re-runs the
-dbt task, even when an Airflow task has the model's name). Each incident links to its DAG run
-and task in Airflow's UI; set `AIRFLOW_UI_URL` when the browser reaches Airflow at another
-address than Sentinel does (in Docker, for example). A full, runnable example with
-Docker, dbt and a fault you can approve away is in
-[examples/nyc311_airflow_dbt](examples/nyc311_airflow_dbt/README.md).
-
-**Developing without spending Claude credit.** Set `SENTINEL_LLM_PROVIDER=gemini` and
-`GEMINI_API_KEY` (free key from Google AI Studio), and run `pip install -e ".[gemini]"`. LLM
-reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached
-separately and its results record the model. **Gemini scores are for development only:**
-they don't predict Claude's, and every published number in this README is from Claude.
-Free-tier quotas are small and per model (`gemini-3.5-flash` allowed only 20 requests a
-day), so the default is `gemini-3.5-flash-lite`, and `--samples 1` makes a dev eval about
-33 calls instead of 77. Switch back with `SENTINEL_LLM_PROVIDER=claude`. On the free tier Google may use prompts to
-improve its models, so send only synthetic or non-sensitive data through it.
-
-### Other LLM providers
-
-Any OpenAI-style API works through one adapter: set three things in `.env` and run
-`pip install "sentinel-observability[openai]"` (or `-e ".[openai]"` in this repository).
-
-```bash
-SENTINEL_LLM_PROVIDER=groq          # openai, azure, groq, openrouter, ollama or vllm
-SENTINEL_LLM_MODEL=llama-3.3-70b-versatile
-SENTINEL_LLM_API_KEY=gsk_...        # not needed for ollama and vllm
-```
-
-Each provider has its usual address (Ollama `http://localhost:11434/v1`, vLLM
-`http://localhost:8000/v1`); `SENTINEL_LLM_BASE_URL` sets another one, and Azure needs it
-(`https://<resource>.openai.azure.com/openai/v1/`). Reports ask for JSON that matches the report
-schema; a server or model that can't do that is asked again with the prompt's own JSON
-instructions. `SENTINEL_LLM_MODEL` and `SENTINEL_LLM_API_KEY` also work for Claude and Gemini.
-Like Gemini's, these scores don't predict Claude's.
-
-The dashboard shows the **health timeline**, an **incident feed** with the report and
-**Approve / Reject (reason-coded) / Modify / Snooze / Undo** controls plus an action preview
-(a real dry run: how many rows would move), and the **audit log** with a hash-chain integrity
-check.
-
-**What "Approve" does.** Approving runs the action (quarantine or a real re-run of that day)
-after any required typed confirmation. A successful action moves the incident to **acted**,
-not resolved: it is marked **resolved** only when the following runs show every anomaly in it
-has cleared, judged by the same detection rules. A failed action leaves the incident awaiting
-approval and is audited as `action_failed`. If the same symptom shows up again in the next run,
-the action did not stop the fault and the incident goes back to awaiting approval. Only a re-run
-is credited as a working fix (`fix_worked`); clean runs after a quarantine show that the source
-recovered, not that the quarantine fixed it. Quarantining a stage also moves that run's rows
-in every stage derived from it. Quarantine can be undone; a re-run cannot.
-
-**Repeats, escalation and "Not a problem".** A symptom that continues on the next run is added
-to its open incident, with no new alert. If it gets materially worse (2× the size, or a
-higher severity), it opens a new incident with a fresh diagnosis, marked `escalated` and
-linked to the old one in the audit log. Marking an incident *Not a problem* creates a 30-day
-rule. The rule limits the metric's actual value, not its score: dismissing a +25% surge
-(12,500 rows on a 10,000 baseline) silences surges up to 13,750 rows, never a bigger surge
-and never a drop.
-
-### Keep results in Postgres
-
-By default Sentinel keeps its results (runs, metrics, incidents, the audit log, contracts) in
-one DuckDB file, which one process writes at a time. For several pipelines, Airflow workers on
-several machines, or a dashboard beside busy writers, keep them in Postgres instead:
-
-```bash
-pip install "sentinel-observability[postgres]"
-export SENTINEL_DB_URL=postgresql://user:password@host/sentinel   # an empty database
-sentinel copy-store --from data/sentinel.duckdb                   # optional: bring your history over
-```
-
-SQLAlchemy's form, `postgresql+psycopg://…` (as in Airflow's own settings), works too; any
-other `scheme://` address is refused. `copy-store` copies into an empty store only, and checks
-the audit chain afterwards. What changes on Postgres:
-
-- Several processes and machines write at once. Sentinel's saves still take turns: one run is
-  saved at a time, and it holds that turn while it writes its LLM report and posts to Slack.
-  Viewing the dashboard doesn't wait for a run, but a decision there (approve, snooze, dismiss)
-  is a save too: during a long report it waits for the run, and that dashboard's other page
-  loads wait behind it.
-- Incident memory stays in local files (`chroma_data/` in the home folder), so each machine
-  has its own: a worker on another machine doesn't see the memories this one writes.
-  Chroma, which keeps them, supports one writing process per folder. The dashboard and
-  the runs both write to it (on a decision, and when an incident closes itself), so two
-  processes writing at once can lose a memory. A failed memory write is logged and the
-  decision or run still goes through.
-- Sentinel keeps no copy of your rows, so quarantine isn't offered (`keep_rows=True` is refused,
-  and the PaySim demo runs without it). Copied runs lose it too: their rows stay in the file.
-
-## Security and operations
-
-- **Action targets are allow-listed.** An action may only name a pipeline stage. LLM output
-  is treated as untrusted data and an off-list target is replaced by the incident's stage
-  (and recorded in the audit log). Quarantine/restore are single transactions.
-- **Operator identity.** Every decision needs an operator name, recorded in the resolution
-  and audit log. `sentinel dashboard` listens on this computer only; to share it, pass
-  `--server.address=0.0.0.0` and set `SENTINEL_DASHBOARD_PASSWORD` to put it behind a shared
-  password. This is a gate for a local or small-team deployment, not per-user auth: put
-  a real SSO proxy in front for anything shared.
-- **Tamper-evident audit log.** Each entry stores the SHA-256 of the previous entry; the
-  Audit tab verifies the chain. It detects edits and deletions inside the log, not truncation
-  of its tail (that needs an external anchor).
-- **One writer at a time.** With the default DuckDB file, a single process writes. Don't run
-  `seed_demo.py` / the evaluation against `data/sentinel.duckdb` while the dashboard has it
-  open; the store reports a clear error if the file is locked.
+dbt, Airflow, Postgres, other LLM providers, every setting and the limits are in the
+**[full docs](https://lokeshloki1219.github.io/sentinel-data-observability/docs/)**.
 
 ## Evaluation
 
@@ -456,7 +250,7 @@ The faults above all break something visible: schema, volume, freshness or a dec
 The harder case is data that passes all of that and is still wrong.
 `python -m evaluation.silent_faults` injects 10 such faults into the raw batch (no LLM):
 
-Results with the client rules in `sentinel/intent/datasets/transactions.yaml` (see below):
+Results with the client rules in `sentinel/intent/datasets/transactions.yaml` (see [contract fields](https://lokeshloki1219.github.io/sentinel-data-observability/docs/reference/contract-fields/)):
 
 | Fault | Steady volume | ±20% daily volume | Caught by |
 |---|---|---|---|
@@ -479,50 +273,6 @@ meaning ("balances no longer add up") and they report by name. What still passes
 loss of rows or near-duplicates hidden inside normal volume noise; catching those needs a
 source-side row count to reconcile against, which the demo pipeline doesn't have. And the
 probe only checks faults we thought of: anything a contract doesn't state is still unchecked.
-
-### Client rules in the data contract
-
-The intent file can state what the *client* expects, not just shape and volume:
-
-```yaml
-row_rules:            # pandas expression per row; fraction of rows breaking it ≤ max_violation_pct
-  - name: dest_balance_consistent
-    expr: "abs(newbalanceDest - oldbalanceDest - amount) <= 250"
-    max_violation_pct: 0.001
-  - name: flagged_implies_fraud
-    expr: "isFlaggedFraud <= isFraud"
-    where: "type == 'TRANSFER'"   # optional: only rows matching this are checked
-accepted_values:
-  type: [CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER]
-mean_ranges:          # batch-level: e.g. the fraud label rate
-  isFraud: {min: 0.001, max: 0.05}
-event_time_column: step   # optional; never guessed from column names
-```
-
-A broken rule is a `validity` anomaly named `rule.<name>` with severity at least *high*. It
-bypasses the baseline, so it fires on the first bad run. A rule that can't be evaluated
-(bad syntax) is reported as a finding, not skipped silently. A contract entry naming a
-column the dataset has never had (a typo such as `amout`) raises `contract.unknown_column`,
-which names each bad entry and stays open until the file is fixed. A column that existed and
-then disappeared is reported by the schema check instead. Rules are pandas expressions over
-one batch, so the intent file is trusted config: only the data owner should edit it.
-
-### Differential diagnosis (not generic fixes)
-
-The reasoner is given a **failure-mode playbook** + pre-computed **signal digest** (current vs
-baseline: volume, duration, retries, exit-code, schema-changed) and returns a **ranked
-differential** — candidate causes, each with the discriminating signal and its *targeted* fix —
-instead of one reflexive remedy. For an OOM (`exit 137`) with **stable input volume**:
-
-> ❌ *Generic:* "enriched ran out of memory → increase memory allocation."
->
-> ✅ *Differential:*
-> - 🔴 **Memory leak / unbounded cache / runaway logging** — _exit 137 with stable row_count (9980 vs ~10000), memory grows independent of volume_ → **fix:** profile heap; cap/rotate logs, bound cache, stream instead of accumulate
-> - 🟠 **Oversized broadcast / collect()** — _OOM hit early (3s)_ → **fix:** join on partitioned data instead of broadcasting a large table
-> - 🟡 **Container memory genuinely too low** — _no volume growth_ → **fix:** _last resort only after ruling out the above_ — raise the limit
-
-"Increase resources" is explicitly demoted to a last resort unless the evidence shows genuine
-under-provisioning with stable input.
 
 ## Tests
 
@@ -613,64 +363,8 @@ Known limits:
   and replays what was missed. Replays are de-duplicated, but they all land in one window, so
   that window is larger than normal.
 
-## Environment variables
-
-| Variable | Required for | Default |
-|----------|--------------|---------|
-| `SENTINEL_LLM_PROVIDER` | `claude`, `gemini` (development only), or an OpenAI-style API: `openai`, `azure`, `groq`, `openrouter`, `ollama`, `vllm` | `claude` |
-| `SENTINEL_LLM_MODEL` | model for incident reports (required for the OpenAI-style providers) | the provider's model below |
-| `SENTINEL_LLM_API_KEY` | key for that provider (`--use-llm`, dashboard LLM reports) | the provider's key below |
-| `SENTINEL_LLM_BASE_URL` | another address for an OpenAI-style provider (required for `azure`) | the provider's usual one |
-| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | Claude, when the `SENTINEL_LLM_*` ones are empty | — / `claude-sonnet-4-6` |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini, when the `SENTINEL_LLM_*` ones are empty | — / `gemini-3.5-flash-lite` |
-| `SLACK_WEBHOOK_URL` | Slack routing of high/critical incidents | disabled |
-| `SENTINEL_HOME` | folder that holds `.env`, `data/`, memory and `contracts/` (set it in the shell, not in `.env`) | the folder Sentinel runs from |
-| `SENTINEL_CONTRACTS_DIR` | where `load_intent("<name>")` looks before the built-in contracts (a path to a `.yaml` file also works) | `contracts/` in the home folder |
-| `SENTINEL_DB_URL` | where Sentinel keeps its results: a DuckDB file (relative paths resolve from the home folder) or a `postgresql://` (or `postgresql+psycopg://`) URL | `data/sentinel.duckdb` |
-| `SENTINEL_WAREHOUSE_URL` | `sentinel observe-dbt`'s warehouse when `--warehouse` is left out; keeps a password off the command line | — |
-| `SENTINEL_DBT_MAX_ROWS` | the most rows of one dbt model read into memory; a bigger model isn't measured (a low warning instead) | `5000000` |
-| `SENTINEL_BIGQUERY_MAX_BYTES` | the most bytes one BigQuery model read may bill; a bigger model isn't read | `10000000000` (10 GB) |
-| `SENTINEL_DASHBOARD_PASSWORD` | optional shared password for the dashboard | disabled |
-| `MEMORY_MAX_DISTANCE` | drop retrieved past incidents farther than this | `1.2` |
-| `AIRFLOW_API_URL` / `AIRFLOW_USERNAME` / `AIRFLOW_PASSWORD` | the Airflow adapter: read task states, clear a task on an approved re-run | — |
-| `AIRFLOW_UI_URL` | where the dashboard's incident links open Airflow's UI | `AIRFLOW_API_URL` |
-| `SOCRATA_APP_TOKEN` | optional NYC Open Data app token (fewer throttled 311 requests) | none |
-| `SENTINEL_WIKI_UA` | User-Agent for the Wikimedia stream (add your contact details) | generic, no personal data |
-
-## Limitations
-
-- **Evaluation is synthetic.** The evaluation numbers come from a synthetic PaySim-style generator
-  and injected faults. The real-data runs above report alert rates whose alerts were not judged.
-- **Small evaluation.** 11 labelled fault scenarios; the confidence intervals are wide, and
-  the report-quality rubric is a keyword heuristic, not human grading.
-- **One writer at a time.** With the default DuckDB file, one process writes Sentinel's results
-  at a time: the dashboard waits a few seconds for a writer and `observe` up to a minute,
-  which is fine for one pipeline. On Postgres many processes write at once, but their saves
-  still take turns, one run at a time across all datasets, and a run holds its turn while it
-  writes its LLM report, so a dashboard decision can wait that long. The dashboard is a
-  Streamlit app, not a multi-user service.
-- **dbt: whole tables.** Each built model's table is read whole into pandas, on every warehouse.
-  An incremental model's table holds its whole history, so each build reads all of it, and on
-  BigQuery that is billed every build. The caps (`SENTINEL_DBT_MAX_ROWS`,
-  `SENTINEL_BIGQUERY_MAX_BYTES`) skip a model that is too big instead of failing the run.
-  Computing the numbers inside the warehouse would remove this limit.
-- **No changes in your warehouse.** Quarantine moves rows only in Sentinel's own store, so it
-  needs `keep_rows=True`; Sentinel never deletes or moves rows in a dbt warehouse.
-- **Two executable actions.** `quarantine_batch` and `rerun_job` (the demo pipeline's re-run,
-  or clearing a task in an Airflow DAG run). `backfill` is defined but blocked until it has an
-  executor. `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, so there
-  is nothing to quarantine; runs from anywhere but the demo and Airflow show re-run greyed out,
-  with the reason.
-- **Airflow:** a re-run counts one retry on the cleared task (clearing raises its try number).
-  For a reschedule sensor, Airflow's API reports only the last poke's duration, so give
-  sensors no time limit in `job_limits`.
-- **Only what the contract states is checked.** Client rules catch meaning-level faults
-  (see *Silent bad data*: 8/10 under realistic noise), but someone has to write them. A
-  small loss of rows or near-duplicates inside normal volume noise still pass.
-- **Freshness needs a timestamp.** If a batch carries no event time, freshness is reported
-  as unknown and that check is skipped.
-
 ## Docs
 
+- [Full docs](https://lokeshloki1219.github.io/sentinel-data-observability/docs/): guides, concepts, settings, commands, security, limitations
 - [docs/architecture.md](docs/architecture.md) — Mermaid diagrams (six layers + operating loop)
 - [docs/writeup.md](docs/writeup.md) — design rationale, evaluation results, documented failure cases, trade-offs

@@ -1,0 +1,63 @@
+---
+// A code window: a header row naming what the code is, with its copy button, and the code below.
+// The button sits in the header, never over the code, so long lines scroll without hiding under it.
+import CopyButton from "./CopyButton.astro";
+
+interface Props {
+  id: string;
+  code: string;
+  label: string;
+  copy?: string;
+}
+const { id, code, label, copy = "Copy" } = Astro.props;
+---
+
+<div class="code">
+  <div class="head">
+    <span class="label">{label}</span>
+    <CopyButton target={id} label={copy} />
+  </div>
+  <pre id={id} tabindex="0"><code>{code}</code></pre>
+</div>
+
+<style>
+  .code {
+    border: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+    border-radius: var(--sn-radius);
+    overflow: hidden;
+    background: var(--sn-surface);
+    min-width: 0;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sn-space-3);
+    min-height: 2.75rem;
+    padding: var(--sn-space-1) var(--sn-space-2) var(--sn-space-1) var(--sn-space-4);
+    background: var(--sn-bg);
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
+    font-size: 0.8125rem;
+    color: var(--sn-text-muted);
+  }
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .head :global(.copy) {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 2rem;
+    padding: 0 var(--sn-space-3);
+    font-size: 0.8125rem;
+  }
+  pre {
+    margin: 0;
+    padding: var(--sn-space-4);
+    overflow-x: auto;
+    font-size: 0.8125rem;
+    line-height: 1.65;
+  }
+</style>

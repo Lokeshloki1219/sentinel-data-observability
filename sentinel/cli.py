@@ -13,6 +13,7 @@ commands:
   try nyc311|wiki_rc ...   run Sentinel on a public sample (sentinel try --help)
   observe-dbt ...          observe one dbt build (sentinel observe-dbt --help)
   dashboard [options]      open the dashboard (extra options go to streamlit run)
+  web [options]            run the web app, and manage its accounts (sentinel web --help)
   copy-store --from FILE   copy a DuckDB store into SENTINEL_DB_URL (or --to URL), e.g. Postgres
 
 Sentinel keeps .env, data/ and memory in $SENTINEL_HOME, else in the current folder."""
@@ -89,6 +90,9 @@ def main(argv: list[str] | None = None) -> int:
         return dashboard(rest)
     if command == "copy-store":
         return copy_store(rest)
+    if command == "web":
+        from sentinel.web import cli as web_cli
+        return web_cli.main(rest)
     print(USAGE, file=sys.stdout if command in ("-h", "--help") else sys.stderr)
     return 0 if command in ("-h", "--help") else 2
 

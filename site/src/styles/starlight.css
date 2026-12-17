@@ -1,0 +1,63 @@
+/* Maps Starlight's variables onto the shared design tokens (../../../design/tokens.css, DESIGN.md).
+   The tokens already change with data-theme, which Starlight's theme switch sets on <html>,
+   so one mapping serves both themes. */
+:root {
+  --sl-font: var(--sn-font-body);
+  --sl-font-mono: var(--sn-font-mono);
+
+  --sl-color-bg: var(--sn-bg);
+  --sl-color-bg-nav: var(--sn-bg);
+  --sl-color-bg-sidebar: var(--sn-bg);
+  --sl-color-bg-inline-code: var(--sn-surface);
+  --sl-color-bg-accent: var(--sn-accent);
+  --sl-color-hairline: color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  --sl-color-hairline-light: var(--sl-color-hairline);
+  --sl-color-hairline-shade: var(--sl-color-hairline);
+
+  --sl-color-white: var(--sn-text);
+  --sl-color-gray-1: var(--sn-text);
+  --sl-color-gray-2: var(--sn-text);
+  --sl-color-gray-3: var(--sn-text-muted);
+  --sl-color-gray-4: var(--sn-text-muted);
+  --sl-color-gray-5: var(--sn-border);
+  --sl-color-gray-6: color-mix(in srgb, var(--sn-border) 25%, var(--sn-bg));
+  --sl-color-gray-7: var(--sn-surface);
+  --sl-color-black: var(--sn-bg);
+
+  --sl-color-text: var(--sn-text);
+  --sl-color-text-accent: var(--sn-accent);
+  --sl-color-text-invert: var(--sn-bg);
+
+  --sl-color-accent: var(--sn-accent);
+  --sl-color-accent-high: var(--sn-accent);
+  --sl-color-accent-low: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+
+  --sl-border-radius: var(--sn-radius);
+}
+
+:focus-visible {
+  outline: 2px solid var(--sn-focus);
+  outline-offset: 2px;
+}
+
+/* Tables wrap instead of scrolling sideways: a scrolling table would need keyboard focus (WCAG 2.1.1),
+   and Starlight offers no hook to give it one. */
+.sl-markdown-content table {
+  display: table;
+  width: 100%;
+}
+.sl-markdown-content :is(th, td) {
+  overflow-wrap: break-word; /* "anywhere" lets the auto table layout squeeze a column to one letter wide */
+}
+.sl-markdown-content :is(th, td) code {
+  overflow-wrap: anywhere;
+}
+
+/* On a phone the words alone are wider than the screen, so there cells may break anywhere. */
+@media (max-width: 30rem) {
+  .sl-markdown-content :is(th, td) {
+    overflow-wrap: anywhere;
+    padding-inline: 0.25rem;
+    font-size: 0.8125rem;
+  }
+}

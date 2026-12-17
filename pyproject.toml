@@ -39,11 +39,20 @@ postgres = ["psycopg[binary]>=3.2,<4"]
 # come as Arrow tables: the drivers' own [pandas] extras aren't needed (Snowflake's wants pandas<3).
 snowflake = ["snowflake-connector-python>=4.0,<5", "pyarrow>=14"]
 bigquery = ["google-cloud-bigquery>=3.30,<4", "pyarrow>=14"]
+# The web app (sentinel web). Airflow 3.4's constraints-3.12 pin fastapi 0.162.0 and uvicorn 0.54.0;
+# both are 0.x, so the upper bound is the next major.
+web = [
+    "sentinel-observability[memory]",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+]
 all = ["sentinel-observability[memory,llm,dashboard,postgres]"]
 dev = [
-    "sentinel-observability[all,snowflake,bigquery]",  # CI then shows they install beside chromadb
+    "sentinel-observability[all,snowflake,bigquery,web]",  # CI then shows they install beside chromadb
     "pytest>=8.2,<9",
+    "httpx>=0.27,<1",  # FastAPI TestClient
     "ruff>=0.5,<1",
+    "hatchling",  # tests/web/test_packaging.py builds the wheel offline
 ]
 viz = [
     "matplotlib>=3.8,<4",   # regenerate docs/*.png via `python -m evaluation.plots`
@@ -58,6 +67,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["sentinel"]  # evaluation/, scripts/ and tests/ stay in the repository
+artifacts = ["sentinel/web/static/**"]  # built by `npm run build` in web/, gitignored, so listed here
 
 [tool.ruff]
 line-length = 120
@@ -77,3 +87,4 @@ select = ["E", "F", "I", "W"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["real_memory: builds the memory store itself instead of using the test one"]

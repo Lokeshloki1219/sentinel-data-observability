@@ -1,0 +1,110 @@
+/* Sentinel design tokens. Source of truth: DESIGN.md at the repo root.
+   Shared by the website (site/) and the self-hosted web app. Token names are fixed.
+   Check after any change: node design/check-contrast.mjs */
+
+:root {
+  color-scheme: light;
+
+  /* White page; surface is the soft grey of code blocks and bands */
+  --sn-bg: #ffffff;
+  --sn-surface: #f5f7f9;
+  --sn-text: #14212d;
+  --sn-text-muted: #4b5966;
+  --sn-border: #7a8794;
+  --sn-accent: #1f55c0;
+  --sn-focus: #173e94;
+
+  /* Severity: always paired with its shape and word (DESIGN.md, Severity) */
+  --sn-sev-critical: #853125;
+  --sn-sev-high: #c77849;
+  --sn-sev-medium: #786909;
+  --sn-sev-low: #882baf;
+  --sn-ok: #0c9794;
+
+  /* Chart series, fixed order, never cycled */
+  --sn-chart-1: #2a64c8;
+  --sn-chart-2: #c45a12;
+  --sn-chart-3: #00866f;
+  --sn-chart-4: #9a7300;
+  --sn-chart-5: #c03c7a;
+  --sn-chart-6: #4e7a12;
+
+  /* Type: Atkinson Hyperlegible Next / Mono (SIL OFL), self-hosted by each app */
+  --sn-font-body: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --sn-font-display: var(--sn-font-body);
+  --sn-font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, "Cascadia Mono",
+    Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Space: 4px base */
+  --sn-space-1: 0.25rem;
+  --sn-space-2: 0.5rem;
+  --sn-space-3: 0.75rem;
+  --sn-space-4: 1rem;
+  --sn-space-5: 1.5rem;
+  --sn-space-6: 2rem;
+  --sn-space-7: 3rem;
+  --sn-space-8: 4rem;
+
+  --sn-radius: 0.5rem;
+
+  /* Motion */
+  --sn-motion-fast: 160ms;
+  --sn-motion-slow: 320ms;
+  --sn-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Dark: the theme toggle. Keep identical to the media block below (the check enforces it). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sn-bg: #121a21;
+  --sn-surface: #1a242d;
+  --sn-text: #e4eaef;
+  --sn-text-muted: #9aa7b3;
+  --sn-border: #64727f;
+  --sn-accent: #7ea2f2;
+  --sn-focus: #a9c1ff;
+  --sn-sev-critical: #dc7c7e;
+  --sn-sev-high: #b65105;
+  --sn-sev-medium: #ab9e09;
+  --sn-sev-low: #a773ef;
+  --sn-ok: #21adae;
+  --sn-chart-1: #5b8def;
+  --sn-chart-2: #e07a3a;
+  --sn-chart-3: #1fae94;
+  --sn-chart-4: #c29316;
+  --sn-chart-5: #e06aa0;
+  --sn-chart-6: #6fae3a;
+}
+
+/* Dark: the OS setting, unless the visitor chose light */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --sn-bg: #121a21;
+    --sn-surface: #1a242d;
+    --sn-text: #e4eaef;
+    --sn-text-muted: #9aa7b3;
+    --sn-border: #64727f;
+    --sn-accent: #7ea2f2;
+    --sn-focus: #a9c1ff;
+    --sn-sev-critical: #dc7c7e;
+    --sn-sev-high: #b65105;
+    --sn-sev-medium: #ab9e09;
+    --sn-sev-low: #a773ef;
+    --sn-ok: #21adae;
+    --sn-chart-1: #5b8def;
+    --sn-chart-2: #e07a3a;
+    --sn-chart-3: #1fae94;
+    --sn-chart-4: #c29316;
+    --sn-chart-5: #e06aa0;
+    --sn-chart-6: #6fae3a;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --sn-motion-fast: 0ms;
+    --sn-motion-slow: 0ms;
+  }
+}

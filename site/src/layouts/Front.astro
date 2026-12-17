@@ -1,0 +1,285 @@
+---
+// Layout for the site's own pages (front page, How it works, What it catches, Integrations, examples):
+// a sticky bar, main, footer.
+import "../../../design/tokens.css";
+import "../styles/fonts.css";
+import bodyFont from "../assets/fonts/atkinson-hyperlegible-next-latin.woff2?url";
+import monoFont from "../assets/fonts/atkinson-hyperlegible-mono-latin.woff2?url";
+
+interface Props {
+  title: string;
+  description: string;
+}
+const { title, description } = Astro.props;
+const version = "0.1.0"; // pyproject.toml
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const github = "https://github.com/Lokeshloki1219/sentinel-data-observability";
+const pages = [
+  { href: `${base}docs/`, text: "Docs" },
+  { href: `${base}how-it-works/`, text: "How it works" },
+  { href: `${base}what-it-catches/`, text: "What it catches" },
+  { href: `${base}integrations/`, text: "Integrations" },
+  { href: `${base}examples/nyc-311-ida/`, text: "Real data" },
+];
+const here = Astro.url.pathname.replace(/\/?$/, "/");
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="preload" href={bodyFont} as="font" type="font/woff2" crossorigin />
+    <!-- Code sits above the fold in the hero and the console, so its font loads early too. -->
+    <link rel="preload" href={monoFont} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml" />
+    <!-- Before first paint, so the page never flashes the wrong theme. -->
+    <script is:inline>
+      // The docs' theme switch stores its choice here ("auto" or missing: follow the system).
+      let stored;
+      try { stored = localStorage.getItem("starlight-theme"); } catch {} // storage can be blocked
+      document.documentElement.dataset.theme =
+        stored === "dark" || stored === "light" ? stored : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    </script>
+  </head>
+  <body>
+    <div class="top">
+      <header class="bar">
+        <p class="brand"><a class="name" href={base}>Sentinel</a> <span class="version">v{version}</span></p>
+        <nav aria-label="Site">
+          {pages.map((p) => <a href={p.href} aria-current={here === p.href ? "page" : undefined}>{p.text}</a>)}
+          <a href={github}>GitHub</a>
+        </nav>
+      </header>
+    </div>
+    <main>
+      <slot />
+    </main>
+    <footer class="bar">
+      <p>Sentinel is open source under the MIT license.</p>
+      <nav aria-label="Footer">
+        <a href={`${base}docs/quick-start/`}>Quick start</a>
+        <a href={`${base}how-it-works/`}>How it works</a>
+        <a href={`${base}what-it-catches/`}>What it catches</a>
+        <a href={`${base}integrations/`}>Integrations</a>
+        <a href={`${base}examples/nyc-311-ida/`}>NYC 311 replay</a>
+        <a href={`${base}docs/limitations/`}>Limitations</a>
+        <a href={github}>Source on GitHub</a>
+      </nav>
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  /* Keyboard focus and anchor jumps stop below the sticky bar (WCAG 2.4.11). */
+  html {
+    scroll-padding-top: 5rem;
+  }
+  body {
+    margin: 0;
+    background: var(--sn-bg);
+    color: var(--sn-text);
+    font-family: var(--sn-font-body);
+    font-size: 1rem;
+    line-height: 1.6;
+    accent-color: var(--sn-accent);
+    caret-color: var(--sn-accent);
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  }
+  :focus-visible {
+    outline: 2px solid var(--sn-focus);
+    outline-offset: 2px;
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 600;
+    line-height: 1.2;
+    text-wrap: balance;
+    margin: 0;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  a {
+    color: var(--sn-accent);
+    text-underline-offset: 0.18em;
+  }
+  code,
+  pre {
+    font-family: var(--sn-font-mono);
+  }
+  main {
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 0 var(--sn-space-5) var(--sn-space-8);
+  }
+  main > section {
+    margin-top: var(--sn-space-8);
+  }
+  body {
+    overflow-x: clip; /* full-bleed bands reach 100vw, which includes the scrollbar */
+  }
+  h1 {
+    font-size: clamp(2rem, 1.5rem + 2vw, 2.75rem);
+    letter-spacing: -0.01em;
+  }
+  h2 {
+    font-size: clamp(1.5rem, 1.25rem + 0.9vw, 2rem);
+    letter-spacing: -0.005em;
+  }
+  h3 {
+    font-size: 1.125rem;
+  }
+  /* Shared buttons: one primary per screen, the rest quiet. */
+  .button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 var(--sn-space-5);
+    border-radius: var(--sn-radius);
+    border: 1px solid color-mix(in srgb, var(--sn-border) 50%, var(--sn-bg));
+    background: var(--sn-bg);
+    color: var(--sn-text);
+    font-weight: 600;
+    text-decoration: none;
+    transition: background-color var(--sn-motion-fast) var(--sn-ease);
+  }
+  .button:hover {
+    background: var(--sn-surface);
+  }
+  .button.primary {
+    border-color: var(--sn-accent);
+    background: var(--sn-accent);
+    color: var(--sn-bg);
+  }
+  .button.primary:hover {
+    background: color-mix(in srgb, var(--sn-accent) 88%, var(--sn-text));
+  }
+  .button {
+    transition-property: background-color, transform;
+  }
+  .button:active {
+    transform: translateY(1px);
+  }
+  /* The one entrance on load: the hero rises into place once. Transform and opacity only, no layout shift. */
+  [data-enter] {
+    animation: sn-enter var(--sn-motion-slow) var(--sn-ease) both;
+  }
+  @keyframes sn-enter {
+    from {
+      opacity: 0;
+      transform: translateY(0.5rem);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-enter] {
+      animation: none;
+    }
+  }
+  .lead {
+    margin: var(--sn-space-3) 0 0;
+    max-width: 65ch;
+    color: var(--sn-text-muted);
+  }
+
+  /* Full-bleed bands: the colour runs edge to edge, the content keeps main's width. */
+  .sn-band {
+    margin-inline: calc(50% - 50vw);
+    padding: var(--sn-space-8) calc(50vw - 50%);
+    background: var(--band, transparent);
+    color: var(--sn-text);
+  }
+  main > .sn-band + .sn-band {
+    margin-top: 0;
+  }
+  .sn-surface {
+    --band: var(--sn-surface);
+    border-block: 1px solid color-mix(in srgb, var(--sn-border) 25%, var(--sn-bg));
+  }
+</style>
+
+<style>
+  /* Same width as main's content, so the footer rule lines up with the text. */
+  .bar {
+    width: min(100% - 2 * var(--sn-space-5), 72rem - 2 * var(--sn-space-5));
+    margin: 0 auto;
+    padding: var(--sn-space-4) 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sn-space-3) var(--sn-space-5);
+    align-items: center;
+    justify-content: space-between;
+  }
+  footer {
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+    color: var(--sn-text-muted);
+  }
+  footer p {
+    margin: 0;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--sn-space-5);
+  }
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: color-mix(in srgb, var(--sn-bg) 92%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  }
+  .top nav a {
+    color: var(--sn-text-muted);
+    text-decoration: none;
+  }
+  .top nav a:hover {
+    color: var(--sn-text);
+    text-decoration: underline;
+  }
+  .top nav a[aria-current="page"] {
+    color: var(--sn-text);
+    box-shadow: inset 0 -2px var(--sn-accent);
+  }
+  /* Phones: the links wrap under the name, every one visible; the taller bar stops being sticky. */
+  @media (max-width: 48rem) {
+    .top {
+      position: static;
+    }
+    .top nav {
+      gap: 0 var(--sn-space-4);
+    }
+  }
+  .brand {
+    margin: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sn-space-2);
+  }
+  .name {
+    color: var(--sn-text);
+    font-weight: 600;
+    font-size: 1.15rem;
+    text-decoration: none;
+  }
+  .version {
+    font-family: var(--sn-font-mono);
+    font-size: 0.8rem;
+    color: var(--sn-text-muted);
+  }
+  /* Touch targets: at least 24px (WCAG 2.5.8), padded towards 44px. */
+  .bar a {
+    display: inline-block;
+    padding: var(--sn-space-2) 0;
+  }
+</style>

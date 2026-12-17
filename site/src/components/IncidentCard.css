@@ -1,0 +1,275 @@
+/* IncidentCard.tsx, the front page's console. Plain CSS (islands have no scoped styles); every class
+   starts with sn-. One surface: the card inside it is a region between hairlines, not a second box. */
+.sn-console {
+  container: console / inline-size;
+  background: var(--sn-surface);
+  border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  border-radius: var(--sn-radius);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12);
+}
+:root[data-theme="dark"] .sn-console {
+  box-shadow: none; /* DESIGN.md: a hairline only in dark */
+}
+.sn-console p,
+.sn-console h3,
+.sn-console ul,
+.sn-console ol {
+  margin: 0;
+}
+.sn-console code {
+  font-size: 0.9em;
+}
+.sn-muted {
+  color: var(--sn-text-muted);
+}
+.sn-console-head,
+.sn-rail,
+.sn-pipe,
+.sn-card,
+.sn-audit {
+  padding: var(--sn-space-4) var(--sn-space-5);
+}
+.sn-rail,
+.sn-pipe,
+.sn-card,
+.sn-audit {
+  border-top: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-surface));
+}
+.sn-console-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sn-space-3);
+  padding-block: var(--sn-space-3);
+  font-weight: 600;
+}
+.sn-console-head .sn-muted {
+  font-weight: 400;
+}
+
+/* The loop: five steps; Sentinel's three are done, yours is current. */
+.sn-rail {
+  list-style: none;
+  display: grid;
+  gap: var(--sn-space-2);
+}
+.sn-rail li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sn-space-2);
+  line-height: 1.35;
+}
+.sn-step-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--sn-border) 60%, var(--sn-surface));
+  font-size: 0.833rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transform: translateY(0.3rem);
+}
+.sn-step-mark svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+.sn-step-done .sn-step-mark {
+  border-color: var(--sn-ok);
+}
+.sn-step-next {
+  color: var(--sn-text-muted);
+}
+.sn-step-now {
+  font-weight: 600;
+}
+.sn-step-now .sn-step-mark {
+  border-color: var(--sn-accent);
+  background: var(--sn-accent);
+  color: var(--sn-bg);
+}
+@container console (min-width: 34rem) {
+  .sn-rail {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: var(--sn-space-3);
+  }
+  .sn-rail li {
+    flex-direction: column;
+    align-items: flex-start;
+    font-size: 0.875rem;
+  }
+  .sn-step-mark {
+    transform: none;
+  }
+}
+
+/* The pipeline, left to right, with the stage the incident is about outlined. */
+.sn-pipe {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sn-space-4);
+}
+.sn-pipe li {
+  position: relative;
+  display: grid;
+  gap: var(--sn-space-1);
+  padding: var(--sn-space-2) var(--sn-space-3);
+  border: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  border-radius: var(--sn-radius);
+}
+.sn-pipe li + li::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: var(--sn-space-4);
+  border-top: 2px solid var(--sn-chart-1);
+}
+.sn-pipe li.sn-pipe-bad {
+  border: 1.5px solid var(--sn-sev-critical);
+}
+.sn-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sn-space-1);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.sn-status.sn-muted {
+  font-weight: 400;
+}
+.sn-status svg,
+.sn-card-chip svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.sn-ok {
+  fill: none;
+  stroke: var(--sn-ok);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sn-sev-critical {
+  fill: var(--sn-sev-critical);
+  stroke: var(--sn-sev-critical);
+}
+.sn-sev-high {
+  fill: var(--sn-sev-high);
+  stroke: var(--sn-sev-high);
+}
+.sn-sev-medium {
+  fill: var(--sn-sev-medium);
+  stroke: var(--sn-sev-medium);
+}
+.sn-sev-low {
+  fill: none;
+  stroke: var(--sn-sev-low);
+}
+
+/* The incident card. */
+.sn-card {
+  display: grid;
+  gap: var(--sn-space-2);
+}
+.sn-card h3 {
+  font-size: 1.2rem;
+  margin-bottom: var(--sn-space-1);
+}
+.sn-card-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sn-space-1) var(--sn-space-2);
+  font-weight: 600;
+}
+.sn-card-chip .sn-muted {
+  font-weight: 400;
+}
+.sn-card-fix {
+  margin-top: var(--sn-space-2) !important;
+}
+.sn-card-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sn-space-2);
+  margin-top: var(--sn-space-3);
+}
+.sn-card-choices button {
+  min-height: 2.75rem;
+  padding: 0 var(--sn-space-4);
+  font: inherit;
+  font-weight: 600;
+  color: var(--sn-text);
+  background: var(--sn-surface);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  cursor: pointer;
+  transition: background-color var(--sn-motion-fast) var(--sn-ease);
+}
+.sn-card-choices button:hover {
+  background: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+}
+.sn-card-choices button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--sn-accent);
+}
+.sn-card-choices .primary {
+  color: var(--sn-bg);
+  background: var(--sn-accent);
+  border-color: var(--sn-accent);
+}
+.sn-card-choices .primary:hover {
+  background: color-mix(in srgb, var(--sn-accent) 88%, var(--sn-text));
+}
+.sn-card-choices .primary[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--sn-bg);
+}
+.sn-card-said {
+  display: grid;
+  margin-top: var(--sn-space-2);
+}
+.sn-card-said > p {
+  grid-area: 1 / 1;
+}
+.sn-card-sizer {
+  visibility: hidden;
+}
+
+/* The audit log. */
+.sn-audit {
+  display: grid;
+  gap: var(--sn-space-2);
+  font-size: 0.875rem;
+}
+.sn-audit ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--sn-space-1);
+}
+.sn-time {
+  display: inline-block;
+  min-width: 3rem;
+  color: var(--sn-text-muted);
+  font-family: var(--sn-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Motion that answers your choice: what your choice changes comes in (keys remount them on each choice).
+   Nothing moves before you choose; reduced motion sets the duration to 0. */
+[data-chosen] .sn-new,
+[data-chosen] .sn-status,
+[data-chosen] .sn-step-text {
+  animation: sn-in var(--sn-motion-slow) var(--sn-ease) both;
+}
+@keyframes sn-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.25rem);
+  }
+}

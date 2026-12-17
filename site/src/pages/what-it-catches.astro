@@ -1,0 +1,214 @@
+---
+// What it catches: every check (docs/concepts/what-it-detects.md), then the worked examples, then what it doesn't do.
+import Front from "../layouts/Front.astro";
+import Catches from "../components/Catches.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const description =
+  "Every check Sentinel runs on your data and your jobs, with before-and-after examples of faults that leave a pipeline green.";
+
+const groups = [
+  {
+    name: "Your data",
+    note: "Measured on every stage’s output, against that stage’s own history and your contract.",
+    checks: [
+      ["Freshness", "Late or stale data", "Minutes since the newest event, against the SLA"],
+      ["Volume", "Too few or too many rows", "Rolling z-score of 3 or more, or outside your bounds"],
+      ["Null rate", "A column going empty", "Your per-column limit, or a z-score of 3 or more"],
+      ["Schema", "A column added, removed or retyped", "The schema’s hash changes"],
+      ["Distribution", "Values drifting", "PSI of 0.2 or more, or the median’s z-score"],
+      ["Validity and range", "Impossible values, such as negatives", "Your contract’s min and max"],
+      ["Uniqueness", "Duplicate rows, retries that ran twice", "Duplicate rate on a key"],
+    ],
+  },
+  {
+    name: "Your jobs and your tests",
+    note: "Read from each job’s status, duration, retries and exit code, against that job’s own history. Your own test results come in beside them.",
+    checks: [
+      ["Out of memory", "A job killed for memory", "Failed with exit code 137"],
+      ["Timeout", "A hung or over-time job", "Exit code 124, or over its time limit"],
+      ["Slow run", "Compute pressure or skew", "Duration z-score spike"],
+      ["Retry storm", "API throttling (429), instability", "Retries over the ceiling, even on a green run"],
+      ["Failed or skipped", "An upstream failure", "Status failed, skipped or upstream_failed"],
+      ["Your own tests", "Whatever your dbt or other tests catch", "Sent in as checks: fail or error is high, warn is low"],
+    ],
+  },
+];
+---
+
+<Front title="What Sentinel catches" {description}>
+  <section class="intro" aria-labelledby="page-heading">
+    <h1 id="page-heading">What Sentinel catches</h1>
+    <p class="lead">
+      Twelve checks on your data and your jobs, plus your own tests. Contract rules fire on the first bad run;
+      statistical checks start once a dataset has 5 earlier runs to compare with.
+    </p>
+  </section>
+
+  <Catches heading="Examples" />
+
+  {
+    groups.map((g, gi) => (
+      <section class:list={["group", { "sn-band sn-surface": gi === 1 }]} aria-labelledby={`g-${gi}`}>
+        <div class="group-head">
+          <h2 id={`g-${gi}`}>{g.name}</h2>
+          <p>{g.note}</p>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Check</th>
+              <th scope="col">Catches</th>
+              <th scope="col">How</th>
+            </tr>
+          </thead>
+          <tbody>
+            {g.checks.map(([check, catches, how]) => (
+              <tr>
+                <th scope="row">{check}</th>
+                <td>{catches}</td>
+                <td>{how}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    ))
+  }
+
+  <section class="sn-band sn-surface" aria-labelledby="one-heading">
+    <div class="two">
+      <div>
+        <h2 id="one-heading">Related symptoms become one incident</h2>
+        <p class="lead">
+          When a failed job upstream causes a bad table downstream, Sentinel flags both and groups them into one
+          incident, most upstream first. The explanation then names the job, not just the data. A symptom that
+          continues on the next run joins the same incident.
+        </p>
+      </div>
+      <div>
+        <h3>Your own rules</h3>
+        <p>
+          A rule in your contract, such as “money can’t vanish between accounts”, is checked on every run and flagged
+          high the first time it breaks. A contract entry naming a column the dataset never had (a typo like{" "}
+          <code>amout</code>) is reported too, until the file is fixed.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="not-heading">
+    <h2 id="not-heading">What it doesn’t catch</h2>
+    <ul class="nots">
+      <li>Only what your contract states is checked by rule. A small loss of rows, or near-duplicates, inside normal volume noise still pass.</li>
+      <li>Freshness needs a timestamp in the batch. Without one it is reported as unknown.</li>
+      <li>Streaming-runtime failures (backpressure, poison pills), orchestration-engine problems and in-range hardware corruption are out of scope.</li>
+      <li>It doesn’t re-alert crashes your infrastructure monitoring already sees. It complements those tools.</li>
+    </ul>
+    <p class="more">
+      The full list is in <a href={`${base}docs/limitations/`}>limitations</a>, and every check’s settings in{" "}
+      <a href={`${base}docs/concepts/what-it-detects/`}>what it detects</a>.
+    </p>
+  </section>
+</Front>
+
+<style>
+  .intro {
+    padding-top: var(--sn-space-7);
+  }
+  .group-head {
+    display: grid;
+    gap: var(--sn-space-2) var(--sn-space-8);
+  }
+  @media (min-width: 64rem) {
+    .group-head {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: end;
+    }
+  }
+  .group-head p {
+    margin: 0;
+    color: var(--sn-text-muted);
+    max-width: 60ch;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin-top: var(--sn-space-5);
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: var(--sn-space-3) var(--sn-space-4) var(--sn-space-3) 0;
+    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+  }
+  thead th {
+    border-top: 0;
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
+  tbody th {
+    width: 24%;
+  }
+  td:last-child {
+    color: var(--sn-text-muted);
+  }
+  /* On phones each row becomes a small block: the check, then what it catches, then how. */
+  @media (max-width: 40rem) {
+    thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    tr,
+    th,
+    td {
+      display: block;
+      width: auto;
+    }
+    tbody tr {
+      border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+      padding: var(--sn-space-3) 0;
+    }
+    tbody th,
+    td {
+      border: 0;
+      padding: 0;
+    }
+    tbody tr:first-child {
+      border-top: 0;
+    }
+    thead + tbody tr:first-child {
+      border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    }
+  }
+  .two {
+    display: grid;
+    gap: var(--sn-space-6) var(--sn-space-8);
+  }
+  @media (min-width: 64rem) {
+    .two {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+  h3 {
+    font-size: 1.2rem;
+  }
+  .two p {
+    max-width: 60ch;
+  }
+  .nots {
+    margin: var(--sn-space-5) 0 0;
+    padding-left: var(--sn-space-5);
+    display: grid;
+    gap: var(--sn-space-3);
+    max-width: 68ch;
+  }
+  .more {
+    margin: var(--sn-space-5) 0 0;
+    color: var(--sn-text-muted);
+  }
+</style>

@@ -1,0 +1,60 @@
+---
+title: Plain Python
+description: Write a contract, call observe_run at the end of a pipeline run, and read the incidents.
+---
+
+Write one data contract per dataset. Sentinel checks only what the contract declares, plus statistical drift once a dataset has history.
+
+```yaml
+# contracts/orders.yaml  (Sentinel looks in contracts/ in the folder it runs from)
+dataset: orders
+owner: data-team
+criticality: high
+accepted_null_pct: {customer_id: 0.01}
+expected_ranges: {amount: {min: 0, max: 100000}}
+```
+
+At the end of each pipeline run, tell Sentinel what the run produced:
+
+```python
+from datetime import datetime, timezone
+
+import pandas as pd
+
+from sentinel import ExternalCheck, JobStatus, OperationalSignals, SentinelStore, observe_run
+
+store = SentinelStore("data/sentinel.duckdb")  # Sentinel's own results
+orders = pd.DataFrame({"order_id": [1, 2, 3], "customer_id": [10, None, 12], "amount": [9.5, 20.0, -1.0]})
+
+incidents = observe_run(
+    store, "orders",  # contracts/orders.yaml
+    period_end=datetime(2026, 12, 10, tzinfo=timezone.utc),  # end of the data this run covers
+    stages={"orders": orders},  # each stage's output, in pipeline order
+    signals=[OperationalSignals(job_name="load_orders", status=JobStatus.success,
+                                started_at=datetime(2026, 12, 10, 6, tzinfo=timezone.utc), duration_seconds=42.0)],
+    checks=[ExternalCheck(name="orders_unique", status="pass")],  # your own tests, e.g. dbt
+    delivery_id="2026-12-10#1",  # a repeat of the same delivery is ignored
+    code_version="3f9c2ab",  # shown to the LLM report
+)
+for incident in incidents:
+    print(incident.stage, [a.metric for a in incident.anomalies])
+```
+
+Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+
+`observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
+
+## Your own checks
+
+Results of your own checks go in as `observe_run(..., checks=[ExternalCheck(name=..., status="fail")])`. A check alert clears once later runs report `pass` for it. `not_run` neither alerts nor clears.
+
+## Job limits
+
+Every job is checked against that job's own history in the same dataset. Duration and retry limits apply to data stages and to the jobs named in the contract's `job_limits`. A long-waiting sensor is therefore not a timeout.
+
+```yaml
+job_limits:
+  fetch_311_day: {max_duration_seconds: 600, max_retries: 3}
+```
+
+See [contract fields](/sentinel-data-observability/docs/reference/contract-fields/) for every key.

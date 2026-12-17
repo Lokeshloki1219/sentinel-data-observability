@@ -10,3 +10,5 @@ examples/*/dbt/logs
 examples/*/logs
 .env
 **/.env
+**/node_modules
+sentinel/web/static

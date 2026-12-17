@@ -12,7 +12,6 @@ from sentinel.intent.parser import load_intent
 from sentinel.memory.store import MemoryStore
 from sentinel.observability.store import SentinelStore
 from sentinel.orchestrator import process_run
-from sentinel.pipeline.faults import FaultSpec
 from sentinel.pipeline.flows import run_pipeline
 from sentinel.schemas import (
     ActionType,
@@ -22,27 +21,14 @@ from sentinel.schemas import (
     ReasonCode,
     Resolution,
 )
-
-
-def _seed_incident(store, memory, intent):
-    """Build baseline + inject a row_drop fault, returning the first incident."""
-    for day in range(6):
-        manifest = run_pipeline(day, num_rows=5000)
-        process_run(manifest, store, intent, memory_store=memory, reporter=None,
-                    auto_resolve=False)
-    fault = FaultSpec(fault_type="row_drop", target="", params={"drop_pct": 0.6}, seed=11)
-    manifest = run_pipeline(6, fault_spec=fault, num_rows=5000)
-    incidents = process_run(manifest, store, intent, memory_store=memory,
-                            reporter=None, auto_resolve=False)
-    assert incidents, "Expected an incident from the seeded fault"
-    return incidents[0], manifest["run_id"]
+from tests.helpers import seed_incident
 
 
 def test_quarantine_roundtrip():
     store = SentinelStore(":memory:")
     memory = MemoryStore("data/test_chroma_ext")
     intent = load_intent("transactions")
-    incident, run_id = _seed_incident(store, memory, intent)
+    incident, run_id = seed_incident(store, memory, intent)
 
     executor = ActionExecutor(store)
 
@@ -66,7 +52,7 @@ def test_gate_and_suppression():
     store = SentinelStore(":memory:")
     memory = MemoryStore("data/test_chroma_ext")
     intent = load_intent("transactions")
-    incident, _ = _seed_incident(store, memory, intent)
+    incident, _ = seed_incident(store, memory, intent)
 
     # Gate: a safe one_click action escalates to typed_confirmation on a
     # high-criticality dataset is NOT required (only critical does); high stays.
@@ -90,7 +76,7 @@ def test_gate_and_suppression():
 def test_not_a_problem_does_not_list_all_incidents(monkeypatch):
     store = SentinelStore(":memory:")
     memory = MemoryStore("data/test_chroma_ext")
-    incident, run_id = _seed_incident(store, memory, load_intent("transactions"))
+    incident, run_id = seed_incident(store, memory, load_intent("transactions"))
 
     def boom(*a, **k):
         raise AssertionError("list_incidents must not be called")

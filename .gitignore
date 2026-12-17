@@ -11,6 +11,7 @@ build/
 
 # Data (warehouse + raw batches)
 data/
+!site/src/data/
 
 # ChromaDB persistence
 chroma_data/
@@ -35,3 +36,20 @@ task.md
 examples/*/dbt/target/
 examples/*/dbt/logs/
 examples/*/dbt/.user.yml
+
+# Website
+site/node_modules/
+site/dist/
+site/.astro/
+site/test-results/
+site/playwright-report/
+.lighthouseci/
+
+# Web app (built into the wheel, never committed)
+web/node_modules/
+sentinel/web/static/
+
+# Browser tests
+e2e.duckdb
+test-results/
+playwright-report/

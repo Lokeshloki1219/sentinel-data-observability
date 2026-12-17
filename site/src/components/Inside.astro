@@ -1,0 +1,123 @@
+---
+// The six layers (docs/concepts/six-layers.md) in the order a run meets them, as a table: part, module, what it does.
+// Only Remember carries a status, because it is not proven yet.
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const layers = [
+  {
+    name: "Contract",
+    module: "intent/",
+    does: "Your YAML says what each dataset should look like: null limits, ranges, rules, job limits.",
+  },
+  {
+    name: "Measure",
+    module: "observability/",
+    does: "Every stage and job is measured and compared with its own history and the contract.",
+  },
+  {
+    name: "Explain",
+    module: "reasoning/",
+    does: "An LLM gets the symptoms and job signals, and returns ranked causes, each with a fix.",
+  },
+  {
+    name: "Propose",
+    module: "action/",
+    does: "Two actions it can run: quarantine a batch (reversible) or re-run a job.",
+  },
+  {
+    name: "You decide",
+    module: "governance/",
+    does: "A person approves, snoozes or rejects. Every decision goes in a hash-chained audit log.",
+  },
+  {
+    name: "Remember",
+    module: "memory/",
+    does: "Past incidents are kept so later diagnoses can use them.",
+    status: "Not proven yet",
+  },
+];
+---
+
+<section class="inside" aria-labelledby="inside-heading">
+  <h2 id="inside-heading">The six parts</h2>
+  <p class="lead">
+    A run passes through them in this order. Sentinel stops at a person before anything changes, then checks later
+    runs to see whether the problem cleared. <a href={`${base}docs/concepts/six-layers/`}>Read about each layer</a>
+  </p>
+  <table>
+    <thead>
+      <tr><th scope="col">Part</th><th scope="col">Module</th><th scope="col">What it does</th></tr>
+    </thead>
+    <tbody>
+      {
+        layers.map((l) => (
+          <tr>
+            <th scope="row">{l.name}</th>
+            <td><code>{l.module}</code></td>
+            <td>
+              {l.does}
+              {l.status && <span class="status"> {l.status}.</span>}
+            </td>
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</section>
+
+<style>
+  table {
+    width: 100%;
+    margin-top: var(--sn-space-6);
+    border-collapse: collapse;
+  }
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: var(--sn-space-3) var(--sn-space-4) var(--sn-space-3) 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  }
+  thead th {
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+    font-weight: 600;
+  }
+  tbody th {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  td code {
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
+  .status {
+    color: var(--sn-text-muted);
+  }
+  /* Phones: each part stacks, module under its name. */
+  @media (max-width: 40rem) {
+    /* Hidden from sight only: screen readers still get the column names. */
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    tr,
+    th,
+    td {
+      display: block;
+    }
+    tbody th {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+    tbody td {
+      padding-top: var(--sn-space-1);
+    }
+    tbody td:nth-child(2) {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+  }
+</style>

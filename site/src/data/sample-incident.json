@@ -1,0 +1,14 @@
+{
+  "id": "3f9a1c2e",
+  "headline": "The borough column is empty in every row",
+  "stage": "cleaned",
+  "downstream": "enriched",
+  "severity": "critical",
+  "diagnosis": "The source renamed borough to borough_name, so the cleaning step had nothing to copy.",
+  "confidence": 0.82,
+  "action": {
+    "label": "quarantine_batch",
+    "rows": 41382,
+    "reversible": true
+  }
+}
