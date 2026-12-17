@@ -179,8 +179,10 @@ describe("Audit page", () => {
   it("lists entries and asks the server for the chosen event and actor", async () => {
     const f = go("/audit", { "/api/audit": [200, { rows: ROWS, fetched: 2, events: ["decision_made", "incident_created"] }] });
     expect(await screen.findByText("decision_made", { selector: "td" })).toBeInTheDocument();
+    await screen.findByRole("option", { name: "decision_made" });
     await userEvent.selectOptions(screen.getByLabelText("Event"), "decision_made");
     await waitFor(() => expect(f.mock.calls.some((c) => String(c[0]).includes("event=decision_made"))).toBe(true));
+    await screen.findByRole("option", { name: "operator" });
     await userEvent.selectOptions(screen.getByLabelText("Actor"), "operator");
     await waitFor(() => expect(f.mock.calls.some((c) => String(c[0]).includes("actor=operator"))).toBe(true));
   });
