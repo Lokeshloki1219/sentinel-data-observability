@@ -6,7 +6,7 @@ description: Keep Sentinel's results in Postgres when several processes or machi
 By default Sentinel keeps its results (runs, metrics, incidents, the audit log, contracts) in one DuckDB file, which one process writes at a time. For several pipelines, Airflow workers on several machines, or a dashboard beside busy writers, keep them in Postgres instead:
 
 ```bash
-pip install "sentinel-observability[postgres] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
+pip install "sentinel-observability[postgres]"
 export SENTINEL_DB_URL=postgresql://user:password@host/sentinel   # an empty database
 sentinel copy-store --from data/sentinel.duckdb                   # optional: bring your history over
 ```

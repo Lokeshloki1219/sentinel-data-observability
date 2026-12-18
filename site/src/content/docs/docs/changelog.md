@@ -3,9 +3,9 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
-## v0.1 (Unreleased)
+## v0.1.0
 
-The first release. It has not been tagged yet.
+The first release, on PyPI as `sentinel-observability`.
 
 **What Sentinel does**
 
@@ -32,6 +32,12 @@ The first release. It has not been tagged yet.
 - A dashboard with a health timeline, an incident feed, action previews and the audit log.
 - Approval gates by risk and criticality, with typed confirmation where needed.
 - A hash-chained audit log, and 30-day rules for "Not a problem".
+
+**Web app**
+
+- `sentinel web`, a browser app with the screens built in. It needs the `web` extra and no Node.
+- An incident list, incident pages with charts and the approval flow, the pipeline flow, the audit log and AI settings.
+- Accounts put a name on every decision. With no accounts, a private link opens it. Fixes are approved one at a time.
 
 **Samples**
 

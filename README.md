@@ -110,12 +110,6 @@ pip install "sentinel-observability[all]"
 sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
 ```
 
-Until v0.1 is on PyPI, install the current `main` from this repository:
-
-```bash
-pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
-```
-
 ### Use Sentinel in your own pipeline
 
 Write one data contract per dataset. Sentinel checks only what it declares, plus statistical
