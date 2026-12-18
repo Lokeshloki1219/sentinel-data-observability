@@ -13,6 +13,16 @@ const H = 180, L = 56, R = 16, T = 16, B = 34; // the drawing is as wide as its 
 const num = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 3 });
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
+/** Three to six round values across [a, b], for the y axis. */
+export function ticks(a: number, b: number): number[] {
+  const raw = (b - a || Math.abs(b) || 1) / 4;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((x) => x >= raw)!;
+  const out: number[] = [];
+  for (let v = Math.ceil(a / step) * step; v <= b + step * 1e-9; v += step) out.push(Number(v.toPrecision(12)));
+  return out;
+}
+
 const range = (b: { low: number | null; high: number | null }) =>
   b.low === null ? `Expected range: up to ${num(b.high!)}` : b.high === null ? `Expected range: from ${num(b.low)}` : `Expected range: ${num(b.low)} to ${num(b.high)}`;
 
@@ -48,7 +58,7 @@ export function MetricChart({ series, title }: { series: Series; title: string }
   function AnomalyLabel({ text, p, prev }: { text: string; p: { cx: number; cy: number }; prev?: { cy: number } }) {
     if (p.cx + 12 + text.length * 7.5 <= W - R) return <text className="chart-label" x={p.cx + 12} y={p.cy + 4} textAnchor="start">{text}</text>;
     const below = p.cy < T + 28 || (prev !== undefined && prev.cy < p.cy);
-    const y = below && p.cy + 24 < H - 4 ? p.cy + 24 : p.cy - 14;
+    const y = below && p.cy + 24 < H - B - 4 ? p.cy + 24 : p.cy - 14; // never down on the axis labels
     return <text className="chart-label" x={p.cx} y={y} textAnchor="end">{text}</text>;
   }
 
@@ -56,6 +66,7 @@ export function MetricChart({ series, title }: { series: Series; title: string }
     <figure className="chart" ref={box}>
       <figcaption className="chart-head">
         <strong>{title}</strong>
+        {band && <span className="chart-key"><span className="chart-swatch" aria-hidden="true" />Expected range</span>}
         <button type="button" className="button" aria-pressed={table} onClick={() => setTable(!table)}>
           {table ? "Show as chart" : "Show as table"}
         </button>
@@ -83,13 +94,18 @@ export function MetricChart({ series, title }: { series: Series; title: string }
         <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} aria-labelledby={id} className="chart-svg">
           <title id={id}>{`${title} over ${points.length} runs${anomaly ? `; anomaly ${String(anomaly.value)}` : ""}`}</title>
           {band && <rect className="chart-band" x={L} width={W - L - R} y={Math.min(bandTop, bandBottom)} height={Math.abs(bandBottom - bandTop)} />}
-          {band && W >= 360 && <text className="chart-note" x={W - R - 4} y={Math.min(bandTop, bandBottom) + 12} textAnchor="end">Expected range</text>}
-          <line className="chart-axis" x1={L} x2={L} y1={T} y2={H - B} />
+          {ticks(y0, y1).map((v) => (
+            <g key={v}>
+              <line className="chart-grid" x1={L} x2={W - R} y1={y(v)} y2={y(v)} />
+              <text className="chart-note" x={L - 6} y={y(v) + 4} textAnchor="end">{num(v)}</text>
+            </g>
+          ))}
           <line className="chart-axis" x1={L} x2={W - R} y1={H - B} y2={H - B} />
-          <text className="chart-note" x={L - 6} y={T + 4} textAnchor="end">{num(hi)}</text>
-          <text className="chart-note" x={L - 6} y={H - B} textAnchor="end">{num(lo)}</text>
-          {points.length > 0 && <text className="chart-note" x={L} y={H - 10}>{day(points[0].at)}</text>}
-          {points.length > 1 && <text className="chart-note" x={W - R} y={H - 10} textAnchor="end">{day(points[points.length - 1].at)}</text>}
+          {points.map((p, i) => {
+            const shown = points.length <= 10 ? day(p.at) !== (i ? day(points[i - 1].at) : "") : i === 0 || i === points.length - 1;
+            return shown && <text key={p.run_id} className="chart-note" x={x(i)} y={H - 10}
+              textAnchor={i === 0 ? "start" : i === points.length - 1 ? "end" : "middle"}>{day(p.at)}</text>;
+          })}
           <polyline className="chart-line" points={line} fill="none" />
           {drawn.map((p) => (
             <g key={p.run_id} data-run={p.run_id}>
@@ -98,7 +114,7 @@ export function MetricChart({ series, title }: { series: Series; title: string }
               {anomaly?.run_id === p.run_id ? (
                 <g data-anomaly="">
                   <rect className="chart-anomaly" x={p.cx - 7} y={p.cy - 7} width="14" height="14" />
-                  <AnomalyLabel text={`Anomaly: ${String(anomaly.value)}`} p={p} prev={drawn[drawn.indexOf(p) - 1]} />
+                  <AnomalyLabel text={`Anomaly: ${typeof anomaly.value === "number" ? num(anomaly.value) : String(anomaly.value)}`} p={p} prev={drawn[drawn.indexOf(p) - 1]} />
                 </g>
               ) : p.in_baseline ? (
                 <circle className="chart-dot" cx={p.cx} cy={p.cy} r="4" />

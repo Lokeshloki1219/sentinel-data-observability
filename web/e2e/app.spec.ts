@@ -123,6 +123,7 @@ test("sign-out in one tab sends the other to sign-in and back", async ({ page })
   await other.goto(path);
   await expect(other.locator("h1")).toBeVisible();
 
+  await page.getByRole("button", { name: /^Account/ }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/sign-in/);
   await expect(other).toHaveURL(/\/sign-in\?next=%2Fincidents%2F/, { timeout: 11_000 });

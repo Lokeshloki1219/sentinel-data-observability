@@ -125,24 +125,25 @@ export function Incident() {
     <HoldContext.Provider value={{ hold, release, heldStatus }}>
     <div className="page incident" data-state={problem ? "error" : detail ? "ready" : "loading"}>
       <div className="inc-head">
-        <code className="inc-id">{detail?.short_id ?? id.slice(0, 8)}</code>
+        <div className="inc-top">
+          {detail && <SeverityMark severity={detail.severity} />}
+          {detail && <span className="inc-status">{statusLabel(detail.status, detail.needs_attention)}</span>}
+          <span className="inc-actions">
+            <button type="button" className="button button-small" onClick={() => copy(link, "Link copied.")}>Copy link</button>
+            {detail && <button type="button" className="button button-small" onClick={() => copy(summary(detail), "Summary copied.")}>Copy summary</button>}
+          </span>
+        </div>
         <h1 ref={h1} tabIndex={-1}>{title}</h1>
-        {detail && <SeverityMark severity={detail.severity} />}
-        {detail && <span className="inc-status">{statusLabel(detail.status, detail.needs_attention)}</span>}
-        <span className="inc-actions">
-          <button type="button" className="button" onClick={() => copy(link, "Link copied.")}>Copy link</button>
-          {detail && <button type="button" className="button" onClick={() => copy(summary(detail), "Summary copied.")}>Copy summary</button>}
-        </span>
+        {detail ? <Facts d={detail} /> : <code className="inc-id">{id.slice(0, 8)}</code>}
       </div>
       <p role="status" className="hint">{note}</p>
       {problem && <p className="problem">{problem}</p>}
       {detail && (
         <>
-          <div className="chart-block">
-            {charts.length === 0 && <p className="hint">This check has no numbers per run to chart.</p>}
-            {charts.map((a) => <MetricChart key={a.anomaly_id} title={`${a.metric} · ${a.stage}`} series={a.metric_series!} />)}
-          </div>
           <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={refresh} /></div>
+          <div className="chart-block">
+            {charts.length === 0 ? <p className="hint">This check has no numbers per run to chart.</p> : <Evidence charts={charts} />}
+          </div>
           {detail.no_later_metric.length > 0 && (
             <p className="inc-warn">{`No later run reported this metric: ${detail.no_later_metric.join(", ")}. The incident stays open until one does.`}</p>
           )}
@@ -187,6 +188,48 @@ export function Incident() {
       )}
     </div>
     </HoldContext.Provider>
+  );
+}
+
+const show = (v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 3 }) : String(v));
+
+/** What broke, where, since when and how far: the facts an on-call reader needs before the charts. */
+function Facts({ d }: { d: Detail }) {
+  const first = d.anomalies[0];
+  const band = first?.metric_series?.band;
+  const expected = band && band.low !== null && band.high !== null ? `, expected ${show(band.low)} to ${show(band.high)}` : "";
+  const stages = new Set(d.anomalies.map((a) => a.stage)).size;
+  const since = d.timeline[0]?.at;
+  return (
+    <dl className="inc-facts">
+      {first && <div><dt>What broke</dt><dd>{`${first.metric.replace(/_/g, " ")} ${show(first.observed)}${expected}`}</dd></div>}
+      <div><dt>Stage</dt><dd><code>{d.stage}</code></dd></div>
+      {since && <div><dt>Since</dt><dd><Time iso={since} /></dd></div>}
+      {stages > 1 && <div><dt>Spread</dt><dd>{`${stages} stages`}</dd></div>}
+      <div><dt>Incident</dt><dd><code className="inc-id">{d.short_id}</code></dd></div>
+    </dl>
+  );
+}
+
+/** One chart at a time; a strip of stages picks which, so the same drop is not drawn four times over. */
+function Evidence({ charts }: { charts: Anomaly[] }) {
+  const [pick, setPick] = useState(0);
+  const shown = charts[Math.min(pick, charts.length - 1)];
+  const oneMetric = new Set(charts.map((a) => a.metric)).size === 1;
+  const label = (a: Anomaly) => (oneMetric ? a.stage : `${a.metric} · ${a.stage}`);
+  return (
+    <>
+      {charts.length > 1 && (
+        <div role="group" aria-label="Charts" className="stage-strip">
+          {charts.map((a, i) => (
+            <button key={a.anomaly_id} type="button" className="stage-pick" aria-pressed={a === shown} onClick={() => setPick(i)}>
+              {label(a)}
+            </button>
+          ))}
+        </div>
+      )}
+      <MetricChart key={shown.anomaly_id} title={`${shown.metric} · ${shown.stage}`} series={shown.metric_series!} />
+    </>
   );
 }
 
