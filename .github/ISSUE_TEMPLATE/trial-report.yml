@@ -1,0 +1,77 @@
+name: Trial report
+description: You ran Sentinel on your own pipeline. Tell us what it caught, what it missed, and where you got stuck.
+title: "Trial: "
+labels: ["trial-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying Sentinel. Issues are public: never paste rows of your data, passwords, API keys or warehouse URLs.
+  - type: input
+    id: version
+    attributes:
+      label: Sentinel version
+      description: The output of `pip show sentinel-observability`, the Version line.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: pipeline
+    attributes:
+      label: How you connected it
+      options:
+        - dbt (sentinel observe-dbt)
+        - Airflow
+        - Plain Python (observe_run)
+        - Only sentinel try
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: warehouse
+    attributes:
+      label: Warehouse
+      options:
+        - DuckDB
+        - Postgres
+        - Snowflake
+        - BigQuery
+        - None (pandas only)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: scale
+    attributes:
+      label: Size of the dataset
+      description: Roughly how many rows per run, and how often it runs.
+      placeholder: "about 200k rows, once a day"
+  - type: input
+    id: days
+    attributes:
+      label: How long it ran
+      placeholder: "7 days, 9 runs"
+  - type: textarea
+    id: caught
+    attributes:
+      label: What it caught
+      description: Incidents that were real problems. Was the suggested cause right?
+  - type: textarea
+    id: false-alarms
+    attributes:
+      label: False alarms
+      description: Incidents that were not problems, and why.
+  - type: textarea
+    id: missed
+    attributes:
+      label: What it missed
+      description: Problems you know happened that Sentinel did not report.
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where you got stuck
+      description: Install, contract, setup, docs, errors. Paste error messages without secrets.
+  - type: textarea
+    id: wish
+    attributes:
+      label: The one thing that would make you keep it

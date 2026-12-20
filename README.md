@@ -360,5 +360,6 @@ Known limits:
 ## Docs
 
 - [Full docs](https://lokeshloki1219.github.io/sentinel-data-observability/docs/): guides, concepts, settings, commands, security, limitations
+- [Try it on your pipeline](https://lokeshloki1219.github.io/sentinel-data-observability/docs/try-on-your-pipeline/): a one-week trial on one dataset, then a [trial report](https://github.com/Lokeshloki1219/sentinel-data-observability/issues/new?template=trial-report.yml)
 - [docs/architecture.md](docs/architecture.md) — Mermaid diagrams (six layers + operating loop)
 - [docs/writeup.md](docs/writeup.md) — design rationale, evaluation results, documented failure cases, trade-offs
