@@ -3,6 +3,21 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
+## v0.1.2
+
+**Fixes**
+
+- Installs on Python 3.13 and 3.14. Before, pip there answered "No matching distribution found for sentinel-observability". Sentinel now needs Python 3.11 or newer, and CI tests 3.11 to 3.14.
+- Several threads that each open a store on the same DuckDB file now take turns. Before, all but one could fail with "write-write conflict".
+- A different schema change on the next run opens its own incident. Before, it was filed under the open incident of the first change, with no new alert. The same broken schema still attaches to its incident.
+- `observe_run` refuses a stage that is not a pandas DataFrame with a clear error, for example a Polars table: convert it with `.to_pandas()`.
+- `sentinel observe-dbt` prints each problem with its own stage.
+
+**Changes**
+
+- On a dataset's first 10 runs, a shift in a column's median alerts only when it shows on two runs in a row. Unchanged data raised a false alert on 0.8% of those runs; now 0.1%. A lasting shift alerts one run later, and a one-day shift in those runs is not alerted. Other checks are unchanged.
+- The dbt guide says to pass `--dbt-exit $LASTEXITCODE` in PowerShell.
+
 ## v0.1.1
 
 **Fixes**
