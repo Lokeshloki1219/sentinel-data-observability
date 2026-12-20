@@ -47,3 +47,7 @@ python scripts/seed_demo.py --fresh
 # 4. Launch the dashboard
 sentinel dashboard
 ```
+
+## Tried it?
+
+After a week on a real dataset, [Try it on your pipeline](/sentinel-data-observability/docs/try-on-your-pipeline/) says what to send back.
