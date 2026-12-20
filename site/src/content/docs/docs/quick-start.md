@@ -3,7 +3,7 @@ title: Quick start
 description: Install Sentinel, run it on a public sample, then point it at your own contract.
 ---
 
-Sentinel needs Python 3.11 or 3.12.
+Sentinel needs Python 3.11 or newer.
 
 Install it from PyPI:
 
@@ -33,7 +33,7 @@ Write one data contract per dataset and send Sentinel each run. The [plain Pytho
 To work on Sentinel itself, or to see the dashboard on seeded demo data:
 
 ```bash
-# 1. Create the environment and install (Python 3.11 or 3.12)
+# 1. Create the environment and install (Python 3.11 or newer)
 python -m venv .venv
 .venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"     # add ",viz" to regenerate the charts
