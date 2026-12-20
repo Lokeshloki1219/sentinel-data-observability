@@ -24,7 +24,7 @@ The first release, on PyPI as `sentinel-observability`.
 **Adapters**
 
 - Plain Python, with `observe_run`.
-- dbt, with `sentinel observe-dbt`, on DuckDB, Postgres, Snowflake and BigQuery.
+- dbt, with `sentinel observe-dbt`, on DuckDB, Postgres, Snowflake and BigQuery. Snowflake and BigQuery are tested only against fake drivers, not live accounts.
 - Airflow 3, with one last task in the DAG. Approving a re-run clears the task.
 
 **Storage**
