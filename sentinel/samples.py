@@ -209,6 +209,14 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
 
 # ── Report ─────────────────────────────────────────────────────────────────
 
+def _csv_value(v):
+    """A category distribution would put a page of numbers in one cell: its three largest shares instead."""
+    if isinstance(v, dict) and len(v) > 3 and all(isinstance(x, (int, float)) for x in v.values()):
+        top = sorted(v.items(), key=lambda kv: -kv[1])[:3]
+        return ", ".join(f"{k} {x:.0%}" for k, x in top) + f" (+{len(v) - 3} more)"
+    return v
+
+
 def report(store, dataset: str, out: Path) -> dict:
     """Alerts per run and per check; CSV with an empty `verdict` column for labelling."""
     incidents = [i for i in store.list_incidents(100_000) if i.dataset == dataset]
@@ -234,8 +242,7 @@ def report(store, dataset: str, out: Path) -> dict:
             w.writerow([i.incident_id, i.run_id, when, i.stage,
                         ";".join(sorted({x.check_type.value for x in i.anomalies})),
                         ";".join(sorted({x.metric for x in i.anomalies})),
-                        a.observed, a.expected,
-                        (i.report.severity.value if i.report else a.severity_hint.value),
+                        _csv_value(a.observed), _csv_value(a.expected), i.severity.value,
                         i.status.value, ""])
 
     print(f"\n{dataset}: {runs} runs, {len(regular)} incidents "

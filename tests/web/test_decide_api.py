@@ -137,6 +137,8 @@ def test_reject_and_snooze(named, seeded, store_url):
     r = named.post(f"/api/incidents/{inc.incident_id}/reject",
                    json={"expected_status": "snoozed", "reason": "will_fix_manually", "note": "by hand"})
     assert r.status_code == 200 and r.json()["last_decision"]["reason"] == "will_fix_manually"
+    timeline = named.get(f"/api/incidents/{inc.incident_id}").json()["timeline"]
+    assert [e.get("note") for e in timeline if e["event"] == "resolution_recorded"][-1] == "by hand"
 
 
 def test_two_requests_execute_once(app_client, seeded, store_url, monkeypatch):

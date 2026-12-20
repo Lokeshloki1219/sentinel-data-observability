@@ -106,7 +106,7 @@ export function Audit() {
                     <td>{r.event}</td>
                     <td>{r.by}</td>
                     <td>{r.incident_id ? <Link to={`/incidents/${encodeURIComponent(r.incident_id)}`}>{r.short_id}</Link> : ""}</td>
-                    <td><details><summary aria-label={`Show detail for ${r.event} at ${t.text}`}>Show</summary><pre className="audit-detail">{JSON.stringify(r.detail, null, 2)}</pre></details></td>
+                    <td><Detail label={`detail for ${r.event} at ${t.text}`} detail={r.detail} /></td>
                   </tr>
                 );
               })}
@@ -115,5 +115,17 @@ export function Audit() {
         </>
       )}
     </div>
+  );
+}
+
+/** One entry's recorded detail behind a Show/Hide toggle. */
+function Detail({ label, detail }: { label: string; detail: unknown }) {
+  const [open, setOpen] = useState(false);
+  const word = open ? "Hide" : "Show";
+  return (
+    <details open={open}>
+      <summary aria-label={`${word} ${label}`} onClick={(e) => { e.preventDefault(); setOpen(!open); }}>{word}</summary>
+      <pre className="audit-detail">{JSON.stringify(detail, null, 2)}</pre>
+    </details>
   );
 }

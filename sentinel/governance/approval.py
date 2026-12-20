@@ -79,6 +79,7 @@ def _process_resolution(resolution: Resolution, incident: Incident, store, memor
             "decision": resolution.decision.value,
             "reason": resolution.reason.value,
             "decided_by": resolution.decided_by,
+            **({"note": resolution.manual_fix_note} if resolution.manual_fix_note else {}),
         },
         actor=ActorType.human,
     )

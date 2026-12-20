@@ -374,6 +374,8 @@ class ReasoningContext(BaseModel):
     related_anomalies: List[Anomaly] = Field(default_factory=list)
     # Prior runs' signals for the affected stages (duration/retry baseline).
     operational_history: List[OperationalSignals] = Field(default_factory=list)
+    # This run's row count at every stage, upstream first (where a problem starts, without job order).
+    stage_rows: Dict[str, int] = Field(default_factory=dict)
 
 
 # ── 7.6  ReasoningOutput ─────────────────────────────────────────────────

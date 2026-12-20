@@ -43,6 +43,7 @@ from sentinel.schemas import (
     ReasonCode,
 )
 from sentinel.views import CLOSED as _CLOSED
+from sentinel.views import CONFIRMING as _CONFIRMING
 from sentinel.views import DATA_CHECKS as _DATA_CHECKS
 from sentinel.views import NEEDS_ATTENTION as _NEEDS_ATTENTION
 from sentinel.views import NOT_OK as _NOT_OK
@@ -571,7 +572,7 @@ def _render_check_strip(store: SentinelStore, dataset: str):
 
 _VIEWS = {
     "Needs attention": lambda i: i.status in _NEEDS_ATTENTION or snooze_expired(i),
-    "Confirming": lambda i: i.status == IncidentStatus.acted,
+    "Confirming": lambda i: i.status in _CONFIRMING,
     "Snoozed": lambda i: i.status == IncidentStatus.snoozed and not snooze_expired(i),
     "Closed": lambda i: i.status in _CLOSED,
     "All": lambda i: True,

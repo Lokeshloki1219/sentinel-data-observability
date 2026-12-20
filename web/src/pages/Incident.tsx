@@ -13,16 +13,21 @@ type Detail = {
   incident_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
   sentence: string; needs_attention: boolean; report_due_at: string | null;
   report_state: "writing" | "not_configured" | "failed" | "present";
-  report: { likely_root_cause: string; confidence: number; evidence: string[] } | null;
+  report: {
+    likely_root_cause: string; caused_by: string; confidence: number; evidence: string[];
+    differential: { cause: string; likelihood: string; signal: string; fix: string }[];
+    suggested_action: { type: string; target: string; rationale: string };
+  } | null;
   snoozed_until: string | null;
   anomalies: Anomaly[];
   related: { incident_id: string; summary: string; outcome: string | null }[];
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
-  timeline: { at: string; event: string; by: string }[];
+  timeline: { at: string; event: string; by: string; note?: string }[];
   decidable: boolean; can_undo: boolean; options: Option[]; terms: Terms; probe?: boolean;
 };
 
+const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
 const sentence = (s: string) => (s === "resurfaced" ? "Came back after the snooze ended" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
 
 /** One line of plain Markdown text: whitespace collapsed, control characters escaped. */
@@ -166,7 +171,7 @@ export function Incident() {
             <h2 id="inc-timeline">Timeline</h2>
             <ol className="timeline" aria-label="Timeline">
               {detail.timeline.map((e, i) => (
-                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{e.event === "resurfaced" ? "" : ` by ${e.by}`}</li>
+                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{e.event === "resurfaced" ? "" : ` by ${e.by}`}{e.note && `: "${e.note}"`}</li>
               ))}
             </ol>
           </section>
@@ -195,13 +200,28 @@ function Report({ d }: { d: Detail }) {
     return (
       <div>
         <p className="inc-cause">{d.report.likely_root_cause}</p>
-        <p className="hint">{`Confidence: ${Math.round(d.report.confidence * 100)}%`}</p>
+        <p className="hint"><span>{said(d.report.caused_by)}</span>{` · Confidence: ${Math.round(d.report.confidence * 100)}%`}</p>
         {d.report.evidence.length > 0 && (
           <>
             <h3>Evidence</h3>
             <ul>{d.report.evidence.map((e, i) => <li key={`${i}-${e}`}>{e}</li>)}</ul>
           </>
         )}
+        {d.report.differential.length > 0 && (
+          <>
+            <h3>Possible causes</h3>
+            <ol>
+              {d.report.differential.map((c, i) => (
+                <li key={`${i}-${c.cause}`}>
+                  <strong>{c.cause}</strong>{` (${c.likelihood} likelihood)`}
+                  {c.signal && <><br /><span className="hint">{`Check: ${c.signal}`}</span></>}
+                  {c.fix && <><br /><span className="hint">{`Fix: ${c.fix}`}</span></>}
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+        {d.report.suggested_action.rationale && <p>{`Why this action: ${d.report.suggested_action.rationale}`}</p>}
       </div>
     );
   }

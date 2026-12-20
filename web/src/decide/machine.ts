@@ -10,7 +10,7 @@
 export type Option = {
   action: string; target: string; suggested: boolean; refused?: string;
   gate?: string; needs_phrase?: boolean; phrase?: string | null; contract_readable?: boolean;
-  preview?: { description: string; estimated_effect: string; reversible: boolean; risk_tier: string; rows_affected: number | null };
+  preview?: { description: string; estimated_effect: string; reversible: boolean; risk_tier: string; rows_affected: number | null; later_stages?: string[] };
 };
 export type DecideState = "idle" | "preview" | "ready" | "confirm" | "executing" | "done" | "failed";
 export type Choice = "not_a_problem" | "wrong_diagnosis" | "will_fix_manually" | "snooze";

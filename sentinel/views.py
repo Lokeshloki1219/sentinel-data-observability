@@ -23,8 +23,9 @@ from sentinel.observability.store import to_utc
 from sentinel.schemas import Anomaly, Incident, IncidentStatus, RunMetrics
 
 NEEDS_ATTENTION = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.report_invalid}
-CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected,
-          IncidentStatus.acknowledged_manual}
+CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected}
+# Fixed (by Sentinel or by hand) and waiting on clean runs before Sentinel closes it.
+CONFIRMING = {IncidentStatus.acted, IncidentStatus.acknowledged_manual}
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 REPORT_WAIT = timedelta(minutes=5)  # no report this long after detection, with a provider set: it failed
 
@@ -114,8 +115,11 @@ def actor_name(actor: str, payload: Any) -> str:
 
 def timeline(audit_rows_for_incident: list) -> List[Dict[str, Any]]:
     """``(entry_id, ts, incident_id, event, actor, detail)`` rows, newest first → oldest first."""
-    return [{"at": ts, "event": event, "by": actor_name(actor, audit_payload(detail))}
+    rows = [(ts, event, actor, audit_payload(detail))
             for _, ts, _, event, actor, detail in reversed(audit_rows_for_incident)]
+    return [{"at": ts, "event": event, "by": actor_name(actor, payload),
+             **({"note": payload["note"]} if isinstance(payload, dict) and payload.get("note") else {})}
+            for ts, event, actor, payload in rows]
 
 
 # ── metric series (the anomaly chart) ───────────────────────────────────────

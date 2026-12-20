@@ -410,3 +410,11 @@ def test_an_incidents_severity_is_its_reports_else_its_worst_problem():
     assert inc.severity == _SV.high
     inc.report = SimpleNamespace(severity=_SV.low)  # the AI report's verdict wins, as on the screens
     assert inc.severity == _SV.low
+
+
+def test_the_alerts_csv_sums_up_a_distribution_in_one_short_cell():
+    from sentinel.samples import _csv_value
+    shares = {f"type{i}": 0.01 for i in range(60)} | {"Noise": 0.3, "Heat": 0.2, "Parking": 0.1}
+    assert _csv_value(shares) == "Noise 30%, Heat 20%, Parking 10% (+60 more)"
+    assert _csv_value({"min": 1.0, "max": 2.0}) == {"min": 1.0, "max": 2.0}  # a short dict stays as it is
+    assert _csv_value(42) == 42

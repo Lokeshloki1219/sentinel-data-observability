@@ -23,7 +23,9 @@ function what(o: Option, tense: 0 | 1) {
   const verb = VERB[o.action]?.[tense] ?? o.action.replace(/_/g, " ");
   const n = o.preview?.rows_affected;
   if (n === null || n === undefined) return `${verb} ${o.target}`;
-  return `${verb} ${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"} in ${o.target}`;
+  const later = o.preview?.later_stages ?? [];  // the count includes the stages after the target
+  const also = later.length === 0 ? "" : later.length === 1 ? ` and ${later[0]}` : ` and ${later.length} later stages`;
+  return `${verb} ${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"} in ${o.target}${also}`;
 }
 const CHOICES: [Choice, string][] = [
   ["not_a_problem", "Not a problem"], ["wrong_diagnosis", "Wrong diagnosis"], ["will_fix_manually", "Fix by hand"], ["snooze", "Snooze"],
