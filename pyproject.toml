@@ -1,6 +1,6 @@
 [project]
 name = "sentinel-observability"  # not "sentinel": that name on PyPI belongs to another project
-version = "0.1.0"
+version = "0.1.1"
 description = "Watches your data pipeline runs, explains what broke, and offers safe fixes"
 readme = "README.md"
 license = { text = "MIT" }
@@ -46,7 +46,7 @@ web = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",
 ]
-all = ["sentinel-observability[memory,llm,dashboard,postgres]"]
+all = ["sentinel-observability[memory,llm,dashboard,postgres,web]"]
 dev = [
     "sentinel-observability[all,snowflake,bigquery,web]",  # CI then shows they install beside chromadb
     "pytest>=8.2,<9",

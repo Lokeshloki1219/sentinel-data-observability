@@ -85,9 +85,10 @@ def compute_metrics(
         if col in batch.columns and len(batch) > 0:
             null_rate[col] = float(batch[col].isna().mean())
 
-    # ── Numeric stats for numeric key columns ──────────────────────────
+    # ── Numeric stats for numeric key columns and every column with a declared range ──
+    # (drift checks read only key columns; the range check reads min/max of its own columns)
     numeric_stats: Dict[str, NumericStats] = {}
-    for col in key_columns:
+    for col in dict.fromkeys(list(key_columns) + list(intent.expected_ranges if intent else [])):
         if col in batch.columns and pd.api.types.is_numeric_dtype(batch[col]):
             series = batch[col].dropna()
             if pd.api.types.is_bool_dtype(series):

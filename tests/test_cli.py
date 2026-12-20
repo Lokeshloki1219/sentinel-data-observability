@@ -90,3 +90,19 @@ def test_try_runs_without_the_memory_extra_and_names_the_llm_extra(monkeypatch, 
         cli.main(["try", "wiki_rc", "--minutes", "1", "--llm"])
     assert stop.value.code == 2
     assert "sentinel-observability[llm]" in capsys.readouterr().err
+
+
+def test_web_without_its_extra_prints_the_install_hint(monkeypatch, capsys):
+    real = cli.importlib.util.find_spec
+    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None if name == "fastapi" else real(name))
+    assert cli.main(["web"]) == 1
+    assert "pip install 'sentinel-observability[web]'" in capsys.readouterr().err
+
+
+def test_all_extra_includes_the_web_app():
+    """The trial guide installs [all] and then opens sentinel web."""
+    import tomllib
+
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    extras = tomllib.loads(pyproject)["project"]["optional-dependencies"]
+    assert "web" in extras["all"][0].split("[")[1].rstrip("]").split(",")

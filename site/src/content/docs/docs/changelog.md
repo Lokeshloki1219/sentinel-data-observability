@@ -3,6 +3,14 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
+## v0.1.1
+
+**Fixes**
+
+- A range in `expected_ranges` is now checked even when its column is not in `key_columns`. Before, such a range was silently skipped, as in the README's example contract.
+- A re-run handler that answers `{"success": False}` instead of raising is now recorded as a failed action, not a success.
+- `pip install "sentinel-observability[all]"` now includes the web app, so `sentinel web` works after it. Without the `web` extra, `sentinel web` says which extra to install.
+
 ## v0.1.0
 
 The first release, on PyPI as `sentinel-observability`.

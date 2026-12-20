@@ -111,6 +111,8 @@ class ActionExecutor:
         if self._rerun_fn is None:
             raise RuntimeError("rerun_job is not wired to an orchestrator in this context")
         result = self._rerun_fn(target, run_id)
+        if result.get("success") is False:  # a handler may report failure instead of raising
+            raise RuntimeError(result.get("error") or "the re-run handler reported a failure")
         return {"description": f"Re-ran pipeline for run '{run_id}' (stage '{target}')", **result}
 
     # ── quarantine_batch ──────────────────────────────────────────────

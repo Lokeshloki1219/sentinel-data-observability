@@ -368,3 +368,16 @@ def test_slack_message_links_incident_when_web_url_set(monkeypatch):
     assert "<http://h:8080/incidents/a%20b%2F1|Open in Sentinel>" in _slack_text(monkeypatch, "http://h:8080/")
     assert "/incidents/" not in _slack_text(monkeypatch, "")
     assert "/incidents/" not in _slack_text(monkeypatch, "javascript:alert(1)")
+
+
+def test_validity_checks_a_range_column_that_is_not_a_key_column():
+    """A contract with expected_ranges but no key_columns still checks the range (the README's example)."""
+    import pandas as pd
+
+    from sentinel.observability.metrics import compute_metrics
+
+    intent = _intent(expected_ranges={"amount": {"min": 0, "max": 100}})
+    assert intent.key_columns == []
+    metrics = compute_metrics("r1", "orders", "orders", pd.DataFrame({"amount": [-99.0, 20.0]}),
+                              intent.key_columns, reference_now=datetime.now(timezone.utc), intent=intent)
+    assert [a.metric for a in check_validity(metrics, intent)] == ["validity.amount"]
