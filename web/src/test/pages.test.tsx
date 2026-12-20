@@ -191,6 +191,10 @@ describe("Audit page", () => {
     go("/audit", { "/api/audit": [200, { rows: ROWS, fetched: 2, events: [] }] });
     expect(await screen.findByRole("region", { name: "Audit entries" })).toHaveAttribute("tabindex", "0");
     expect(screen.getAllByText("Show").every((el) => /^Show detail for \S+ at /.test(el.getAttribute("aria-label")!))).toBe(true);
+    const first = screen.getAllByText("Show")[0];
+    await userEvent.click(first);
+    await waitFor(() => expect(first).toHaveTextContent("Hide"));
+    expect(first.getAttribute("aria-label")).toMatch(/^Hide detail for /);
   });
 
   it("verifies the chain and shows the result in words", async () => {

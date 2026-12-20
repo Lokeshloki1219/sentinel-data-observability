@@ -10,7 +10,7 @@ const QUARANTINE = {
   action: "quarantine_batch", target: "cleaned", suggested: true, gate: "typed_confirmation", needs_phrase: true,
   phrase: "abcd1234", contract_readable: false,
   preview: { description: "Set this run's rows in cleaned aside.", estimated_effect: "Later stages stop reading them.",
-    reversible: true, risk_tier: "medium", rows_affected: 1204 },
+    reversible: true, risk_tier: "medium", rows_affected: 1204, later_stages: ["enriched"] },
 };
 const RERUN = {
   action: "rerun_job", target: "load", suggested: false, gate: "one_click", needs_phrase: false, phrase: null,
@@ -143,7 +143,7 @@ describe("DecisionPanel", () => {
   it("names the action, target and rows on the button; only irreversible fixes say Can't be undone", async () => {
     renderAt(detail());
     const s = await previewQuarantine();
-    const button = within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned" });
+    const button = within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned and enriched" });
     expect(button).toBeDisabled();
     expect(within(s).queryByText("Can't be undone")).toBeNull();
     fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "rerun_job|load" } });
@@ -160,9 +160,9 @@ describe("DecisionPanel", () => {
     const field = within(s).getByLabelText("Type abcd1234 to confirm");
     expect(s.querySelector("label[for='decide-typed']")).toHaveTextContent("Type abcd1234 to confirm");
     fireEvent.change(field, { target: { value: "ABCD1234" } });
-    expect(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned" })).toBeDisabled();
+    expect(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned and enriched" })).toBeDisabled();
     fireEvent.change(field, { target: { value: "abcd1234" } });
-    expect(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned" })).toBeEnabled();
+    expect(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned and enriched" })).toBeEnabled();
     fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "rerun_job|load" } });
     fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "quarantine_batch|cleaned" } });
     expect(within(s).getByLabelText("Type abcd1234 to confirm")).toHaveValue("");
@@ -208,7 +208,7 @@ describe("DecisionPanel", () => {
     act(() => poll());
     expect(await within(s).findByText("This incident changed. Reload.")).toBeInTheDocument();
     expect(within(s).getByLabelText("Type abcd1234 to confirm")).toHaveValue("abcd");
-    expect(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned" })).toBeInTheDocument();
+    expect(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned and enriched" })).toBeInTheDocument();
     fireEvent.click(within(s).getByRole("button", { name: "Reload" }));
     await waitFor(() => expect(within(s).queryByLabelText("Type abcd1234 to confirm")).toBeNull());
   });
@@ -217,8 +217,8 @@ describe("DecisionPanel", () => {
     renderAt(detail(), { approve: () => { current = detail({ status: "acted", decidable: false, options: [], can_undo: true }); return [200, { ...summary("acted"), result: { success: true } }]; } });
     const s = await previewQuarantine();
     fireEvent.change(within(s).getByLabelText("Type abcd1234 to confirm"), { target: { value: "abcd1234" } });
-    fireEvent.click(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned" }));
-    const result = await within(s).findByText("Quarantined 1,204 rows in cleaned. Sentinel closes the incident after 3 clean runs.");
+    fireEvent.click(within(s).getByRole("button", { name: "Quarantine 1,204 rows in cleaned and enriched" }));
+    const result = await within(s).findByText("Quarantined 1,204 rows in cleaned and enriched. Sentinel closes the incident after 3 clean runs.");
     await waitFor(() => expect(result).toHaveFocus());
     expect(approves()[0].body).toEqual({ action: "quarantine_batch", target: "cleaned", typed: "abcd1234", modified: false, expected_status: "open" });
     const undo = await within(s).findByRole("button", { name: "Undo" });

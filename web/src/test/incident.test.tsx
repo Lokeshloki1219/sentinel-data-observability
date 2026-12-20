@@ -72,6 +72,23 @@ describe("Incident page", () => {
     expect(screen.getByText("row_count fell 80%")).toBeInTheDocument();
   });
 
+  it("shows the kind of cause, the possible causes and why the action is suggested", async () => {
+    renderAt(detail({ report: { ...REPORT,
+      differential: [{ cause: "A filter in the transform drops rows", likelihood: "medium", signal: "raw kept its count", fix: "Fix the filter" }],
+      suggested_action: { type: "rerun_job", target: "load", rationale: "The export finished late" } } }));
+    expect(await screen.findByText("Data source")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Possible causes" })).toBeInTheDocument();
+    expect(screen.getByText("A filter in the transform drops rows")).toBeInTheDocument();
+    expect(screen.getByText(/raw kept its count/)).toBeInTheDocument();
+    expect(screen.getByText(/Fix the filter/)).toBeInTheDocument();
+    expect(screen.getByText(/The export finished late/)).toBeInTheDocument();
+  });
+
+  it("shows the note written with a fix by hand in the timeline", async () => {
+    renderAt(detail({ timeline: [{ at: "2026-12-04T07:00:00+00:00", event: "resolution_recorded", by: "ann", note: "Patching the export job" }] }));
+    expect(await screen.findByText(/Patching the export job/)).toBeInTheDocument();
+  });
+
   it.each([
     ["not_configured", /No AI provider is set up/],
     ["failed", /could not write a report/],

@@ -8,7 +8,7 @@ LLM sees, so it must be complete and self-contained.
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from sentinel.schemas import (
     Anomaly,
@@ -30,6 +30,7 @@ def assemble_context(
     similar_incidents: List[MemoryRecord],
     operational_history: Optional[List[OperationalSignals]] = None,
     code_version: str = "",
+    stage_rows: Optional[Dict[str, int]] = None,
 ) -> ReasoningContext:
     """Build a :class:`ReasoningContext` from all available signals.
 
@@ -68,6 +69,7 @@ def assemble_context(
         schema_current=schema_current,
         code_version=code_version,
         similar_incidents=similar_incidents,
+        stage_rows=stage_rows or {},
         related_anomalies=list(anomalies[1:]),
         operational_history=operational_history or [],
     )

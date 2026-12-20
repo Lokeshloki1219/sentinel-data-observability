@@ -80,6 +80,19 @@ def test_quarantine_rolls_back_on_error(monkeypatch):
     assert s.count_batch_rows("raw_transactions", "R1", quarantined=True) == 0
 
 
+def test_quarantine_preview_names_the_later_stages_it_counts():
+    # The count covers the target and every stage after it; the button must not say "in raw" alone.
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+    s = SentinelStore(":memory:")
+    df = pd.DataFrame({"id": range(5)})
+    observe_run(s, IntentConfig(dataset="d", owner="x", criticality="medium"), keep_rows=True,
+                period_end=datetime(2026, 12, 1, tzinfo=timezone.utc), stages={"raw": df, "typed": df})
+    p = preview_action(ActionType.quarantine_batch, "raw", "d", run_id=s.list_runs("d")[0], store=s)
+    assert p.rows_affected == 10 and p.later_stages == ["typed"]
+
+
 def test_rerun_without_orchestrator_hook_fails_honestly():
     s = _store_with_batch()
     res = ActionExecutor(s).execute(ActionType.rerun_job, "raw_transactions", "R1")
@@ -498,6 +511,19 @@ def test_reporter_never_raises_and_retries_once(behaviour, valid, calls):
     assert client.messages.calls == calls
 
 
+def test_reporter_does_not_retry_an_api_error():
+    """The stricter second try is for unreadable replies; a bad key fails the same way twice."""
+    anthropic = pytest.importorskip("anthropic")
+    import httpx
+
+    from sentinel.reasoning.reporter import Reporter
+    bad_key = anthropic.APIError("invalid x-api-key", httpx.Request("POST", "https://api.anthropic.com"), body=None)
+    client = _FakeClient(lambda n: bad_key)
+    reporter = Reporter(client=client)
+    assert reporter.generate_report(_ctx_with_symptoms()) == (None, False)
+    assert client.messages.calls == 1 and "invalid x-api-key" in reporter.last_error
+
+
 def test_memory_retrieval_filters_dataset_and_distance():
     from types import SimpleNamespace
 
@@ -514,6 +540,18 @@ def test_memory_retrieval_filters_dataset_and_distance():
     out = retrieve_similar(store, _anom(-5.0), top_k=5, max_distance=1.2)
     assert seen["where"] == {"dataset": "transactions"}
     assert [r.incident_id for r in out] == ["near"]
+
+
+def test_memory_finds_the_incident_it_stored(tmp_path):
+    """Chroma's real embedder end to end: a tokenizers release once broke it, and the error is caught."""
+    pytest.importorskip("chromadb")
+    from sentinel.memory.retrieve import retrieve_similar
+    from sentinel.memory.store import MemoryStore
+    from sentinel.schemas import MemoryRecord
+    store = MemoryStore(str(tmp_path / "chroma"))
+    store.add_record(MemoryRecord(incident_id="past", dataset="transactions", check_type="volume",
+                                  summary_text="row_count dropped sharply at raw_transactions"))
+    assert [r.incident_id for r in retrieve_similar(store, _anom(-5.0))] == ["past"]
 
 
 # ── Phase 7: routing ─────────────────────────────────────────────────────

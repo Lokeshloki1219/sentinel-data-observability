@@ -106,6 +106,8 @@ class Reporter:
         report = self._try_call(user_message)
         if report is not None:
             return report, True
+        if self.last_error:  # the API refused (bad key, quota): a stricter prompt won't change that
+            return None, False
 
         logger.warning("First LLM attempt produced no valid report; retrying once.")
         report = self._try_call(user_message + RETRY_INSTRUCTION)

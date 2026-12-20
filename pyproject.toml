@@ -19,7 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Incident memory (Chroma's default all-MiniLM-L6-v2 embedder runs on ONNX Runtime).
-memory = ["chromadb>=1.0,<2"]
+memory = ["chromadb>=1.0,<2", "tokenizers<1"]  # tokenizers 1.0 dropped enable_truncation, which Chroma's embedder calls
 # LLM incident reports with Claude.
 llm = ["anthropic>=2.3,<3"]  # API version 2026-10-21; Airflow 3.4 pins 2.3.0
 # The Streamlit dashboard; it reads incident memory too.

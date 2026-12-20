@@ -300,6 +300,33 @@ def test_a_different_schema_break_opens_its_own_incident():
     assert run(4, clean.assign(x=1)) == []  # the same break again attaches to its incident
 
 
+def test_the_ai_sees_every_stage_of_the_run_and_its_day():
+    # A break at the second stage: without the clean first stage (and no Airflow/dbt job order) the AI
+    # took a transform bug for bad source data. The period end is the midnight after the data's day.
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+    from sentinel.reasoning.prompts import build_user_message
+
+    store = SentinelStore(":memory:")
+    intent = IntentConfig(dataset="orders", owner="x", criticality="medium")
+    day = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    clean = pd.DataFrame({"id": range(20), "v": [1.0] * 20, "w": [2.0] * 20})
+
+    def run(i, typed):
+        return observe_run(store, intent, period_end=day + timedelta(days=i), stages={"raw": clean, "typed": typed})
+
+    assert run(0, clean) == [] and run(1, clean) == []
+    [inc] = run(2, clean.drop(columns="w"))
+    digest = _json.loads(build_user_message(inc.context_used))["signal_digest"]
+    assert digest["rows_by_stage"] == "raw=20 → typed=20"
+    assert digest["origin"].startswith("first appears at typed; upstream stages raw show no anomaly")
+    assert digest["run_day"] == "2026-12-02 (Wednesday)"
+
+
 def test_a_stage_that_is_not_a_pandas_table_gets_a_clear_error():
     from datetime import datetime, timezone
 

@@ -360,6 +360,7 @@ def _process_run(
         incident = _build_incident(
             group, dataset, run_id, reference_now, store, intent, memory_store,
             current=current, pipeline_version=manifest.get("pipeline_version", ""),
+            stage_rows={s: current[s].row_count for s in stage_order if s in current},
         )
         incidents.append(incident)
         pending.append((incident, data_stages + jobs, kept))
@@ -504,6 +505,7 @@ def _build_incident(
     memory_store,
     current: Optional[Dict[str, Any]] = None,
     pipeline_version: str = "",
+    stage_rows: Optional[Dict[str, int]] = None,
 ) -> Incident:
     """Assemble context and persist one incident, ``open`` with no report (spec §10)."""
     primary = group[0]
@@ -535,6 +537,7 @@ def _build_incident(
         similar_incidents=similar,
         operational_history=ops_history,
         code_version=pipeline_version,
+        stage_rows=stage_rows,
     )
 
     incident = Incident(
