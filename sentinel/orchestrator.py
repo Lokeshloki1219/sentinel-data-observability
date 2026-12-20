@@ -104,6 +104,10 @@ def observe_run(
         raise ValueError("period_end must be timezone-aware (e.g. ...+00:00)")
     if any(not isinstance(n, str) or not n.strip() for n in (stages or {})):
         raise ValueError("stage names must be non-empty strings")
+    for name, df in (stages or {}).items():  # e.g. a Polars table: say so, not an AttributeError deep inside
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError(f"stage '{name}' must be a pandas DataFrame (got {type(df).__name__}); "
+                            "convert it first, e.g. Polars' .to_pandas()")
     for what, names in (("check", [c.name for c in checks or []]), ("job", [s.job_name for s in signals or []])):
         if len(names) != len(set(names)):  # stored by name: a second one would silently replace the first
             raise ValueError(f"{what} names must be unique in a run: "
@@ -432,8 +436,10 @@ def _open_incident_index(store, dataset: str, run_id: str) -> Dict[tuple, Incide
 
 
 def _symptom_key(a: Anomaly) -> tuple:
-    """Same stage, metric and direction: a surge then a drop are two problems."""
-    return (a.stage, a.metric, a.deviation > 0)
+    """Same stage, metric and direction: a surge then a drop are two problems. For a schema
+    change, also the same new schema: a different break is a new problem."""
+    schema = a.observed.get("hash") if a.check_type == CheckType.schema and isinstance(a.observed, dict) else None
+    return (a.stage, a.metric, a.deviation > 0, schema)
 
 
 def _magnitude(a: Anomaly) -> float:

@@ -68,6 +68,17 @@ _RUNS_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS runs_attempt ON runs (dataset, 
 
 # Postgres advisory lock key: Sentinel's writers (and its table setup) take turns.
 _PG_LOCK = 0x53454E54
+# One lock per DuckDB file in this process: DuckDB lets every store opened on the file share it, so
+# stores in different threads would write at once and fail with "write-write conflict".
+_FILE_LOCKS: Dict[str, threading.RLock] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
+
+
+def _file_lock(db_path: str) -> threading.RLock:
+    if db_path == ":memory:":  # each in-memory store is its own database
+        return threading.RLock()
+    with _FILE_LOCKS_GUARD:
+        return _FILE_LOCKS.setdefault(str(Path(db_path).resolve()), threading.RLock())
 
 
 # Sentinel's own tables: a stage (whose rows live in a table of its name) may not take one.
@@ -141,7 +152,7 @@ class SentinelStore:
         self.db_path = db_path
         self.read_only = read_only
         self.pg = is_postgres_url(db_path)
-        self._lock = threading.RLock()
+        self._lock = threading.RLock() if self.pg else _file_lock(db_path)
         self._tx_depth = 0  # transaction() nesting: only the outermost one commits
         self._tx_failed = False  # a statement or nested step failed: the outermost must not commit
         if self.pg:

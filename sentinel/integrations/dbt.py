@@ -204,5 +204,5 @@ def main(argv: Optional[List[str]] = None) -> int:
                             period_end=period_end, dbt_exit=args.dbt_exit, **run_kwargs(args.llm, ap.error))
     print(f"{intent.dataset} at {period_end.isoformat()}: {len(incidents)} new incident(s)", file=sys.stderr)
     for i in incidents:
-        print(f"  {i.incident_id}  {i.stage}: {', '.join(a.metric for a in i.anomalies)}", file=sys.stderr)
+        print(f"  {i.incident_id}  {', '.join(f'{a.stage}: {a.metric}' for a in i.anomalies)}", file=sys.stderr)
     return 0
