@@ -20,7 +20,7 @@ sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-1
 
 ## Pass the exit code
 
-Pass `--dbt-exit $?`. When dbt can't start (a parse error, exit 2), it writes no results and leaves the previous build's in `target/`. Sentinel then reads nothing and records the `dbt` job as failed. It does the same for results whose `invocation_id` is already recorded for another day.
+Pass `--dbt-exit $?` (in PowerShell, `--dbt-exit $LASTEXITCODE`: there `$?` is True or False, not a number). When dbt can't start (a parse error, exit 2), it writes no results and leaves the previous build's in `target/`. Sentinel then reads nothing and records the `dbt` job as failed. It does the same for results whose `invocation_id` is already recorded for another day.
 
 From Python, call `sentinel.integrations.dbt.observe_dbt(...)`. It also takes `not_before` (the build's start time) to refuse older results.
 

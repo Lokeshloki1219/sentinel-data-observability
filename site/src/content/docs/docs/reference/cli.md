@@ -32,7 +32,7 @@ sentinel try wiki_rc --window 60 --minutes 30
 
 ## sentinel observe-dbt
 
-Observe one dbt build. Run it after `dbt build`, and pass `--dbt-exit $?`. See the [dbt guide](/sentinel-data-observability/docs/guides/dbt/).
+Observe one dbt build. Run it after `dbt build`, and pass `--dbt-exit $?` (`$LASTEXITCODE` in PowerShell). See the [dbt guide](/sentinel-data-observability/docs/guides/dbt/).
 
 ```bash
 sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-12-10 --dbt-exit $?

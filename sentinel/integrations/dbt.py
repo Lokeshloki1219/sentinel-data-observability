@@ -170,7 +170,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
 def main(argv: Optional[List[str]] = None) -> int:
     """``sentinel observe-dbt``."""
     ap = argparse.ArgumentParser(prog="sentinel observe-dbt", description="Observe one dbt build; run it after "
-                                 "`dbt build` and pass --dbt-exit $?.")
+                                 "`dbt build` and pass --dbt-exit $? ($LASTEXITCODE in PowerShell).")
     ap.add_argument("--contract", required=True, help="contract name or .yaml path")
     ap.add_argument("--warehouse", help="where dbt builds: a DuckDB file, or a postgresql://, snowflake:// or "
                     "bigquery:// URL (default: SENTINEL_WAREHOUSE_URL; put a URL with a password there)")
