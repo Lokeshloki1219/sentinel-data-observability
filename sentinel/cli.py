@@ -91,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "copy-store":
         return copy_store(rest)
     if command == "web":
+        if importlib.util.find_spec("fastapi") is None:
+            print("The web app needs its extra: pip install 'sentinel-observability[web]'", file=sys.stderr)
+            return 1
         from sentinel.web import cli as web_cli
         return web_cli.main(rest)
     print(USAGE, file=sys.stdout if command in ("-h", "--help") else sys.stderr)

@@ -11,7 +11,7 @@ Install it from PyPI:
 pip install "sentinel-observability[all]"
 ```
 
-The `all` extra adds incident memory, Claude reports and the dashboard. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
+The `all` extra adds incident memory, Claude reports, the dashboard and the web app. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
 
 ## Try it on a public sample
 

@@ -2,7 +2,6 @@ import json
 import os
 import sqlite3
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -44,16 +43,20 @@ def test_rejects_bad_names_and_short_passwords(acc):
         acc.add_user("ana", PW)
 
 
-def test_unknown_name_takes_scrypt_time(acc):
+def test_unknown_name_takes_scrypt_time(acc, monkeypatch):
+    """A wrong password costs one scrypt hash whether the name exists or not, so timing can't
+    reveal which names are accounts. Counted, not timed: a busy CI machine made timings flaky."""
+    import sentinel.web.accounts as accounts_module
+
     acc.add_user("ana", PW)
+    calls = []
+    real = accounts_module._scrypt
+    monkeypatch.setattr(accounts_module, "_scrypt", lambda *a, **k: calls.append(1) or real(*a, **k))
 
-    def avg(name):
-        t = time.perf_counter()
-        for _ in range(5):
-            acc.check_password(name, "wrong password!!", "c")
-        return time.perf_counter() - t
-
-    assert avg("nobody") >= 0.5 * avg("ana")
+    for name in ("nobody", "ana"):
+        calls.clear()
+        assert acc.check_password(name, "wrong password!!", "c") is False
+        assert len(calls) == 1, name
 
 
 def test_delay_is_per_name_and_client(acc):
