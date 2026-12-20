@@ -176,3 +176,20 @@ def test_observe_dbt_command_reads_the_warehouse_from_the_environment(warehouse,
         cli.main(args)
     monkeypatch.setattr(config, "WAREHOUSE_URL", str(warehouse))
     assert cli.main(args) == 0
+
+
+def test_observe_dbt_command_names_each_problems_own_stage(tmp_path, monkeypatch, capsys):
+    # One incident per run is named after its most upstream stage; each problem keeps its own.
+    from types import SimpleNamespace as NS
+
+    import sentinel.integrations.dbt as dbt
+    from sentinel.config import config
+
+    monkeypatch.setattr(config, "DB_URL", str(tmp_path / "sentinel.duckdb"))
+    found = NS(incident_id="abc123", stage="stg_orders", anomalies=[
+        NS(stage="stg_orders", metric="freshness_minutes"), NS(stage="fct_orders", metric="freshness_minutes")])
+    monkeypatch.setattr(dbt, "observe_dbt", lambda *a, **k: [found])
+    contract = tmp_path / "orders.yaml"
+    contract.write_text("dataset: orders\nowner: t\n", encoding="utf-8")
+    assert dbt.main(["--contract", str(contract), "--warehouse", "w.duckdb", "--day", "2026-12-01"]) == 0
+    assert "abc123  stg_orders: freshness_minutes, fct_orders: freshness_minutes" in capsys.readouterr().err
