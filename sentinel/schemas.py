@@ -431,6 +431,13 @@ class Incident(BaseModel):
     snoozed_until: Optional[datetime] = None  # wall clock; re-surfaces after this
     executed_action: Optional[SuggestedAction] = None  # what was actually run (for undo)
 
+    @property
+    def severity(self) -> SeverityLevel:
+        """The AI report's severity, else the worst ``severity_hint`` of its problems."""
+        if self.report:
+            return self.report.severity
+        return max((a.severity_hint for a in self.anomalies), key=list(SeverityLevel).index, default=SeverityLevel.low)
+
 
 # ── 7.8  ActionDefinition ────────────────────────────────────────────────
 

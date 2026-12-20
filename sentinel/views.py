@@ -17,7 +17,6 @@ from sentinel.config import config
 from sentinel.governance.approval import snooze_expired
 from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract
-from sentinel.observability.detection.engine import max_severity
 from sentinel.observability.detection.rules import _Z_THRESHOLD, baseline_fetch_n, same_day_kind
 from sentinel.observability.detection.statistical import _ABS_SIGMA_FLOOR, _REL_SIGMA_FLOOR
 from sentinel.observability.store import to_utc
@@ -48,7 +47,7 @@ def needs_attention(i: Incident) -> bool:
 
 
 def severity(i: Incident) -> str:
-    return (i.report.severity if i.report else max_severity(i.anomalies)).value
+    return i.severity.value
 
 
 def headline(inc: Incident) -> str:
