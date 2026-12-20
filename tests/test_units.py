@@ -381,3 +381,20 @@ def test_validity_checks_a_range_column_that_is_not_a_key_column():
     metrics = compute_metrics("r1", "orders", "orders", pd.DataFrame({"amount": [-99.0, 20.0]}),
                               intent.key_columns, reference_now=datetime.now(timezone.utc), intent=intent)
     assert [a.metric for a in check_validity(metrics, intent)] == ["validity.amount"]
+
+
+def _median_run(p50):
+    return _metrics({"amount": NumericStats(mean=p50, std=1, p05=p50, p50=p50, p95=p50, min=p50, max=p50)})
+
+
+def test_median_drift_on_a_short_history_waits_for_a_second_run():
+    # With few earlier runs the median's spread is a guess: a jump is held at medium,
+    # which the debounce confirms on the next run, instead of alerting at once.
+    from sentinel.observability.detection.rules import check_distribution
+    jump = _median_run(60.0)
+    short = [_median_run(m) for m in (49, 50, 51, 50, 49, 51)]
+    long = short + [_median_run(m) for m in (50, 49, 51, 50)]
+    [held] = check_distribution(jump, short, ["amount"], Criticality.high)
+    [loud] = check_distribution(jump, long, ["amount"], Criticality.high)
+    assert held.severity_hint == SeverityLevel.medium
+    assert loud.severity_hint == SeverityLevel.critical

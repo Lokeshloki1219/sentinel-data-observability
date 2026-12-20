@@ -41,7 +41,7 @@ Use the guide that fits your pipeline:
 - [Airflow](/sentinel-data-observability/docs/guides/airflow/): a task at the end of the DAG.
 - [Plain Python](/sentinel-data-observability/docs/guides/plain-python/): `observe_run` at the end of the script.
 
-Contract rules check the first run. Drift checks start after 5 earlier runs: 5 days for a daily dataset. With `weekend_baseline_tz` set, weekdays and weekends count apart, so a weekend day waits about 3 weeks.
+Contract rules check the first run. Drift checks start after 5 earlier runs: 5 days for a daily dataset. Until there are 10 earlier runs, a shift in a column's median alerts only when it shows on two runs in a row. With `weekend_baseline_tz` set, weekdays and weekends count apart, so a weekend day waits about 3 weeks.
 
 AI reports are optional. Without a key, incidents are still found, rated and routed by rules, with no written report. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) to add one.
 
