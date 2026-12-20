@@ -46,6 +46,9 @@ class AirflowClient:
     def _login(self) -> str:
         r = self._http.post(f"{self.url}/auth/token", json={"username": self._user, "password": self._password},
                             timeout=self._timeout)
+        if r.status_code == 404:  # Airflow 2 has no /auth/token
+            raise RuntimeError(f"{self.url} has no /auth/token: Sentinel needs Airflow 3's REST API "
+                               "(Airflow 2 is not supported)")
         r.raise_for_status()
         return r.json()["access_token"]
 

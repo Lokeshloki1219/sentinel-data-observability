@@ -398,3 +398,15 @@ def test_median_drift_on_a_short_history_waits_for_a_second_run():
     [loud] = check_distribution(jump, long, ["amount"], Criticality.high)
     assert held.severity_hint == SeverityLevel.medium
     assert loud.severity_hint == SeverityLevel.critical
+
+
+def test_an_incidents_severity_is_its_reports_else_its_worst_problem():
+    from sentinel.schemas import Incident
+    now = datetime.now(timezone.utc)
+    problems = [Anomaly(anomaly_id=s, run_id="r1", dataset="d", stage="raw", metric="row_count",
+                        check_type=_CT.volume, observed=1, expected=2, deviation=-4.0,
+                        severity_hint=getattr(_SV, s), detected_at=now) for s in ("medium", "high", "low")]
+    inc = Incident(incident_id="i1", created_at=now, dataset="d", stage="raw", run_id="r1", anomalies=problems)
+    assert inc.severity == _SV.high
+    inc.report = SimpleNamespace(severity=_SV.low)  # the AI report's verdict wins, as on the screens
+    assert inc.severity == _SV.low
