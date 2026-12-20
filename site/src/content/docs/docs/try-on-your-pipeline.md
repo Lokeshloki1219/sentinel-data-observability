@@ -7,7 +7,7 @@ v0.1 has run on public samples and on test pipelines. It has not run on anyone e
 
 ## 1. Install
 
-Sentinel needs Python 3.11 or 3.12.
+Sentinel needs Python 3.11 or newer.
 
 ```bash
 pip install "sentinel-observability[all]"
