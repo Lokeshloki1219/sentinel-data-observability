@@ -3,6 +3,25 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
+## v0.1.3
+
+**Fixes**
+
+- Incident memory works again on a new install. tokenizers 1.0 removed a function that ChromaDB's embedder calls, so every search and save of a past incident failed without a visible error, and AI reports lost their similar past incidents. The `memory` extra now needs tokenizers below 1.0.
+- In the web app, an incident marked "fix by hand" now shows under Confirming, not Closed: Sentinel closes it after the clean runs. The note written with it shows in the timeline.
+- In the web app, the incident you have open keeps its row in the list with its new status after you decide on it. Before, the row kept the old status.
+- The web app's quarantine button names every stage its row count includes, for example "Quarantine 1,204 rows in cleaned and enriched".
+- After an API error such as a bad key, the AI report is not tried a second time.
+
+**New**
+
+- `incident.severity`: the AI report's severity, or else the most severe problem's.
+- On Airflow 2, the Airflow adapter says it needs Airflow 3, instead of failing with "404 Not Found".
+- The web app's incident page shows the kind of cause, the possible causes with what to check and how to fix each, and why the suggested action was chosen.
+- The web app has a Snoozed tab.
+- The AI gets this run's row count at every stage and the day the data covers. In a check on the built-in fault scenarios with Gemini, it named the right kind of cause in 29 of 33 reports, up from 27.
+- The Audit page's detail button switches between Show and Hide. In the alerts CSV of `sentinel try`, a distribution is written as its three largest shares.
+
 ## v0.1.2
 
 **Fixes**
