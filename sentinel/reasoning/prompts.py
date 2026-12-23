@@ -13,7 +13,7 @@ from datetime import timedelta, timezone
 from typing import Any, Dict, List
 from zoneinfo import ZoneInfo
 
-from sentinel.schemas import ReasoningContext
+from sentinel.schemas import JobStatus, ReasoningContext
 
 # ── System Prompt ──────────────────────────────────────────────────────────
 
@@ -167,8 +167,11 @@ def _origin(ctx: ReasoningContext) -> str:
     clean = order[:order.index(first)]
     if not clean:
         return f"present from the first stage ({first}): the data arrived this way"
+    # Said only here: as a rule in the system prompt it also stopped re-runs of jobs that failed.
+    again = "" if any(o.status != JobStatus.success for o in ctx.operational) else (
+        "; no job failed, so a re-run would repeat it")
     return (f"first appears at {first}; upstream stages {', '.join(clean)} show no anomaly: "
-            f"introduced by the {first} transform")
+            f"introduced by the {first} transform{again}")
 
 
 def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:

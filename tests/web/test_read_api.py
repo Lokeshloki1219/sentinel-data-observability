@@ -137,6 +137,12 @@ def test_odd_dataset_names_work(app_client, store_url):
     assert app_client.get(f"/api/incidents/{inc.incident_id}").json()["dataset"] == name
 
 
+def test_flow_names_the_demos_stages_as_every_other_page_does(app_client, seeded):
+    inc, _ = seeded
+    stages = app_client.get("/api/flow", params={"run_id": inc.run_id}).json()["stages"]
+    assert [s["label"] for s in stages] == ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
+
+
 def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     inc, _ = seeded
     with _Store(store_url) as store:

@@ -184,6 +184,10 @@ def run_wiki(store, intent, window_s: float, minutes: Optional[float], run_kw: O
     if left == 0:
         print(f"--minutes {minutes} is shorter than one {window_s:g}s window: nothing to capture")
         return 0
+    ev, scale = intent.expected_volume, window_s / 60  # the contract's limits are per 60 s
+    if ev is not None:
+        intent = intent.model_copy(update={"expected_volume": ev.model_copy(update={
+            "min_rows": max(round(ev.min_rows * scale), 1), "max_rows": max(round(ev.max_rows * scale), 1)})})
     made = 0
     # No "already stored" skip: a restart starts a fresh set of windows (the resume point lives in
     # memory only), so it never repeats a stored window end.

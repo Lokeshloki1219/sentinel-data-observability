@@ -47,7 +47,7 @@ function Time({ iso }: { iso: string }) {
 export function Incident() {
   const { id = "" } = useParams();
   const { search } = useLocation();
-  const { changes } = useOutletContext<ShellContext>();
+  const { changes, refresh: refreshList } = useOutletContext<ShellContext>();
   const [fetched, setDetail] = useState<Detail | null>(null);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
@@ -147,7 +147,7 @@ export function Incident() {
             {charts.length === 0 && <p className="hint">This check has no numbers per run to chart.</p>}
             {charts.map((a) => <MetricChart key={a.anomaly_id} title={`${a.metric} · ${a.stage}`} series={a.metric_series!} />)}
           </div>
-          <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={refresh} /></div>
+          <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={() => void refresh().then(refreshList)} /></div>
           {detail.no_later_metric.length > 0 && (
             <p className="inc-warn">{`No later run reported this metric: ${detail.no_later_metric.join(", ")}. The incident stays open until one does.`}</p>
           )}

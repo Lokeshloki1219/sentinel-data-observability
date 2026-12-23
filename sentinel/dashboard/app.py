@@ -186,7 +186,7 @@ def _access_gate() -> bool:
     brand.markdown('<div class="sn-brand"><span class="t">🛡️ Sentinel</span>'
                    '<span class="s">Data-pipeline observability · detect → diagnose → decide</span></div>',
                    unsafe_allow_html=True)
-    name = who.text_input("Operator", key="operator_name", placeholder="Your name (required to decide)",
+    name = who.text_input("Operator", key="operator_name", placeholder="Your name (to decide)",
                           help="Recorded on every decision and in the audit log.")
     st.session_state["operator"] = name.strip()[:64]
     return bool(st.session_state["operator"])
@@ -585,10 +585,10 @@ def _render_incidents(all_incidents: list[Incident], store: SentinelStore,
         st.info("No incidents yet. Run a batch with a fault from the Pipeline flow tab.")
         return
 
-    c1, c2, c3 = st.columns([2.4, 1.6, 1.6])
     counts = {v: sum(1 for i in all_incidents if f(i)) for v, f in _VIEWS.items()}
-    view = c1.segmented_control("View", list(_VIEWS), default="Needs attention",
+    view = st.segmented_control("View", list(_VIEWS), default="Needs attention",
                                 format_func=lambda v: f"{v} · {counts[v]}", key="inc_view") or "All"
+    c2, c3 = st.columns(2)
     sevs = c2.multiselect("Severity", list(SEVERITY_COLORS), key="inc_sev",
                           placeholder="Any severity")
     q = c3.text_input("Search", key="inc_q", placeholder="stage, metric, run or id").strip().lower()

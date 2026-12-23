@@ -396,6 +396,19 @@ describe("DecisionPanel", () => {
     expect(await within(s).findByText(`Snoozed until ${formatTime(until).text}.`)).toBeInTheDocument();
   });
 
+  it("asks for the list again right after a decision, not at the next poll", async () => {
+    renderAt(detail(), { snooze: () => { current = detail({ status: "snoozed" }); return [200, summary("snoozed")]; } });
+    const s = await strip();
+    const lists = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith("/api/incidents?")).length;
+    await waitFor(() => expect(lists()).toBeGreaterThan(0));
+    const before = lists();
+    fireEvent.click(within(s).getByRole("button", { name: "Snooze" }));
+    fireEvent.click(within(s).getByRole("button", { name: "Snooze for 24 hours" }));
+    await within(s).findByText("Snoozed.");
+    await waitFor(() => expect(lists()).toBe(before + 1));
+    expect(within(s).queryByText("This incident changed. Reload.")).toBeNull(); // our own change is no surprise
+  });
+
   it("reports a fix that did not finish without claiming it worked", async () => {
     renderAt(detail(), { approve: () => [200, { ...summary("awaiting_approval"), result: { success: false, error: "Traceback boom" } }] });
     const s = await previewRerun();
