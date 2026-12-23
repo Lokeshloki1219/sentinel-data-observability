@@ -29,7 +29,7 @@ CONFIRMING = {IncidentStatus.acted, IncidentStatus.acknowledged_manual}
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 REPORT_WAIT = timedelta(minutes=5)  # no report this long after detection, with a provider set: it failed
 
-# Pipeline lineage of the PaySim demo (stage order + display labels) for the flow graph.
+# Pipeline lineage of the PaySim demo, and the short names the dashboard's flow graph has room for.
 STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
 STAGE_LABELS = {
     "raw_transactions": "raw",
@@ -278,7 +278,7 @@ def flow(store, run_id: str, dataset: str) -> Dict[str, Any]:
             status, badges = "data_error", data_badges
         else:  # had issues that are all handled, or none
             status, badges = "healthy", ["resolved"] if stage_incs else []
-        states.append({"id": stage, "label": STAGE_LABELS.get(stage, stage), "status": status,
+        states.append({"id": stage, "label": stage, "status": status,
                        "badges": sorted(set(badges))[:3], "correlated_from": None})
     # Correlation: link the operational-error stage to downstream data errors.
     op_idx = next((i for i, s in enumerate(states) if s["status"] == "pipeline_error"), None)

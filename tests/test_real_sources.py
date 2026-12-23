@@ -452,6 +452,19 @@ def test_a_timed_capture_processes_every_window_it_collected(monkeypatch):
     assert live.run_wiki(store, intent, 60, 3, stream=iter(stream)) == 3
 
 
+@pytest.mark.parametrize("sizes, incidents", [((535, 482, 473, 574), 0), ((535, 482, 90, 80), 1)])
+def test_the_volume_limits_fit_the_window_length(sizes, incidents):
+    """The contract's 500-row minimum is for 60 s: a normal 15 s window holds about 500 rows, a dying one 90."""
+    store, intent = SentinelStore(":memory:"), load_intent("wiki_rc")
+    t0 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    stream = [(rs.wiki_frame([_event(f"{k}-{i}") for i in range(n)]), 0, t0 + timedelta(seconds=15 * k))
+              for k, n in enumerate(sizes, 1)]
+    live.run_wiki(store, intent, 15, None, stream=stream)
+    volume = [i for i in store.list_incidents(10) if any(a.metric == "row_count_bounds" for a in i.anomalies)]
+    assert len(volume) == incidents
+    assert intent.expected_volume.min_rows == 500  # the caller's contract is not changed
+
+
 @pytest.mark.parametrize("minutes, windows_made", [(2.6, 2), (0.5, 0), (0, 0)])
 def test_a_timed_capture_never_processes_a_window_past_its_duration(minutes, windows_made):
     store, intent = SentinelStore(":memory:"), load_intent("wiki_rc")

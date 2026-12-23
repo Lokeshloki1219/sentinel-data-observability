@@ -327,6 +327,32 @@ def test_the_ai_sees_every_stage_of_the_run_and_its_day():
     assert digest["run_day"] == "2026-12-02 (Wednesday)"
 
 
+@pytest.mark.parametrize("status, told", [(None, True), ("success", True), ("failed", False)])
+def test_the_ai_is_told_a_rerun_repeats_a_transform_bug_unless_a_job_failed(status, told):
+    # Told in the system prompt instead, the AI stopped suggesting a re-run for failed jobs too.
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, OperationalSignals, observe_run
+    from sentinel.reasoning.prompts import build_user_message
+
+    store = SentinelStore(":memory:")
+    intent = IntentConfig(dataset="orders", owner="x", criticality="medium")
+    day = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    clean = pd.DataFrame({"id": range(20), "w": [2.0] * 20})
+    for i, typed in enumerate((clean, clean, clean.drop(columns="w"))):
+        end = day + timedelta(days=i)
+        jobs = status and [OperationalSignals(job_name="raw", status="success", started_at=end),
+                           OperationalSignals(job_name="typed", status=status if i == 2 else "success",
+                                              started_at=end, upstream_jobs=["raw"])]
+        incidents = observe_run(store, intent, period_end=end, stages={"raw": clean, "typed": typed}, signals=jobs)
+    origins = [_json.loads(build_user_message(i.context_used))["signal_digest"].get("origin", "") for i in incidents]
+    assert any("introduced by the typed transform" in o for o in origins)
+    assert any("a re-run would repeat it" in o for o in origins) is told
+
+
 def test_a_stage_that_is_not_a_pandas_table_gets_a_clear_error():
     from datetime import datetime, timezone
 

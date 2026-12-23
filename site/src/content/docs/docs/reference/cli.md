@@ -24,7 +24,7 @@ sentinel try wiki_rc --window 60 --minutes 30
 | `--from` | `nyc311`: first day, `YYYY-MM-DD` | — |
 | `--to` | `nyc311`: last day, inclusive | — |
 | `--watch` | `nyc311`: check hourly for new complete or overdue days | off |
-| `--window` | `wiki_rc`: window length in seconds | `60` |
+| `--window` | `wiki_rc`: window length in seconds; the contract's row limits scale with it | `60` |
 | `--minutes` | `wiki_rc`: stop after this many minutes | run until stopped |
 | `--llm` | Add an LLM report per new incident (costs a call each) | off |
 | `--fault` | Inject a labelled test fault: `TYPE:COLUMN`, or `TYPE:COLUMN@STAGE` for a bug in a stage. Only the second stage takes `@` (`nyc311_typed` or `wiki_typed`). Test runs never mark a day as done. | none |
