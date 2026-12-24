@@ -73,18 +73,15 @@ describe("Incidents list", () => {
     expect(within(item).getByText("3 hours ago")).toBeInTheDocument();
   });
 
-  it("shows the five figures, with the audit chain as a word", async () => {
+  it("says the five figures in one sentence, with the audit chain as words", async () => {
     renderAt("/");
-    const figures = await screen.findByRole("group", { name: "Figures" });
-    for (const [label, value] of [["Needs attention", "3"], ["Critical", "1"], ["Confirming", "2"], ["Runs", "14"], ["Audit", "Intact"]]) {
-      expect(within(figures).getByText(label).nextElementSibling).toHaveTextContent(value);
-    }
+    expect(await screen.findByText(/3 need attention, 1 critical, 2 confirming, across 14 runs\. Audit chain intact\./)).toBeInTheDocument();
   });
 
   it("says Broken when the audit chain is broken", async () => {
     incidents = () => reply([], { header: { ...HEADER, audit_intact: false } });
     renderAt("/");
-    expect(await screen.findByText("Broken")).toBeInTheDocument();
+    expect(await screen.findByText("Audit chain broken.")).toBeInTheDocument();
   });
 
   it("with no open incidents names the last run and how long ago", async () => {
@@ -113,7 +110,7 @@ describe("Incidents list", () => {
     incidents = (p) => reply(p.get("view") === "closed" ? [row("cccc3333", { status: "resolved", needs_attention: false })] : [row("aaaa1111")]);
     renderAt("/?dataset=orders");
     await screen.findByRole("link", { name: /aaaa1111/ });
-    expect(screen.getByRole("button", { name: "Needs attention" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Attention" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Closed" }));
     expect(await screen.findByRole("link", { name: /cccc3333/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /aaaa1111/ })).toBeNull();

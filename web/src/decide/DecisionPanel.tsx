@@ -181,7 +181,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
       {controls && (
         <>
           {usable.length === 0 && <p>No fix can be approved here. You can still reject or snooze.</p>}
-          {usable.length > 0 && (
+          {usable.length > 1 && (
             <div className="decide-fix">
               <div className="field">
                 <label htmlFor="decide-fix">Fix</label>
@@ -194,16 +194,25 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
                 </select>
               </div>
               {!option && shown && (
-                <button type="button" className="button" disabled={locked}
+                <button type="button" className="button button-primary" disabled={locked}
                   onClick={() => dispatch({ type: "choose", fix: shown, expected: madeOn() })}>
                   Preview fix
                 </button>
               )}
             </div>
           )}
-          {incident.options.filter((o) => o.refused).map((o) => (
-            <p key={keyOf(o)} className="hint">{`${what(o, 0)}: `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
-          ))}
+          <div className="decide-other" role="group" aria-label={usable.length === 1 ? "Choices" : "Other choices"}>
+            {usable.length === 1 && !option && (
+              <button type="button" className={m.pending ? "button" : "button button-primary"} disabled={locked}
+                onClick={() => dispatch({ type: "choose", fix: usable[0], expected: madeOn() })}>
+                {`Preview: ${what(usable[0], 0)}`}
+              </button>
+            )}
+            {CHOICES.map(([c, label]) => (
+              <button key={c} type="button" className="button" aria-pressed={m.pending === c} disabled={locked}
+                onClick={() => dispatch({ type: "pick", choice: c, expected: madeOn() })}>{label}</button>
+            ))}
+          </div>
           {option && p && (
             <div className="decide-preview">
               <p>{p.description} {p.estimated_effect}</p>
@@ -253,12 +262,9 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
               </div>
             </div>
           )}
-          <div className="decide-other" role="group" aria-label="Other choices">
-            {CHOICES.map(([c, label]) => (
-              <button key={c} type="button" className="button" aria-pressed={m.pending === c} disabled={locked}
-                onClick={() => dispatch({ type: "pick", choice: c, expected: madeOn() })}>{label}</button>
-            ))}
-          </div>
+          {incident.options.filter((o) => o.refused).map((o) => (
+            <p key={keyOf(o)} className="hint">{`Not offered here: ${what(o, 0)}. `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
+          ))}
         </>
       )}
     </section>

@@ -68,6 +68,14 @@ async function previewQuarantine() {
   fireEvent.click(within(s).getByRole("button", { name: "Preview fix" }));
   return s;
 }
+it("names the fix on the button when only one can be approved", async () => {
+  renderAt(detail({ options: [RERUN, BACKFILL] }));
+  const s = await strip();
+  expect(within(s).queryByLabelText("Fix")).toBeNull();
+  fireEvent.click(within(s).getByRole("button", { name: /^Preview: Rerun.*load/i }));
+  expect(within(s).getByText(/Run the pipeline again from load/)).toBeInTheDocument();
+});
+
 async function previewRerun() {
   const s = await strip();
   fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "rerun_job|load" } });

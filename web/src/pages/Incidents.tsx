@@ -21,7 +21,7 @@ type Reply = {
   kept?: Row | null; // the selected incident, when it is no longer in this view
 };
 
-const VIEWS = [["attention", "Needs attention"], ["confirming", "Confirming"], ["snoozed", "Snoozed"], ["closed", "Closed"]] as const;
+const VIEWS = [["attention", "Attention"], ["confirming", "Confirming"], ["snoozed", "Snoozed"], ["closed", "Closed"]] as const;
 export const STATUS: Record<string, string> = {
   open: "Open", awaiting_approval: "Awaiting approval", acted: "Fixed, confirming", resolved: "Resolved",
   suppressed: "Suppressed", acknowledged_manual: "Fixed by hand", snoozed: "Snoozed", rejected: "Rejected",
@@ -247,13 +247,10 @@ export function Incidents() {
         />
       </div>
       {h && (
-        <div role="group" aria-label="Figures"><dl className="figures">
-          <div><dt>Needs attention</dt><dd className="num">{h.needs_attention}</dd></div>
-          <div><dt>Critical</dt><dd className="num">{h.critical}</dd></div>
-          <div><dt>Confirming</dt><dd className="num">{h.confirming}</dd></div>
-          <div><dt>Runs</dt><dd className="num">{h.runs}</dd></div>
-          <div><dt>Audit</dt><dd>{h.audit_intact ? "Intact" : "Broken"}</dd></div>
-        </dl></div>
+        <p className="figures" aria-label="Figures">
+          {`${h.needs_attention} ${h.needs_attention === 1 ? "needs" : "need"} attention, ${h.critical} critical, ${h.confirming} confirming, across ${h.runs} ${h.runs === 1 ? "run" : "runs"}. `}
+          {h.audit_intact ? "Audit chain intact." : <strong className="figure-bad">Audit chain broken.</strong>}
+        </p>
       )}
       {reply && reply.elsewhere > 0 && <p className="hint">{reply.elsewhere} need attention in other datasets.</p>}
       {dataset && <ContractPanel dataset={dataset} changes={changes} />}

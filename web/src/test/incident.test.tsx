@@ -58,11 +58,18 @@ describe("Incident page", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
-  it("puts the decision strip under the chart", async () => {
+  it("puts the decision strip above the chart", async () => {
     renderAt(detail());
     const slot = await waitFor(() => { const s = pane().querySelector("[data-slot='decision']"); expect(s).not.toBeNull(); return s!; });
     expect(within(slot as HTMLElement).getByRole("region", { name: "Decision" })).toBeInTheDocument();
-    expect(slot.previousElementSibling).toBe(pane().querySelector(".chart-block"));
+    expect(slot.nextElementSibling).toBe(pane().querySelector(".chart-block"));
+  });
+
+  it("reads in the order an on-call person needs: cause, decision, evidence, checks, timeline", async () => {
+    renderAt(detail({ report: { ...REPORT, differential: [{ cause: "A filter drops rows", likelihood: "medium", signal: "raw kept its count", fix: "" }] } }));
+    await screen.findByRole("heading", { name: "Likely cause" });
+    const heads = [...pane().querySelectorAll("h2")].map((h) => h.textContent);
+    expect(heads.slice(0, 5)).toEqual(["Likely cause", "Decision", "Evidence", "What to check", "Timeline"]);
   });
 
   it("shows the cause, confidence and evidence when the report is present", async () => {
@@ -77,7 +84,7 @@ describe("Incident page", () => {
       differential: [{ cause: "A filter in the transform drops rows", likelihood: "medium", signal: "raw kept its count", fix: "Fix the filter" }],
       suggested_action: { type: "rerun_job", target: "load", rationale: "The export finished late" } } }));
     expect(await screen.findByText("Data source")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Possible causes" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What to check" })).toBeInTheDocument();
     expect(screen.getByText("A filter in the transform drops rows")).toBeInTheDocument();
     expect(screen.getByText(/raw kept its count/)).toBeInTheDocument();
     expect(screen.getByText(/Fix the filter/)).toBeInTheDocument();
@@ -176,7 +183,7 @@ describe("Incident page", () => {
 
   it("charts the anomaly's metric", async () => {
     renderAt(detail());
-    expect(await screen.findByRole("img", { name: /row_count/ })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: /Row count/ })).toBeInTheDocument();
   });
 
   it("says Open, came back for an expired snooze", async () => {
