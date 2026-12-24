@@ -137,3 +137,25 @@ def test_runs_say_what_they_raised(app_client, broken):
     assert newest["severity"] and newest["broke_at"] == "raw" and newest["incident_id"] == broken.incident_id
     assert newest["sentence"] and newest["duration_seconds"] == 240  # first start to last end
     assert before["severity"] is None and before["broke_at"] is None and before["incident_id"] is None
+
+
+def test_data_and_the_incident_chart_show_the_same_range(app_client, broken):
+    detail = app_client.get(f"/api/incidents/{broken.incident_id}").json()
+    chart = next(a["metric_series"] for a in detail["anomalies"] if a["metric"] == "row_count" and a["stage"] == "raw")
+    body = app_client.get("/api/health", params={"dataset": "orders", "stage": "raw"}).json()
+    rows = next(m for m in body["measures"] if m["metric"] == "row_count")
+    assert rows["band"] == chart["band"] and rows["anomaly"] == chart["anomaly"]
+
+
+@pytest.mark.parametrize("status, severity, handled", [
+    ("acknowledged_manual", True, True), ("suppressed", False, False)])
+def test_a_dealt_with_incident_stays_on_the_map_but_a_false_alarm_does_not(
+        app_client, store_url, broken, status, severity, handled):
+    store = SentinelStore(store_url)
+    for inc in store.list_incidents(50):
+        inc.status = type(inc.status)(status)
+        store.update_incident(inc)
+    store.close()
+    raw = next(s for s in _flow(app_client)["stages"] if s["id"] == "raw")
+    assert (raw["severity"] is not None, raw["handled"]) == (severity, handled)
+    assert app_client.get("/api/overview").json()[0]["needs_attention"] == 0

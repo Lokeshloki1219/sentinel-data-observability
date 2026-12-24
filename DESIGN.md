@@ -240,7 +240,7 @@ two mixes named above, as `--hairline` and `--tint`.
 |---|---|---|
 | Shell | `shell/Shell.tsx` | Skip link to `#main`, then `header` (the bar), then `main`. Pages get `{ me, changes }` from `useOutletContext<ShellContext>()`; `changes` rises when `/api/changes` moves, so a page reloads its data on it. |
 | Top bar | `.bar` | One slim line on wide screens, wrapping on narrow ones: wordmark, dataset picker, nav, status, theme toggle, name and Sign out. `--sn-surface` with a hairline under it. |
-| Nav | `nav[aria-label="Main"]` | Incidents, Health, Flow, Audit, AI settings. Every link keeps `?dataset=`. The current page has `aria-current="page"`, the accent colour and a 2px underline. |
+| Nav | `nav[aria-label="Main"]` | Incidents, Data (`/health`), Pipeline (`/flow`), Audit, AI settings. Every link keeps `?dataset=`. The current page has `aria-current="page"`, the accent colour and a 2px underline. |
 | Dataset picker | `.bar-picker` | A labelled native `select`, filled from `/api/datasets`; "All datasets" clears `?dataset=`. Changing it keeps the page and drops `?run=`. |
 | Status | `.bar-status` | "Updated HH:MM" (UTC in the title) from `usePoll`. A busy store says "Store busy, trying again shortly" in a `role="status"` region and is never an error page. |
 | Theme toggle | `.button[aria-pressed]` | A real button labelled "Dark theme", pressed when dark; sets `data-theme` on `<html>` and remembers it in `localStorage`. `web/public/theme.js`, a classic same-origin script in `<head>`, applies it before the first paint (the CSP allows no inline script). |
