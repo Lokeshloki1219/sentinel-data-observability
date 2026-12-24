@@ -187,6 +187,18 @@ def test_operational_retry_storm_and_clean():
     assert check_operational(_op("success"), hist, "transactions", intent) == []
 
 
+def test_a_short_job_is_slow_only_when_it_takes_five_seconds_more():
+    # Warehouse steps of 1-2 s jump to 3-6 s by themselves: that paged people (trial of 0.1.4).
+    hist = [_op("success", duration=d) for d in (1.2, 1.3, 1.35, 1.4, 1.5, 1.6)]
+
+    def slow(duration, history=hist):
+        return [a.metric for a in check_operational(_op("success", duration=duration), history, "t", _intent())]
+    assert slow(2.96) == slow(5.92) == []
+    assert slow(6.6) == ["operational.slow"]
+    long = [_op("success", duration=d) for d in (100, 101, 102, 103, 104, 105)]
+    assert slow(190, long) == [] and slow(210, long) == ["operational.slow"]  # long jobs: twice the usual, as before
+
+
 # ── evaluation: earned true positives (matched check-type) ─────────────────
 
 from evaluation.detection_metrics import DetectionResult, evaluate_detection
