@@ -35,6 +35,7 @@ description: What changed in each Sentinel release.
 - The audit check also notices a changed time or id. It still can't notice that the newest entries were removed.
 - The web app's incident list updates right after a decision, not up to 10 seconds later.
 - `sentinel try wiki_rc --window` scales the contract's row limits to the window, so a short window no longer raises a false alarm.
+- When the mix of a column's values shifts, the incident page names the three largest shares instead of listing every value.
 - In the web app's pipeline, a job that was skipped or never ran no longer shows as OK.
 - When nothing before a stage was measured, or that stage's own job failed, the AI is no longer told that the data arrived broken. A column that changes at a transform is no longer described to it as a transform bug.
 - A report that blames a code bug or a changed column no longer suggests a re-run, which would repeat the problem. It suggests a fix by hand, unless a job failed without an error text: then the code bug is only a guess. You can still choose a re-run yourself. The web app lists a re-run that the report didn't suggest last.

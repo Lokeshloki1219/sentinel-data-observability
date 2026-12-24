@@ -117,6 +117,14 @@ describe("Incident page", () => {
     expect(screen.queryByRole("region", { name: "Problems in this incident" })).toBeNull();
   });
 
+  it("shows the three largest shares of a long list of categories, not all of them", async () => {
+    const shares = { Parking: 0.14, Heating: 0.257, Noise: 0.07, Plumbing: 0.02, Sewer: 0.01 };
+    renderAt(detail({ anomalies: [{ anomaly_id: "a", metric: "distribution.complaint_type", check_type: "distribution", stage: "load", observed: shares, expected: 0.2, metric_series: null }] }));
+    const said = await within(pane()).findAllByText(/Heating/);
+    for (const el of said) expect(el).toHaveTextContent("Heating 25.7%, Parking 14%, Noise 7% (+2 more)");
+    expect(pane()).not.toHaveTextContent("Plumbing");
+  });
+
   it("shows the run: period, attempt, Airflow links, jobs and the tests that did not pass", async () => {
     renderAt(detail({ run: {
       period_end: "2026-12-04T05:00:00+00:00", attempt: 2, superseded: true, source: "airflow", dbt_invocation_id: "inv-1",

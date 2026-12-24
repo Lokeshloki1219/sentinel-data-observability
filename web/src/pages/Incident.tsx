@@ -217,7 +217,12 @@ function show(v: unknown): string {
   if (v === null || v === undefined) return "none";
   if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", Math.abs(v) < 1 ? { maximumSignificantDigits: 4 } : { maximumFractionDigits: 3 });
   if (Array.isArray(v)) return v.map(show).join(", ");
-  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k}: ${show(x)}`).join(", ");
+  if (typeof v === "object") {
+    const all = Object.entries(v);
+    if (all.length > 3 && all.every(([, x]) => typeof x === "number" && x >= 0 && x <= 1)) // shares of categories: a page of them says nothing
+      return `${all.sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => `${k} ${amount("null_rate", x)}`).join(", ")} (+${all.length - 3} more)`;
+    return all.map(([k, x]) => `${k}: ${show(x)}`).join(", ");
+  }
   return String(v);
 }
 
