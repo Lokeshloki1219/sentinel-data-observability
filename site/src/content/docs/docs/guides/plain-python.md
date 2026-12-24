@@ -46,6 +46,19 @@ Then open `sentinel web` to see the incidents and approve or reject the suggeste
 
 When a job fails, pass its error text as `OperationalSignals(..., status=JobStatus.failed, error_message=str(error))`. The AI report then works from the real reason. The text goes to [your AI provider](/sentinel-data-observability/docs/guides/ai-providers/#what-the-ai-gets).
 
+## The pipeline map
+
+To draw your pipeline, the web app needs to know which job feeds which. Name them in `upstream_jobs`, and give a job the name of the stage it builds:
+
+```python
+signals = [
+    OperationalSignals(job_name="raw_orders", status=JobStatus.success, started_at=start),
+    OperationalSignals(job_name="cleaned_orders", status=JobStatus.success, started_at=start, upstream_jobs=["raw_orders"]),
+]
+```
+
+Without `upstream_jobs`, the app lists the steps and draws no links.
+
 ## Slack alerts
 
 Set `SLACK_WEBHOOK_URL` in the environment or `.env`, and `observe_run` posts every new high or critical incident to that channel. Pass `slack_webhook=""` to keep one call quiet.

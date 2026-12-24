@@ -34,6 +34,10 @@ body {
   outline-offset: 2px;
 }
 
+/* Focus lands on the heading when an incident opens, for screen readers. It isn't a control: no ring. */
+h1[tabindex="-1"]:focus-visible {
+  outline: none;
+}
 main:focus-visible {
   outline-offset: -2px;
 }
@@ -107,7 +111,7 @@ time,
   justify-content: center;
   gap: var(--sn-space-2);
   min-height: 2.25rem;
-  padding: 0 var(--sn-space-4);
+  padding: 0.4375rem var(--sn-space-4); /* one line stays 2.25rem tall; a wrapped label keeps its margins */
   border: 1px solid var(--sn-border);
   border-radius: var(--sn-radius);
   background: var(--sn-surface);
@@ -906,3 +910,8 @@ a.button { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .expander svg { transition: none; } }
 @media (min-width: 64rem) { .list > .list-howto { display: none; } } /* the pane beside the list says it in full */
 @media (width < 48rem) { .stacked[aria-label="Audit entries"] tr:not(.day) { display: flex; flex-direction: column; } .stacked[aria-label="Audit entries"] tbody th[scope="row"] { order: -1; } } /* what happened comes first on a phone */
+.run-jobs summary { font-weight: 700; cursor: pointer; }
+.run-jobs[open] summary { margin-bottom: var(--sn-space-3); }
+.decide-more { margin-top: var(--sn-space-4); }
+.decide-more summary { color: var(--sn-text-muted); font-size: 0.9rem; cursor: pointer; }
+.decide-more .field { margin-block: var(--sn-space-3); }

@@ -134,8 +134,7 @@ describe("Data page", () => {
   });
 });
 
-const flowStep = (id: string, feeds_from: string[], o: Record<string, unknown> = {}) => ({ id, label: id, kind: "table", feeds_from, status: "healthy", badges: [],
-  correlated_from: null, severity: null, handled: false, incident_id: null, rows: 100, duration_seconds: 108, ...o });
+const flowStep = (id: string, feeds_from: string[], o: Record<string, unknown> = {}) => ({ id, kind: "table", feeds_from, status: "success", severity: null, handled: false, incident_id: null, rows: 100, duration_seconds: 108, ...o });
 const FLOW = {
   run_id: "r2", dataset: "orders", links_recorded: true,
   stages: [flowStep("check", [], { kind: "job", rows: null }), flowStep("load", ["check"], { severity: "critical", incident_id: "abcd1234-0000", rows: 6204 }),
@@ -160,6 +159,14 @@ describe("Pipeline page", () => {
     expect(map.querySelectorAll(".edge")).toHaveLength(2);
     expect(map.querySelectorAll(".edge-hot")).toHaveLength(1);
     expect(screen.getByText(/1 later step is built from it/)).toBeInTheDocument();
+  });
+
+  it("does not call a job that never ran OK", async () => {
+    go("/flow?dataset=orders", pipeline({ ...FLOW, stages: [flowStep("sync", [], { status: "skipped" }), flowStep("mail", ["sync"], { status: "upstream_failed" })] }));
+    const map = await screen.findByRole("group", { name: "Pipeline map" });
+    expect(box(map, /^sync/)).toHaveTextContent("Skipped");
+    expect(box(map, /^mail/)).toHaveTextContent("Did not run");
+    expect(map).not.toHaveTextContent("OK");
   });
 
   it("opens a step to what feeds it, its data and its incident", async () => {

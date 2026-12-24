@@ -1,0 +1,97 @@
+---
+// A table of facts. On phones every row becomes a short block, each value under its column's name.
+// Cells are trusted HTML (inline <code> and links only).
+interface Props {
+  head: string[];
+  rows: string[][];
+  label: string;
+}
+const { head, rows, label } = Astro.props;
+---
+
+<table aria-label={label}>
+  <thead><tr>{head.map((h) => <th scope="col">{h}</th>)}</tr></thead>
+  <tbody>
+    {
+      rows.map(([first, ...rest]) => (
+        <tr>
+          <th scope="row" set:html={first} />
+          {rest.map((cell, i) => (
+            <td data-label={head[i + 1]}>
+              <span set:html={cell} />
+            </td>
+          ))}
+        </tr>
+      ))
+    }
+  </tbody>
+</table>
+
+<style>
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  th,
+  td {
+    padding: var(--sn-space-3) var(--sn-space-5) var(--sn-space-3) 0;
+    border-bottom: 1px solid var(--hairline);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: break-word;
+  }
+  th:last-child,
+  td:last-child {
+    padding-right: 0;
+  }
+  thead th {
+    font-size: 0.9375rem;
+    font-weight: 400;
+    color: var(--sn-text-muted);
+  }
+  tbody th {
+    font-weight: 600;
+  }
+  td :global(code) {
+    white-space: normal;
+  }
+  @media (min-width: 40.01rem) {
+    tbody th {
+      width: 26%;
+    }
+  }
+  @media (max-width: 40rem) {
+    /* Hidden from sight only: screen readers still get the column names. */
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    tr,
+    tbody th,
+    td {
+      display: block;
+      width: auto;
+    }
+    tbody tr {
+      padding: var(--sn-space-4) 0;
+      border-top: 1px solid var(--hairline);
+    }
+    tbody th,
+    td {
+      padding: 0;
+      border: 0;
+    }
+    td {
+      margin-top: var(--sn-space-2);
+    }
+    td::before {
+      content: attr(data-label);
+      display: block;
+      font-size: 0.875rem;
+      color: var(--sn-text-muted);
+    }
+  }
+</style>

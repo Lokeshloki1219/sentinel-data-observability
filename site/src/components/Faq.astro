@@ -6,15 +6,15 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const faqs = [
   {
     q: "Will it change my data?",
-    a: `Not without you. Every fix waits for a person to approve it. The one fix that touches rows, quarantine, moves them only in Sentinel's own store, and can be undone. Sentinel never deletes or moves rows in a dbt warehouse, and reads the warehouse read-only.`,
+    a: `Not without you. Every fix waits for a person to approve it. The one fix that touches rows, quarantine, moves them only in Sentinel's own store, and can be undone. It works only when you let Sentinel keep the rows (<code>keep_rows=True</code>). Sentinel never deletes or moves rows in a dbt warehouse, and reads the warehouse read-only.`,
   },
   {
     q: "Do I need an LLM or an API key?",
-    a: `No. The core runs the whole loop with rules: detection, incidents, approval and the audit log. An LLM adds the written report with ranked causes. Claude is the default; Gemini and any OpenAI-style API, including a local Ollama or vLLM, also work.`,
+    a: `No. Detection, incidents, approval and the audit log work without one. An LLM adds the written report with ranked causes. Claude is the default; Gemini and any OpenAI-style API, including a local Ollama or vLLM, also work.`,
   },
   {
     q: "What does the LLM see?",
-    a: `The incident's symptoms (which checks failed, against which baseline) and the jobs' signals, such as duration, retries and exit codes. Its answer is treated as untrusted: an action may only name a pipeline stage, and anything else is replaced and logged.`,
+    a: `The incident's symptoms, column summaries, job results, your contract and similar past incidents. It never gets your tables' rows, but some single values can be in there, such as a column's most common values or a failed job's error text. The <a href="${base}docs/guides/ai-providers/#what-the-ai-gets">AI providers guide</a> has the list. Its answer is treated as untrusted: an action may only name a pipeline stage, and anything else is replaced and logged.`,
   },
   {
     q: "How is this different from dbt tests?",
@@ -35,31 +35,33 @@ const faqs = [
 ];
 ---
 
-<section aria-labelledby="faq-heading">
-  <h2 id="faq-heading">Questions before you install</h2>
-  <div class="list">
-    {
-      faqs.map((f) => (
-        <details>
-          <summary>{f.q}</summary>
-          <p set:html={f.a} />
-        </details>
-      ))
-    }
+<section class="section band" aria-labelledby="faq-heading">
+  <div class="wrap duo">
+    <div>
+      <h2 id="faq-heading">Before you install</h2>
+      <p>
+        The full list is in <a href={`${base}docs/limitations/`}>limitations</a> and <a href={`${base}docs/security/`}>security</a>.
+      </p>
+    </div>
+    <div class="list">
+      {
+        faqs.map((f, i) => (
+          <details open={i === 0}>
+            <summary>{f.q}</summary>
+            <p set:html={f.a} />
+          </details>
+        ))
+      }
+    </div>
   </div>
-  <p class="more">
-    The full list is in <a href={`${base}docs/limitations/`}>limitations</a> and <a href={`${base}docs/security/`}>security</a>.
-  </p>
 </section>
 
 <style>
   .list {
-    margin-top: var(--sn-space-5);
-    max-width: 52rem;
-    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-bottom: 1px solid var(--hairline);
   }
   details {
-    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
+    border-top: 1px solid var(--hairline);
   }
   summary {
     display: flex;
@@ -90,9 +92,5 @@ const faqs = [
   details p {
     margin: 0 0 var(--sn-space-4);
     max-width: 68ch;
-  }
-  .more {
-    margin: var(--sn-space-4) 0 0;
-    color: var(--sn-text-muted);
   }
 </style>

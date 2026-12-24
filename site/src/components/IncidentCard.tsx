@@ -1,4 +1,4 @@
-// The front page's console: one sample incident at the step where Sentinel stops and asks. The rail is
+// How it works' console: one sample incident at the step where Sentinel stops and asks. The rail is
 // the operating loop; Sentinel has done steps 1 to 3, the visitor does 4, and their choice fills in 5,
 // the pipeline and the audit log. A demo: a choice only says what it would do in Sentinel (checked
 // against docs/concepts/actions-and-approval.md and sentinel/action), nothing is sent anywhere.
@@ -46,7 +46,7 @@ export default function IncidentCard({ incident }: { incident: SampleIncident })
           {action.reversible && " It can be undone."}
         </>
       ),
-      done: "Rows set aside; resolves on the next clean run",
+      done: "Rows set aside; resolves after 3 clean runs",
       log: (
         <>
           You approved <code>{action.label}</code>, {rows} rows
@@ -96,7 +96,7 @@ export default function IncidentCard({ incident }: { incident: SampleIncident })
 
       <ul className="sn-pipe" aria-label="Pipeline stages">
         <li>
-          <code>raw</code>
+          <code>raw_orders</code>
           <span className="sn-status">
             <Ok />
             OK
@@ -123,7 +123,7 @@ export default function IncidentCard({ incident }: { incident: SampleIncident })
           <Sev />
           {level}
           <span className="sn-muted">
-            · <code>{stage}</code> · incident <code>{id}</code>
+            <code>{stage}</code>, incident <code>{id}</code>
           </span>
         </p>
         <h3 id="sn-card-title">{incident.headline}</h3>

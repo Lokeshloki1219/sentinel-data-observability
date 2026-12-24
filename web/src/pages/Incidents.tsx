@@ -249,7 +249,7 @@ export function Incidents() {
           {Object.entries(SEVERITY).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
         <input
-          type="search" className="input" aria-label="Search incidents" placeholder="Search by stage, metric, run or id"
+          type="search" className="input" aria-label="Search incidents" placeholder="Search step, metric or id"
           value={text} onChange={(e) => type(e.target.value)}
         />
       </div>

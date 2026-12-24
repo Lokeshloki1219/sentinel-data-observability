@@ -14,4 +14,4 @@ description: What Sentinel does not do yet.
 - **Freshness needs a timestamp.** If a batch carries no event time, freshness is reported as unknown and that check is skipped.
 - **Root-cause labels are the weak spot.** On the labelled faults, Claude named the right cause for 27 of 33 reports. Memory of past incidents does not help yet, and should be treated as unproven.
 - **Weekend baselines.** A weekend day needs 5 earlier weekend days (about 3 weeks of runs) before its statistical checks run. Public holidays count as weekdays.
-- **Snowflake and BigQuery** are tested against fake drivers, not live accounts.
+- **Snowflake and BigQuery** are tested on one live account each. On Snowflake, name columns in the contract in capitals, as Snowflake reports them.

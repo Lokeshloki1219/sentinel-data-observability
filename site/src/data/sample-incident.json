@@ -1,14 +1,14 @@
 {
   "id": "3f9a1c2e",
-  "headline": "The borough column is empty in every row",
-  "stage": "cleaned",
-  "downstream": "enriched",
+  "headline": "customer_id is empty in every row",
+  "stage": "cleaned_orders",
+  "downstream": "daily_revenue",
   "severity": "critical",
-  "diagnosis": "The source renamed borough to borough_name, so the cleaning step had nothing to copy.",
+  "diagnosis": "The source most likely renamed customer_id, so the cleaning step had nothing to copy.",
   "confidence": 0.82,
   "action": {
     "label": "quarantine_batch",
-    "rows": 41382,
+    "rows": 12480,
     "reversible": true
   }
 }

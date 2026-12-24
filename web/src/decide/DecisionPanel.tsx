@@ -53,18 +53,20 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   const [stage, setStage] = useState(incident.stage);
   const [other, setOther] = useState<Option[] | null>(null);
   const [stageProblem, setStageProblem] = useState("");
+  useEffect(() => { setOther(null); setStageProblem(""); }, [stage]); // a refresh keeps the last answer on screen
   useEffect(() => {
-    setOther(null); setStageProblem("");
     if (stage === incident.stage) return;
     let live = true;
     api<Option[]>(`/api/incidents/${encodeURIComponent(incident.incident_id)}/options?${new URLSearchParams({ target: stage })}`)
-      .then((o) => live && setOther(o), (e: ApiError) => live && setStageProblem(e.error));
+      .then((o) => { if (live) { setOther(o); setStageProblem(""); } }, (e: ApiError) => live && setStageProblem(e.error));
     return () => { live = false; };
   }, [stage, incident]);
   const options = stage === incident.stage ? incident.options : other ?? [];
   const loading = stage !== incident.stage && other === null && !stageProblem;
 
-  const usable = options.filter((o) => !o.refused);
+  const usable = options.filter((o) => !o.refused), refused = options.filter((o) => o.refused);
+  const elsewhere = incident.targets.some((t) => t !== incident.stage);
+  const [suggestedRefused] = useState(incident.options.some((o) => o.suggested && o.refused)); // then the reason must show
   const option = m.fix; // the snapshot taken when it was chosen: never re-read from a later poll
   const shown = option ?? usable.find((o) => o.suggested) ?? usable[0] ?? null;
   const muted = incident.probe ? [] : [...new Set(incident.anomalies.filter((a) => a.check_type !== "schema").map((a) => a.metric))];
@@ -195,18 +197,9 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
       {m.needName && <NamePrompt onSaved={() => dispatch({ type: "named" })} />}
       {controls && (
         <>
-          {incident.targets.length > 1 && (
-            <div className="field">
-              <label htmlFor="decide-stage">Stage or job to fix</label>
-              <select id="decide-stage" className="input" value={stage} disabled={locked}
-                onChange={(e) => { dispatch({ type: "reset" }); setStage(e.target.value); }}>
-                {[...new Set([incident.stage, ...incident.targets])].map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-            </div>
-          )}
-          {loading && <p role="status" className="hint">Looking up the fixes for this stage…</p>}
+          {loading && <p role="status" className="hint">Looking up the fixes for this step…</p>}
           {stageProblem && <p className="problem" role="alert">{stageProblem}</p>}
-          {usable.length === 0 && !loading && !stageProblem && <p>No fix can be approved here. You can still reject or snooze.</p>}
+          {usable.length === 0 && !loading && !stageProblem && <p>{stage === incident.stage ? "No fix can be approved here. You can still reject or snooze." : `No fix can be approved on ${stage}.`}</p>}
           {usable.length > 1 && (
             <div className="decide-fix">
               <div className="field">
@@ -288,9 +281,23 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
               </div>
             </div>
           )}
-          {options.filter((o) => o.refused).map((o) => (
-            <p key={keyOf(o)} className="hint">{`Not offered here: ${what(o, 0)}. `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
-          ))}
+          {(refused.length > 0 || elsewhere) && (
+            <details className="decide-more" open={suggestedRefused}>
+              <summary>{!elsewhere ? "Why some fixes aren't offered" : refused.length ? "Fix another step, or see what isn't offered" : "Fix another step"}</summary>
+              {elsewhere && (
+                <div className="field">
+                  <label htmlFor="decide-step">Fix another step of this run</label>
+                  <select id="decide-step" className="input" value={stage} disabled={locked}
+                    onChange={(e) => { dispatch({ type: "reset" }); setStage(e.target.value); }}>
+                    {[...new Set([incident.stage, ...incident.targets])].map((t) => <option key={t} value={t}>{t === incident.stage ? `${t} (where it broke)` : t}</option>)}
+                  </select>
+                </div>
+              )}
+              {refused.map((o) => (
+                <p key={keyOf(o)} className="hint">{`Not offered: ${what(o, 0)}. `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
+              ))}
+            </details>
+          )}
         </>
       )}
     </section>

@@ -40,4 +40,4 @@ Marking an incident "Not a problem" creates a 30-day rule. The rule limits the m
 
 ## The web app
 
-The [web app](/sentinel-data-observability/docs/guides/web-app/) shows the health timeline, an incident feed with the report and Approve, Reject (reason-coded), Modify, Snooze and Undo controls, an action preview (a real dry run: how many rows would move), and the audit log.
+The [web app](/sentinel-data-observability/docs/guides/web-app/) shows each incident with its report and these decisions: preview and approve a fix, Not a problem, Wrong diagnosis, Fix by hand, Snooze, and Undo. The preview is a real dry run: it counts the rows that would move.

@@ -1,0 +1,55 @@
+---
+// What Sentinel plugs into. Every name is from the guides (plain-python, dbt, airflow, ai-providers, postgres-store).
+const plugs = [
+  ["Runs from", ["Python", "dbt", "Airflow 3"]],
+  ["Reads dbt models in", ["DuckDB", "Postgres", "Snowflake", "BigQuery"]],
+  ["Explains with", ["Claude", "Gemini", "OpenAI-style APIs", "Ollama"]],
+  ["Keeps results in", ["DuckDB", "Postgres"]],
+  ["Tells you in", ["The web app", "Slack"]],
+] as const;
+---
+
+<dl>
+  {
+    plugs.map(([what, names]) => (
+      <div>
+        <dt>{what}</dt>
+        <dd>
+          {names.map((n) => (
+            <span>{n}</span>
+          ))}
+        </dd>
+      </div>
+    ))
+  }
+</dl>
+
+<style>
+  dl {
+    margin: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  div {
+    display: grid;
+    gap: var(--sn-space-1) var(--sn-space-5);
+    align-items: baseline;
+    padding: var(--sn-space-4) 0;
+    border-top: 1px solid var(--hairline);
+  }
+  dt {
+    color: var(--sn-text-muted);
+  }
+  dd {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--sn-space-6);
+    margin: 0;
+    font-size: 1.3125rem;
+    font-weight: 600;
+  }
+  @media (min-width: 40rem) {
+    div {
+      grid-template-columns: 12rem minmax(0, 1fr);
+    }
+  }
+</style>

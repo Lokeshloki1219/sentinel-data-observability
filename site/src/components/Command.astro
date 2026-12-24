@@ -1,0 +1,49 @@
+---
+// One command on one line, with its copy button.
+import CopyButton from "./CopyButton.astro";
+interface Props {
+  id: string;
+  code: string;
+}
+const { id, code } = Astro.props;
+---
+
+<div class="command">
+  <pre id={id} tabindex="0"><code>{code}</code></pre>
+  <CopyButton target={id} label="Copy" />
+</div>
+
+<style>
+  .command {
+    display: flex;
+    align-items: center;
+    gap: var(--sn-space-3);
+    min-width: 0;
+    padding: var(--sn-space-1) var(--sn-space-1) var(--sn-space-1) var(--sn-space-4);
+    border: 1px solid var(--sn-border);
+    border-radius: var(--sn-radius);
+    background: var(--sn-surface);
+  }
+  pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--sn-space-2) 0;
+    overflow-x: auto;
+    font-size: 0.9375rem;
+  }
+  .command :global(.copy) {
+    flex: none;
+  }
+  @media (max-width: 30rem) {
+    .command {
+      flex-direction: column;
+      align-items: stretch;
+      padding: var(--sn-space-2) var(--sn-space-3) var(--sn-space-3);
+      gap: var(--sn-space-1);
+    }
+    pre {
+      font-size: 0.8125rem;
+    }
+  }
+</style>

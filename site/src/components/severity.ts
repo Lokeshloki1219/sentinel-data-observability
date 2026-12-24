@@ -5,4 +5,3 @@ export const SHAPES: Record<string, string> = {
   medium: "M8 1.5l6.5 6.5-6.5 6.5L1.5 8z",
   low: "M8 2a6 6 0 1 0 0 12A6 6 0 1 0 8 2z",
 };
-export const WORDS: Record<string, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };

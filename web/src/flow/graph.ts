@@ -1,7 +1,7 @@
 /** Where each step of a pipeline goes on the map, and which steps a problem reaches. No drawing here. */
 
 export type Step = {
-  id: string; label: string; kind: "table" | "job"; feeds_from: string[];
+  id: string; kind: "table" | "job"; feeds_from: string[]; status: string | null;
   severity: string | null; handled: boolean; incident_id: string | null;
   rows: number | null; duration_seconds: number | null;
 };

@@ -3,6 +3,8 @@ import { readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 export const BASE = "/sentinel-data-observability";
+// The site's own pages. A page listed here gets the axe, link, 320px and old-content checks.
+export const PAGES = ["/", "/how-it-works/", "/what-it-catches/", "/integrations/", "/web-app/", "/get-started/"].map((p) => BASE + p);
 
 // Reads the built site (run `npm run build` first) and lists every docs page as a URL path.
 export async function allDocPaths(): Promise<string[]> {

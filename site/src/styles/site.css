@@ -1,0 +1,205 @@
+/* Shared rules for the site's own pages. Colours, faces and spacing come from design/tokens.css. */
+:root {
+  --hairline: color-mix(in srgb, var(--sn-border) 40%, var(--sn-bg));
+  --tint: color-mix(in srgb, var(--sn-accent) 12%, var(--sn-surface));
+  --section: clamp(3.5rem, 2.5rem + 3.5vw, 5.5rem);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  overflow-x: clip;
+  scroll-padding-top: 5.5rem; /* keyboard focus and anchor jumps stop below the sticky bar (WCAG 2.4.11) */
+}
+body {
+  margin: 0;
+  overflow-x: clip;
+  background: var(--sn-bg);
+  color: var(--sn-text);
+  font-family: var(--sn-font-body);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  accent-color: var(--sn-accent);
+  caret-color: var(--sn-accent);
+}
+::selection {
+  background: var(--tint);
+}
+:focus-visible {
+  outline: 2px solid var(--sn-focus);
+  outline-offset: 2px;
+}
+h1,
+h2,
+h3 {
+  margin: 0;
+  min-width: 0;
+  font-weight: 600;
+  line-height: 1.15;
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+h1 {
+  font-size: clamp(2.25rem, 1.5rem + 3.2vw, 3.625rem);
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+}
+h2 {
+  font-size: clamp(1.625rem, 1.3rem + 1.2vw, 2.125rem);
+  letter-spacing: -0.01em;
+}
+h3 {
+  font-size: 1.2rem;
+}
+p {
+  margin: 0;
+  text-wrap: pretty;
+}
+a {
+  color: var(--sn-accent);
+  text-underline-offset: 0.18em;
+}
+code,
+pre {
+  font-family: var(--sn-font-mono);
+  font-size: 0.93em;
+}
+pre {
+  margin: 0;
+}
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.wrap {
+  width: min(100% - 2 * var(--sn-space-5), 75rem);
+  margin-inline: auto;
+}
+.muted {
+  color: var(--sn-text-muted);
+}
+
+/* Sections: white, or a full-width band of the surface grey between hairlines. */
+.section {
+  padding: var(--section) 0;
+}
+.band {
+  background: var(--sn-surface);
+  border-block: 1px solid var(--hairline);
+}
+.intro {
+  display: grid;
+  gap: var(--sn-space-3);
+  margin-bottom: var(--sn-space-6);
+}
+.intro p,
+.duo p {
+  max-width: 62ch;
+  color: var(--sn-text-muted);
+}
+.opening {
+  padding: clamp(2.5rem, 1.5rem + 4vw, 5rem) 0 clamp(2.25rem, 1.5rem + 3vw, 4rem);
+}
+.opening p {
+  margin-top: var(--sn-space-5);
+  max-width: 44rem;
+  color: var(--sn-text-muted);
+  font-size: clamp(1.125rem, 1rem + 0.4vw, 1.3125rem);
+  line-height: 1.45;
+}
+/* Words on the left, the thing itself on the right. */
+.duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sn-space-6);
+}
+.duo > div:first-child > * + * {
+  margin-top: var(--sn-space-4);
+}
+@media (min-width: 60rem) {
+  .duo {
+    grid-template-columns: minmax(0, 25rem) minmax(0, 44rem);
+    justify-content: space-between;
+  }
+}
+.duo > .code {
+  align-self: start; /* a short snippet beside long words keeps its own height */
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sn-space-3);
+}
+/* The app picture rises out of the white opening onto the band. */
+.stage {
+  padding-bottom: var(--sn-space-8);
+  background: linear-gradient(var(--sn-bg) 8rem, var(--sn-surface) 8rem);
+  border-bottom: 1px solid var(--hairline);
+}
+.caption {
+  margin-top: var(--sn-space-4);
+  font-size: 1rem;
+  color: var(--sn-text-muted);
+}
+
+/* One primary action per screen, the rest quiet. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3rem;
+  padding: 0 var(--sn-space-5);
+  border: 1px solid var(--sn-border);
+  border-radius: var(--sn-radius);
+  background: var(--sn-bg);
+  color: var(--sn-text);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color var(--sn-motion-fast) var(--sn-ease),
+    transform var(--sn-motion-fast) var(--sn-ease);
+}
+.button.small {
+  min-height: 2.75rem;
+  padding: 0 var(--sn-space-4);
+}
+.button:hover {
+  background: var(--tint);
+}
+.button.primary {
+  border-color: var(--sn-accent);
+  background: var(--sn-accent);
+  color: var(--sn-bg);
+}
+.button.primary:hover {
+  background: color-mix(in srgb, var(--sn-accent) 88%, var(--sn-text));
+}
+.button:active {
+  transform: translateY(1px);
+}
+.sev {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.sev.critical {
+  fill: var(--sn-sev-critical);
+  stroke: var(--sn-sev-critical);
+}
+.sev.ok {
+  fill: none;
+  stroke: var(--sn-ok);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+}

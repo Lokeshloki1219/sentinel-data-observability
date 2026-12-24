@@ -3,12 +3,13 @@ import { Link, useLocation, useOutletContext, useParams } from "react-router-dom
 import { api, ApiError } from "../api";
 import { MetricChart, type Series } from "../charts/MetricChart";
 import { DecisionPanel, type Option, type Terms } from "../decide/DecisionPanel";
-import { amount, expected, measure } from "../format";
+import { amount, duration, expected, measure } from "../format";
+import { eventSentence, personName } from "../events";
 import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
 import { SEVERITY, SeverityMark, statusLabel } from "./Incidents";
-import { Mark, TableScroll } from "./marks";
+import { Cell, Mark, TableScroll } from "./marks";
 
 type Anomaly = {
   anomaly_id: string; metric: string; check_type?: string; stage: string; observed: unknown; metric_series: Series | null;
@@ -36,13 +37,11 @@ type Detail = {
   related: { incident_id: string; summary: string; outcome: string | null }[];
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
-  timeline: { at: string; event: string; by: string; note?: string }[];
+  timeline: { at: string; event: string; by: string; note?: string; decision?: string; reason?: string }[];
   decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; targets: string[]; terms: Terms; probe?: boolean;
 };
 
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
-const sentence = (s: string) => (s === "resurfaced" ? "Came back after the snooze ended" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
-
 /** One line of plain Markdown text: whitespace collapsed, control characters escaped. */
 const md = (t: string) => t.replace(/\s+/g, " ").trim().replace(/([\\`*_[\]<>#|~])/g, "\\$1");
 
@@ -133,7 +132,7 @@ export function Incident() {
   }
   const link = `${location.origin}/incidents/${encodeURIComponent(id)}`;
   function summary(d: Detail) {
-    return [`**${md(d.sentence)}**`, "", `- Severity: ${md(SEVERITY[d.severity] ?? d.severity)}`, `- Stage: ${md(d.stage)}`,
+    return [`**${md(d.sentence)}**`, "", `- Severity: ${md(SEVERITY[d.severity] ?? d.severity)}`, `- Step: ${md(d.stage)}`,
       `- Diagnosis: ${md(d.report?.likely_root_cause ?? "No report yet")}`, `- Link: ${link}`].join("\n");
   }
 
@@ -187,7 +186,7 @@ export function Incident() {
             <h2 id="inc-timeline">Timeline</h2>
             <ol className="timeline" aria-label="Timeline">
               {detail.timeline.map((e, i) => (
-                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{e.event === "resurfaced" ? "" : ` by ${e.by}`}{e.note && `: "${e.note}"`}</li>
+                <li key={i}><Time iso={e.at} /> <strong>{eventSentence(e.event, e)}</strong>{e.event === "resurfaced" ? "" : ` by ${personName(e.by)}`}{e.note && `: "${e.note}"`}</li>
               ))}
             </ol>
           </section>
@@ -222,22 +221,32 @@ function show(v: unknown): string {
   return String(v);
 }
 
-/** Every signal in the incident, also those with no number per run to chart (schema, jobs, tests). */
+/** What was measured, and what it should have been: in the measure's own unit when it is a number. */
+const observed = (a: Anomaly) => (typeof a.observed === "number" ? amount(a.metric, a.observed) : show(a.observed));
+function wanted(a: Anomaly): string {
+  const e = a.expected as { min?: number | null; max?: number | null } | null | undefined;
+  if (a.metric_series?.band) return expected(a.metric, a.metric_series.band);
+  if (typeof e === "number") return amount(a.metric, e);
+  if (e && typeof e === "object" && ("min" in e || "max" in e)) return expected(a.metric, { low: e.min ?? null, high: e.max ?? null });
+  return show(e);
+}
+
+/** Every problem in the incident, also those with no number per run to chart (schema, jobs, tests). */
 function Signals({ anomalies }: { anomalies: Anomaly[] }) {
-  if (anomalies.length === 0) return null;
+  if (anomalies.length === 0 || (anomalies.length === 1 && anomalies[0].metric_series)) return null; // the facts and the chart say it all
   return (
     <section aria-labelledby="inc-signals">
-      <h2 id="inc-signals">Signals</h2>
-      <TableScroll label="Signals in this incident"><table className="chart-table">
-        <thead><tr><th scope="col">Metric</th><th scope="col">Stage</th><th scope="col">Check</th><th scope="col">Observed</th><th scope="col">Expected</th><th scope="col">Deviation</th><th scope="col">Severity</th><th scope="col">Detected</th></tr></thead>
+      <h2 id="inc-signals">{anomalies.length === 1 ? "The problem found" : `All ${anomalies.length} problems found`}</h2>
+      <TableScroll label="Problems in this incident"><table className="stacked">
+        <thead><tr><th scope="col">Problem</th><th scope="col">Step</th><th scope="col">Found</th><th scope="col">Expected</th><th scope="col">Deviation</th><th scope="col">Severity</th><th scope="col">Detected</th></tr></thead>
         <tbody>
           {anomalies.map((a) => (
             <tr key={a.anomaly_id}>
-              <th scope="row">{a.metric}</th><td>{a.stage}</td><td>{a.check_type && said(a.check_type)}</td>
-              <td>{show(a.observed)}</td><td>{show(a.expected)}</td>
-              <td className="num">{typeof a.deviation === "number" ? show(a.deviation) : ""}</td>
-              <td>{a.severity_hint && (SEVERITY[a.severity_hint] ?? a.severity_hint)}</td>
-              <td>{a.detected_at && <Time iso={a.detected_at} />}</td>
+              <th scope="row">{measure(a.metric)}</th><Cell label="Step"><code>{a.stage}</code></Cell>
+              <Cell label="Found">{observed(a)}</Cell><Cell label="Expected">{wanted(a)}</Cell>
+              <Cell label="Deviation" className={typeof a.deviation === "number" ? undefined : "blank"}>{typeof a.deviation === "number" && show(a.deviation)}</Cell>
+              <Cell label="Severity">{a.severity_hint && <SeverityMark severity={a.severity_hint} />}</Cell>
+              <Cell label="Detected">{a.detected_at && <Time iso={a.detected_at} />}</Cell>
             </tr>
           ))}
         </tbody>
@@ -247,17 +256,19 @@ function Signals({ anomalies }: { anomalies: Anomaly[] }) {
 }
 
 const jobKind = (status: string) => (status === "success" ? "ok" : status.endsWith("failed") ? "bad" : "warn");
+const SOURCE: Record<string, string> = { airflow: "Recorded from Airflow.", dbt: "Recorded from dbt.", demo: "From the built-in demo.", sample: "From a public sample." };
 
 /** The run the incident is about: its period and attempt, the way to Airflow, its jobs and its failing tests. */
 function RunDetails({ run }: { run: Run }) {
   const bad = run.checks_not_passing;
+  const jobs = run.jobs.length, stopped = run.jobs.filter((j) => j.status !== "success").length;
   return (
     <section aria-labelledby="inc-run">
       <h2 id="inc-run">Run</h2>
       <p>
         {run.period_end && <>Period ends <Time iso={run.period_end} />. </>}
         {run.attempt !== null && `Attempt ${run.attempt}${run.superseded ? ", replaced by a later one" : ""}. `}
-        {`Recorded from ${run.source}.`}
+        {SOURCE[run.source] ?? (run.source === "unknown" ? "" : `Recorded from ${run.source}.`)}
         {run.dbt_invocation_id && <> dbt build <code>{run.dbt_invocation_id}</code>.</>}
       </p>
       {run.links.length > 0 && (
@@ -265,30 +276,33 @@ function RunDetails({ run }: { run: Run }) {
           {run.links.map((l) => <li key={l.url}><a href={l.url} target="_blank" rel="noreferrer">{`${l.label} (new tab)`}</a></li>)}
         </ul>
       )}
-      {run.jobs.length > 0 && (
-        <TableScroll label="Jobs in this run"><table className="chart-table">
-          <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Seconds</th><th scope="col">Retries</th></tr></thead>
-          <tbody>
-            {run.jobs.map((j) => (
-              <tr key={j.job}>
-                <th scope="row">{j.job}</th><td><Mark kind={jobKind(j.status)}>{said(j.status)}</Mark></td>
-                <td><Time iso={j.started_at} /></td><td className="num">{j.duration_seconds === null ? "" : show(j.duration_seconds)}</td>
-                <td className="num">{j.retries}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></TableScroll>
+      {jobs > 0 && (
+        <details className="run-jobs" open={stopped > 0}>
+          <summary>{stopped > 0 ? `${stopped} of ${jobs} ${jobs === 1 ? "job" : "jobs"} did not succeed` : jobs === 1 ? "The one job succeeded" : `All ${jobs} jobs succeeded`}</summary>
+          <TableScroll label="Jobs in this run"><table className="stacked">
+            <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Time</th><th scope="col">Retries</th></tr></thead>
+            <tbody>
+              {run.jobs.map((j) => (
+                <tr key={j.job}>
+                  <th scope="row"><code>{j.job}</code></th><Cell label="State"><Mark kind={jobKind(j.status)}>{said(j.status)}</Mark></Cell>
+                  <Cell label="Started"><Time iso={j.started_at} /></Cell><Cell label="Time" className={j.duration_seconds === null ? "blank" : undefined}>{j.duration_seconds !== null && duration(j.duration_seconds)}</Cell>
+                  <Cell label="Retries">{j.retries}</Cell>
+                </tr>
+              ))}
+            </tbody>
+          </table></TableScroll>
+        </details>
       )}
       {bad.length > 0 && (
         <>
           <h3>{`Tests not passing (${bad.length} of ${run.checks_total})`}</h3>
-          <TableScroll label="Tests not passing in this run"><table className="chart-table">
-            <thead><tr><th scope="col">Test</th><th scope="col">Model</th><th scope="col">Status</th><th scope="col">Message</th></tr></thead>
+          <TableScroll label="Tests not passing in this run"><table className="stacked">
+            <thead><tr><th scope="col">Test</th><th scope="col">Step</th><th scope="col">State</th><th scope="col">Message</th></tr></thead>
             <tbody>
               {bad.map((c, i) => (
                 <tr key={`${i}-${c.test}`}>
-                  <th scope="row">{c.test}</th><td>{c.model}</td>
-                  <td><Mark kind={c.status === "warn" ? "warn" : "bad"}>{said(c.status)}</Mark></td><td>{c.message}</td>
+                  <th scope="row"><code>{c.test}</code></th><Cell label="Step" className={c.model ? undefined : "blank"}>{c.model && <code>{c.model}</code>}</Cell>
+                  <Cell label="State"><Mark kind={c.status === "warn" ? "warn" : "bad"}>{said(c.status)}</Mark></Cell><Cell label="Message" className={c.message ? undefined : "blank"}>{c.message}</Cell>
                 </tr>
               ))}
             </tbody>

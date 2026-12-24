@@ -182,3 +182,13 @@ def test_a_changed_column_is_a_problem_of_its_step_with_its_incident(app_client,
     step = next(s for s in app_client.get("/api/health", params={"dataset": "orders", "stage": "raw"}).json()["steps"]
                 if s["id"] == "raw")
     assert step["severity"] and step["incident_id"] in {i.incident_id for i in found}
+
+
+def test_a_job_that_did_not_run_is_not_called_healthy(app_client, store_url):
+    store = SentinelStore(store_url)
+    signals = [OperationalSignals(job_name=j, status=JobStatus(s), started_at=T0, ended_at=T0)
+               for j, s in (("load", "failed"), ("clean", "upstream_failed"), ("notify", "success"))]
+    observe_run(store, _contract(), period_end=T0, signals=signals, stages={})
+    store.close()
+    assert {s["id"]: s["status"] for s in _flow(app_client)["stages"]} == {
+        "load": "failed", "clean": "upstream_failed", "notify": "success"}

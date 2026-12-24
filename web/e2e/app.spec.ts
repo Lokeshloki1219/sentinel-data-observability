@@ -81,6 +81,12 @@ test("from an incident to its data and its place on the pipeline, and back", asy
   // the first test's re-run broke the same way, so the newest run may have an incident of its own
   await expect(page).toHaveURL(/\/incidents\/[^/]+\?dataset=transactions$/);
   await expect(page.getByRole("link", { name: "See it on the pipeline" })).toBeVisible();
+  // a fix can be made on another step of the run
+  const decision = page.getByRole("region", { name: "Decision" });
+  await decision.locator("summary").click();
+  await decision.getByLabel("Fix another step of this run").selectOption("cleaned_typed");
+  await expect(decision.getByRole("button", { name: /^Preview/ })).toBeVisible();
+  await expect(decision).toContainText(/(Rerun|Quarantine) cleaned_typed/);
 });
 
 test("400% zoom reflows", async ({ page }) => {

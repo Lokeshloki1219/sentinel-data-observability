@@ -1,214 +1,199 @@
 ---
-// What it catches: every check (docs/concepts/what-it-detects.md), then the worked examples, then what it doesn't do.
+// What it catches: three sample faults, then every check (docs/concepts/what-it-detects.md), then what it doesn't do.
 import Front from "../layouts/Front.astro";
-import Catches from "../components/Catches.astro";
+import Facts from "../components/Facts.astro";
+import Next from "../components/Next.astro";
+import RowChart from "../components/RowChart.astro";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
-const description =
-  "Every check Sentinel runs on your data and your jobs, with before-and-after examples of faults that leave a pipeline green.";
-
-const groups = [
-  {
-    name: "Your data",
-    note: "Measured on every stage’s output, against that stage’s own history and your contract.",
-    checks: [
-      ["Freshness", "Late or stale data", "Minutes since the newest event, against the SLA"],
-      ["Volume", "Too few or too many rows", "Rolling z-score of 3 or more, or outside your bounds"],
-      ["Null rate", "A column going empty", "Your per-column limit, or a z-score of 3 or more"],
-      ["Schema", "A column added, removed or retyped", "The schema’s hash changes"],
-      ["Distribution", "Values drifting", "PSI of 0.2 or more, or the median’s z-score"],
-      ["Validity and range", "Impossible values, such as negatives", "Your contract’s min and max"],
-      ["Uniqueness", "Duplicate rows, retries that ran twice", "Duplicate rate on a key"],
-    ],
-  },
-  {
-    name: "Your jobs and your tests",
-    note: "Read from each job’s status, duration, retries and exit code, against that job’s own history. Your own test results come in beside them.",
-    checks: [
-      ["Out of memory", "A job killed for memory", "Failed with exit code 137"],
-      ["Timeout", "A hung or over-time job", "Exit code 124, or over its time limit"],
-      ["Slow run", "Compute pressure or skew", "Duration z-score spike"],
-      ["Retry storm", "API throttling (429), instability", "Retries over the ceiling, even on a green run"],
-      ["Failed or skipped", "An upstream failure", "Status failed, skipped or upstream_failed"],
-      ["Your own tests", "Whatever your dbt or other tests catch", "Sent in as checks: fail or error is high, warn is low"],
-    ],
-  },
+const head = ["Check", "Catches", "Flags when"];
+const data = [
+  ["Freshness", "Late or stale data", "The newest event is older than your limit"],
+  ["Volume", "Too few or too many rows", "The count leaves its learned range or your bounds"],
+  ["Null rate", "A column going empty", "It passes your limit, or its learned range"],
+  ["Schema", "A column added, removed or retyped", "The schema differs from the last run"],
+  ["Distribution", "Values drifting", "The shape or the median moves away from its history"],
+  ["Validity and range", "Impossible values, such as negatives", "A value is outside your minimum and maximum"],
+  ["Uniqueness", "Duplicate rows, retries that ran twice", "A key repeats"],
 ];
+const jobs = [
+  ["Out of memory", "A job killed for memory", "It fails with exit code 137"],
+  ["Timeout", "A hung job", "Exit code 124, or over its time limit"],
+  ["Slow run", "Compute pressure or skew", "The duration jumps above its history"],
+  ["Retry storm", "Throttling and instability", "Retries pass your limit, even on a green run"],
+  ["Failed or skipped", "An upstream failure", "The status is failed, skipped or upstream_failed"],
+  ["Your own tests", "Whatever your dbt or other tests catch", "A test fails, errors or warns"],
+];
+const tries = ["First try", "Retry 1", "Retry 2", "Retry 3", "Retry 4", "Retry 5", "Passed"];
 ---
 
-<Front title="What Sentinel catches" {description}>
-  <section class="intro" aria-labelledby="page-heading">
+<Front title="What Sentinel catches" description="Every check Sentinel runs on your data and your jobs, with examples of faults that leave a pipeline green.">
+  <section class="wrap opening" aria-labelledby="page-heading">
     <h1 id="page-heading">What Sentinel catches</h1>
-    <p class="lead">
-      Twelve checks on your data and your jobs, plus your own tests. Contract rules fire on the first bad run;
-      statistical checks start once a dataset has 5 earlier runs to compare with.
-    </p>
+    <p>Twelve checks on your data and your jobs, plus your own tests. The examples show sample data.</p>
   </section>
 
-  <Catches heading="Examples" />
+  <section class="wrap" aria-labelledby="half">
+    <h2 id="half">Half a day arrives, and the job still succeeds</h2>
+    <RowChart height="clamp(13rem, 28vw, 21rem)" />
+  </section>
 
-  {
-    groups.map((g, gi) => (
-      <section class:list={["group", { "sn-band sn-surface": gi === 1 }]} aria-labelledby={`g-${gi}`}>
-        <div class="group-head">
-          <h2 id={`g-${gi}`}>{g.name}</h2>
-          <p>{g.note}</p>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Check</th>
-              <th scope="col">Catches</th>
-              <th scope="col">How</th>
-            </tr>
-          </thead>
-          <tbody>
-            {g.checks.map(([check, catches, how]) => (
-              <tr>
-                <th scope="row">{check}</th>
-                <td>{catches}</td>
-                <td>{how}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-    ))
-  }
+  <div class="wrap section two">
+    <section aria-labelledby="renamed">
+      <h2 id="renamed">A column is renamed</h2>
+      <p>One disappears and a new one takes its place. The schema check reports both in one incident.</p>
+      <table class="diff" aria-label="Columns before and after">
+        <tbody>
+          <tr><th scope="row">Last run</th><td><code>order_id</code></td><td><code class="gone">customer_id</code></td><td><code>amount</code></td></tr>
+          <tr><th scope="row">This run</th><td><code>order_id</code></td><td><code class="new">cust_id</code></td><td><code>amount</code></td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section aria-labelledby="retried">
+      <h2 id="retried">A job passes on its sixth retry</h2>
+      <p>The task ends in success, so nobody is told. Retries over your limit are flagged anyway.</p>
+      <ol class="tries">
+        {tries.map((t) => <li class={t === "Passed" ? "passed" : undefined}>{t}</li>)}
+      </ol>
+    </section>
+  </div>
 
-  <section class="sn-band sn-surface" aria-labelledby="one-heading">
-    <div class="two">
-      <div>
-        <h2 id="one-heading">Related symptoms become one incident</h2>
-        <p class="lead">
-          When a failed job upstream causes a bad table downstream, Sentinel flags both and groups them into one
-          incident, most upstream first. The explanation then names the job, not just the data. A symptom that
-          continues on the next run joins the same incident.
-        </p>
+  <section class="section band" aria-labelledby="data-heading">
+    <div class="wrap">
+      <div class="intro">
+        <h2 id="data-heading">Checks on your data</h2>
+        <p>Measured on every stage’s output.</p>
       </div>
-      <div>
-        <h3>Your own rules</h3>
-        <p>
-          A rule in your contract, such as “money can’t vanish between accounts”, is checked on every run and flagged
-          high the first time it breaks. A contract entry naming a column the dataset never had (a typo like{" "}
-          <code>amout</code>) is reported too, until the file is fixed.
-        </p>
-      </div>
+      <Facts label="Checks on your data" {head} rows={data} />
     </div>
   </section>
 
-  <section aria-labelledby="not-heading">
-    <h2 id="not-heading">What it doesn’t catch</h2>
-    <ul class="nots">
-      <li>Only what your contract states is checked by rule. A small loss of rows, or near-duplicates, inside normal volume noise still pass.</li>
-      <li>Freshness needs a timestamp in the batch. Without one it is reported as unknown.</li>
-      <li>Streaming-runtime failures (backpressure, poison pills), orchestration-engine problems and in-range hardware corruption are out of scope.</li>
-      <li>It doesn’t re-alert crashes your infrastructure monitoring already sees. It complements those tools.</li>
-    </ul>
-    <p class="more">
-      The full list is in <a href={`${base}docs/limitations/`}>limitations</a>, and every check’s settings in{" "}
-      <a href={`${base}docs/concepts/what-it-detects/`}>what it detects</a>.
-    </p>
+  <section class="section wrap" aria-labelledby="jobs-heading">
+    <div class="intro">
+      <h2 id="jobs-heading">Checks on your jobs</h2>
+      <p>Read from status, duration, retries and exit code.</p>
+    </div>
+    <Facts label="Checks on your jobs" {head} rows={jobs} />
+    <p class="more"><a href={`${base}docs/concepts/what-it-detects/`}>How each check decides</a></p>
   </section>
+
+  <section class="section band" aria-labelledby="not-heading">
+    <div class="wrap duo">
+      <div>
+        <h2 id="not-heading">What it doesn’t catch</h2>
+        <p><a href={`${base}docs/limitations/`}>Read all the limitations</a></p>
+      </div>
+      <ul class="nots">
+        <li>A small loss of rows that stays inside normal daily variation.</li>
+        <li>Late data, when the batch has no timestamp to check.</li>
+        <li>Streaming and orchestration-engine failures.</li>
+        <li>Anything learned from history, until a dataset has five earlier runs.</li>
+      </ul>
+    </div>
+  </section>
+
+  <Next href="integrations/" title="Integrations" text="Add Sentinel to Python, dbt or Airflow." />
 </Front>
 
 <style>
-  .intro {
-    padding-top: var(--sn-space-7);
-  }
-  .group-head {
-    display: grid;
-    gap: var(--sn-space-2) var(--sn-space-8);
-  }
-  @media (min-width: 64rem) {
-    .group-head {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      align-items: end;
-    }
-  }
-  .group-head p {
-    margin: 0;
-    color: var(--sn-text-muted);
-    max-width: 60ch;
-  }
-  table {
-    border-collapse: collapse;
-    width: 100%;
-    margin-top: var(--sn-space-5);
-  }
-  th,
-  td {
-    text-align: left;
-    vertical-align: top;
-    padding: var(--sn-space-3) var(--sn-space-4) var(--sn-space-3) 0;
-    border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
-  }
-  thead th {
-    border-top: 0;
-    font-size: 0.875rem;
-    color: var(--sn-text-muted);
-  }
-  tbody th {
-    width: 24%;
-  }
-  td:last-child {
-    color: var(--sn-text-muted);
-  }
-  /* On phones each row becomes a small block: the check, then what it catches, then how. */
-  @media (max-width: 40rem) {
-    thead {
-      position: absolute;
-      clip-path: inset(50%);
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-    }
-    tr,
-    th,
-    td {
-      display: block;
-      width: auto;
-    }
-    tbody tr {
-      border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
-      padding: var(--sn-space-3) 0;
-    }
-    tbody th,
-    td {
-      border: 0;
-      padding: 0;
-    }
-    tbody tr:first-child {
-      border-top: 0;
-    }
-    thead + tbody tr:first-child {
-      border-top: 1px solid color-mix(in srgb, var(--sn-border) 45%, var(--sn-surface));
-    }
+  #half {
+    margin-bottom: var(--sn-space-3);
+    font-size: 1.5rem;
   }
   .two {
     display: grid;
-    gap: var(--sn-space-6) var(--sn-space-8);
-  }
-  @media (min-width: 64rem) {
-    .two {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
-  }
-  h3 {
-    font-size: 1.2rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-8);
   }
   .two p {
-    max-width: 60ch;
+    margin: var(--sn-space-3) 0 var(--sn-space-5);
+    max-width: 52ch;
+    color: var(--sn-text-muted);
   }
-  .nots {
-    margin: var(--sn-space-5) 0 0;
-    padding-left: var(--sn-space-5);
+  .diff {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0 var(--sn-space-2);
+  }
+  .diff th {
+    width: 5rem;
+    text-align: left;
+    font-weight: 400;
+    font-size: 0.9375rem;
+    color: var(--sn-text-muted);
+  }
+  .diff td {
+    padding: 0 var(--sn-space-2) 0 0;
+  }
+  .diff code {
+    display: block;
+    padding: var(--sn-space-2) var(--sn-space-3);
+    border: 1px solid var(--hairline);
+    border-radius: 0.375rem;
+    background: var(--sn-surface);
+    font-size: 0.875rem;
+  }
+  .diff .gone {
+    border-color: var(--sn-sev-critical);
+    font-weight: 600;
+    text-decoration: line-through;
+  }
+  .diff .new {
+    border-color: var(--sn-accent);
+    background: var(--tint);
+    font-weight: 600;
+  }
+  .tries {
     display: grid;
-    gap: var(--sn-space-3);
-    max-width: 68ch;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: var(--sn-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.875rem;
+    color: var(--sn-text-muted);
+  }
+  .tries li::before {
+    content: "";
+    display: block;
+    height: 2.75rem;
+    margin-bottom: var(--sn-space-2);
+    border: 1px solid var(--sn-border);
+    border-radius: 0.375rem;
+  }
+  .tries .passed {
+    color: var(--sn-text);
+    font-weight: 600;
+  }
+  .tries .passed::before {
+    border-color: var(--sn-ok);
+    background: var(--sn-ok);
   }
   .more {
-    margin: var(--sn-space-5) 0 0;
-    color: var(--sn-text-muted);
+    margin-top: var(--sn-space-5);
+  }
+  .nots {
+    display: grid;
+    gap: var(--sn-space-3);
+    margin: 0;
+    padding-left: var(--sn-space-5);
+  }
+  @media (min-width: 60rem) {
+    .two {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 30rem) {
+    .diff th {
+      width: 3.75rem;
+    }
+    .diff code {
+      padding: var(--sn-space-2);
+      font-size: 0.75rem;
+      overflow-wrap: anywhere;
+    }
+    .tries {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
   }
 </style>

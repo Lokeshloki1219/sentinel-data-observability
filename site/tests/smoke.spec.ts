@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { BASE, backgrounds } from "./helpers";
+import { BASE, PAGES, backgrounds } from "./helpers";
 
 test("front page and docs index load under the base path", async ({ page }) => {
   for (const path of [`${BASE}/`, `${BASE}/docs/`]) {
@@ -18,13 +18,13 @@ test("404 page is styled", async ({ page }) => {
   expect(actual).toBe(expected);
 });
 
-test("every link on the front and example pages goes somewhere", async ({ page, request }) => {
-  for (const path of [`${BASE}/`, ...["how-it-works", "what-it-catches", "integrations", "examples/nyc-311-ida"].map((p) => `${BASE}/${p}/`)]) {
+test("every link on the site's own pages goes somewhere", async ({ page, request }) => {
+  for (const path of PAGES) {
     await page.goto(path);
     const hrefs = await page.locator("a[href]").evaluateAll((as) => as.map((a) => (a as HTMLAnchorElement).href));
     for (const href of new Set(hrefs)) {
       const url = new URL(href);
-      if (url.origin !== new URL(page.url()).origin) continue; // GitHub and NYC Open Data: outside this site
+      if (url.origin !== new URL(page.url()).origin) continue; // GitHub: outside this site
       const res = await request.get(url.pathname);
       expect(res.status(), `${path} -> ${url.pathname}`).toBe(200);
       if (url.hash) {

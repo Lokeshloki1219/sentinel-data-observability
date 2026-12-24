@@ -43,6 +43,7 @@
   font-weight: 600;
 }
 .sn-console-head .sn-muted {
+  flex: none;
   font-weight: 400;
 }
 
@@ -108,7 +109,6 @@
 .sn-pipe {
   list-style: none;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--sn-space-4);
 }
 .sn-pipe li {
@@ -122,10 +122,22 @@
 .sn-pipe li + li::before {
   content: "";
   position: absolute;
-  right: 100%;
-  top: 50%;
-  width: var(--sn-space-4);
-  border-top: 2px solid var(--sn-chart-1);
+  bottom: 100%;
+  left: var(--sn-space-5);
+  height: var(--sn-space-4);
+  border-left: 2px solid var(--sn-chart-1);
+}
+@container console (min-width: 34rem) {
+  .sn-pipe {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .sn-pipe li + li::before {
+    inset: 50% 100% auto auto;
+    width: var(--sn-space-4);
+    height: 0;
+    border: 0;
+    border-top: 2px solid var(--sn-chart-1);
+  }
 }
 .sn-pipe li.sn-pipe-bad {
   border: 1.5px solid var(--sn-sev-critical);

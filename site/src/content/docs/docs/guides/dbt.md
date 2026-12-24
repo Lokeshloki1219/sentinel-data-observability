@@ -37,7 +37,7 @@ Put a URL with a password in `SENTINEL_WAREHOUSE_URL` (for example in `.env`) an
 | Snowflake | `snowflake://user:password@account/database?warehouse=WH&role=READER` (other query keys go to `snowflake.connector.connect`) | `[snowflake]` | a role with `USAGE` and `SELECT` on the models |
 | BigQuery | `bigquery://project?location=EU` (signs in with Google's default credentials) | `[bigquery]` | BigQuery Data Viewer and Job User |
 
-Snowflake and BigQuery are tested against fake drivers, not live accounts. Please report what breaks.
+All four are tested on live databases, Snowflake and BigQuery each on one real account. Please report what breaks on yours.
 
 Each column is typed from its declared warehouse type. A column's type therefore doesn't change with its values, its NULLs or the computer's time zone, which would raise a false schema alarm.
 

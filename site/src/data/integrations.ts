@@ -1,21 +1,21 @@
 // The integration code, as the guides give it (plain-python.md, dbt.md, airflow.md), trimmed to the call.
-// Used by the front page's tabs and the Integrations page.
+// Used by the tabs on Get started and by the Integrations page.
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+
+// The smallest contract worth writing: concepts/contracts.md.
+export const contract = `dataset: orders
+owner: data-team
+criticality: high
+accepted_null_pct: {customer_id: 0.01}
+expected_ranges: {amount: {min: 0, max: 100000}}`;
 
 export const integrations = [
   {
     id: "python",
     name: "Python",
     heading: "Plain Python",
-    file: "contracts/orders.yaml, then the end of your run",
-    command: `# contracts/orders.yaml
-dataset: orders
-criticality: high
-accepted_null_pct: {customer_id: 0.01}
-expected_ranges: {amount: {min: 0, max: 100000}}
-
-# at the end of each run
-from sentinel import SentinelStore, observe_run
+    file: "At the end of your run",
+    command: `from sentinel import SentinelStore, observe_run
 
 incidents = observe_run(
     SentinelStore("data/sentinel.duckdb"), "orders",

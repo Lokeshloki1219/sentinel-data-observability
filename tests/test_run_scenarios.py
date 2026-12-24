@@ -753,7 +753,7 @@ def test_registry_sweep_uses_the_stored_contract_of_another_dataset(tmp_path):
 def test_registry_rerun_is_unavailable_outside_the_demo():
     from sentinel.action.rerun import rerun_unavailable
     assert rerun_unavailable({"source": {"kind": "demo", "day": 3}}) is None
-    assert "sample" in rerun_unavailable({"source": {"kind": "sample"}})
+    assert "`sentinel try`" in rerun_unavailable({"source": {"kind": "sample"}})
 
 
 def test_registry_old_run_of_a_team_dataset_gets_its_own_stages_and_no_kept_rows(tmp_path):

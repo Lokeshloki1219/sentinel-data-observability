@@ -30,7 +30,7 @@ export function duration(seconds: number): string {
 
 export function amount(metric: string, v: number | null): string {
   if (v === null) return "No value";
-  if (metric === "duration_seconds") return duration(v);
+  if (metric === "duration_seconds" || metric === "operational.slow" || metric === "operational.timeout") return duration(v);
   if (metric === "freshness_minutes") return `${num(Math.round(v * 10) / 10)} min`;
   if (SHARES.has(metric.split(".")[0])) return `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: v && Math.abs(v) < 0.01 ? 2 : 1 })}%`;
   return num(metric.startsWith("row_count") ? Math.round(v) : v);

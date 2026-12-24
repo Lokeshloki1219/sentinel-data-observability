@@ -24,6 +24,10 @@ and the [design write-up](docs/writeup.md).
 
 ## Demo
 
+![The Sentinel web app on sample data: customer_id is empty in every row of cleaned_orders. It shows the likely cause, the decision to quarantine the rows or answer another way, and a chart of the null rate jumping from 0% to 100%.](site/src/assets/app/incident-light.webp)
+
+> _The web app (`sentinel web`) on sample data: what broke, the likely cause, and your decision._
+
 ![Sentinel demo: every job in a run succeeds but raw_transactions gets 4,000 rows instead of about 9,900; Sentinel groups the symptoms into one incident, the LLM traces it to a partial batch from the source, a person approves quarantining it, and the incident closes after three clean runs. It ends with Sentinel flagging Hurricane Ida in real NYC 311 data.](docs/demo.gif)
 
 > _One detection, followed round the loop. Every job in a `transactions` run exits 0, but
@@ -35,7 +39,7 @@ and the [design write-up](docs/writeup.md).
 > [Sharper MP4](docs/demo.mp4)._
 >
 > _Try it with `python scripts/seed_demo.py --fresh` → `sentinel web`; the
-> **Pipeline** page shows each run stage by stage._
+> **Pipeline** page maps each run and marks where it broke._
 
 ## Architecture — six layers
 
@@ -58,8 +62,8 @@ Each run goes round this loop once. The highlight shows where the run is; it sto
 
 ## The pipeline, stage by stage
 
-The web app's **Pipeline** page shows each run stage by stage: which stage broke, whether it was a
-data error or a pipeline error, and which stage caused it. On the demo dataset, click
+The web app's **Pipeline** page maps each run: which step feeds which, where it broke, and which later
+steps are built from that. On the demo dataset, click
 **Run a batch** (optionally injecting any fault) to watch Sentinel find it.
 
 ```mermaid

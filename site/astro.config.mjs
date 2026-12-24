@@ -29,6 +29,8 @@ const onscreen = {
 export default defineConfig({
   site: "https://lokeshloki1219.github.io",
   base: "/sentinel-data-observability",
+  // The NYC 311 page was removed; keep its old address working.
+  redirects: { "/examples/nyc-311-ida": "/sentinel-data-observability/what-it-catches/" },
   integrations: [
     // Preact with React compatibility: the card is written against React's API at a fraction of its size.
     preact({ compat: true }),
@@ -41,7 +43,7 @@ export default defineConfig({
       sidebar: [
         { label: "Quick start", slug: "docs/quick-start" },
         { label: "Try it on your pipeline", slug: "docs/try-on-your-pipeline" },
-        { label: "Guides", items: ["docs/guides/plain-python", "docs/guides/dbt", "docs/guides/airflow", "docs/guides/postgres-store", "docs/guides/ai-providers", "docs/guides/web-app"] },
+        { label: "Guides", items: ["docs/guides/plain-python", "docs/guides/dbt", "docs/guides/airflow", "docs/guides/web-app", "docs/guides/postgres-store", "docs/guides/ai-providers"] },
         { label: "Concepts", items: ["docs/concepts/six-layers", "docs/concepts/what-it-detects", "docs/concepts/contracts", "docs/concepts/actions-and-approval", "docs/concepts/audit-log"] },
         { label: "Reference", items: ["docs/reference/settings", "docs/reference/cli", "docs/reference/contract-fields"] },
         { label: "Security", slug: "docs/security" },

@@ -32,8 +32,6 @@ REPORT_WAIT = timedelta(minutes=5)  # no report this long after detection, with 
 
 # Pipeline lineage of the PaySim demo.
 STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
-DATA_CHECKS = {"freshness", "volume", "null_rate", "schema", "distribution", "validity", "uniqueness"}
-NOT_OK = {"failed", "skipped", "upstream_failed"}
 # Handled incidents no longer show as a live error on the flow graph.
 _CLEARED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.acknowledged_manual}
 
@@ -115,7 +113,8 @@ def timeline(audit_rows_for_incident: list) -> List[Dict[str, Any]]:
     rows = [(ts, event, actor, audit_payload(detail))
             for _, ts, _, event, actor, detail in reversed(audit_rows_for_incident)]
     return [{"at": ts, "event": event, "by": actor_name(actor, payload),
-             **({"note": payload["note"]} if isinstance(payload, dict) and payload.get("note") else {})}
+             **({k: payload[k] for k in ("note", "decision", "reason") if payload.get(k)}
+                if isinstance(payload, dict) else {})}
             for ts, event, actor, payload in rows]
 
 
@@ -280,8 +279,8 @@ def _worst(anomalies) -> Optional[str]:
 
 
 def flow(store, run_id: str, dataset: str) -> Dict[str, Any]:
-    """Each stage's state in *run_id* (healthy, data_error, pipeline_error), what feeds it, its rows and
-    time, and the run's incidents."""
+    """Each step of *run_id*: what feeds it, how its job ended, its rows and time, its worst problem; and the
+    run's incidents."""
     order = STAGE_ORDER if dataset == "transactions" else flow_order(store, run_id)
     ops = {s.job_name: s for s in store.get_ops_signals(run_id)}
     run = store.get_run(run_id) or {}
@@ -293,33 +292,14 @@ def flow(store, run_id: str, dataset: str) -> Dict[str, Any]:
     states = []
     for stage in order:
         sig = ops.get(stage)
-        ops_failed = sig is not None and sig.status.value in NOT_OK
 
         def here(inc):
             return [a for a in inc.anomalies if a.stage == stage and a.run_id == run_id]
         stage_incs = [inc for inc in incidents if here(inc)]
-        active = [inc for inc in stage_incs if inc.status not in _CLEARED]
-        anoms = [a for inc in active for a in here(inc)]
-        data_badges = [f"{a.check_type.value}: {a.metric.split('.')[-1]}"
-                       for a in anoms if a.check_type.value in DATA_CHECKS]
-        op_anoms = [a for a in anoms if a.check_type.value == "operational"]
-        if (ops_failed or op_anoms) and active:
-            status, badges = "pipeline_error", [op_badge(a) for a in op_anoms] or ["job failed"]
-        elif data_badges:
-            status, badges = "data_error", data_badges
-        else:  # had issues that are all handled, or none
-            status, badges = "healthy", ["resolved"] if stage_incs else []
-        states.append({"id": stage, "label": stage, "status": status,
-                       "badges": sorted(set(badges))[:3], "correlated_from": None,
+        states.append({"id": stage, "status": sig.status.value if sig else None,
                        "feeds_from": feeds[stage], "kind": "table" if stage in tables or stage in rows else "job",
                        "rows": rows.get(stage), "duration_seconds": sig.duration_seconds if sig else None,
                        **_problem(stage_incs, here)})
-    # Correlation: link the operational-error stage to downstream data errors.
-    op_idx = next((i for i, s in enumerate(states) if s["status"] == "pipeline_error"), None)
-    if op_idx is not None:
-        for s in states[op_idx + 1:]:
-            if s["status"] == "data_error":
-                s["correlated_from"] = order[op_idx]
     return {"stages": states, "incidents": incidents, "links_recorded": any(feeds.values())}
 
 
@@ -378,28 +358,9 @@ def data_stages(store, dataset: str) -> list[str]:
 
 
 def health(store, dataset: str, stage: Optional[str]) -> Dict[str, Any]:
-    """The health tab: one stage's metrics per run, each job's duration per run, and the tests."""
+    """The dataset's stages, the one shown, and its own tests."""
     stages = data_stages(store, dataset)
     stage = stage if stage in stages else (stages[0] if stages else None)
-    metrics = []
-    if stage:
-        flagged: Dict[str, str] = {}  # runs that raised an incident at this stage, by worst severity
-        raised: Dict[str, set] = {}  # ...and the metrics that were flagged in each
-        for inc in store.list_incidents(500):
-            for a in inc.anomalies:
-                if a.stage == stage:
-                    raised.setdefault(a.run_id, set()).add(a.metric)
-                if a.stage == stage and SEVERITY_RANK[a.severity_hint.value] < SEVERITY_RANK.get(
-                        flagged.get(a.run_id), 9):
-                    flagged[a.run_id] = a.severity_hint.value
-        # Every attempt, so a failed run stays visible after its re-run; oldest first.
-        for m in reversed(store.get_recent_metrics(dataset, stage, n=60, with_replaced=True)):
-            metrics.append({"run_id": m.run_id, "at": m.ts_run, "row_count": m.row_count,
-                            "freshness_minutes": m.freshness_minutes, "null_rate": m.null_rate,
-                            "incident_severity": flagged.get(m.run_id),
-                            "flagged_metrics": sorted(raised.get(m.run_id, ()))})
-    jobs = [{"run_id": r, "period_end": pe, "attempt": att, "job": s.job_name, "status": s.status.value,
-             "duration_seconds": s.duration_seconds} for r, pe, att, s in store.get_recent_ops(dataset, 60)]
     checks = store.get_recent_checks(dataset, 60)
     tests: Dict[str, Dict[str, Any]] = {}
     for _, _, _, c in checks:  # oldest first, so the last failure seen is the newest
@@ -409,7 +370,7 @@ def health(store, dataset: str, stage: Optional[str]) -> Dict[str, Any]:
         if c.status.value != "pass":
             row["last_failure"] = c.message or c.status.value
     return {
-        "stages": stages, "stage": stage, "metrics": metrics, "jobs": jobs,
+        "stages": stages, "stage": stage,
         "tests": sorted(tests.values(), key=lambda r: -(r["fail"] + r["error"] + r["warn"])),
         "test_runs": len({r for r, *_ in checks}),
     }
