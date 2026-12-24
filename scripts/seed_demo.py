@@ -9,7 +9,7 @@ the labelled fault scenarios through the real control loop
     python scripts/seed_demo.py
     sentinel web
 
-The Incidents, Health, Flow and Audit pages will all be populated.
+The Incidents, Data, Pipeline and Audit pages will all be populated.
 
 No API key is required by default (incidents carry a rules-only severity).  Pass
 ``--use-llm`` to generate full LLM root-cause reports (needs ``ANTHROPIC_API_KEY``)

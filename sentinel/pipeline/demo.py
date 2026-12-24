@@ -1,4 +1,4 @@
-"""The built-in demo's batch runner, behind the web app's Flow page."""
+"""The built-in demo's batch runner, behind the web app's Pipeline page."""
 
 from __future__ import annotations
 

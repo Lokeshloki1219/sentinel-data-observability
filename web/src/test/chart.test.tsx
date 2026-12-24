@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { measure, MetricChart, ticks, type Series } from "../charts/MetricChart";
+import { MetricChart, ticks, type Series } from "../charts/MetricChart";
 
 const at = (d: number) => `2026-12-${String(d).padStart(2, "0")}T06:00:00+00:00`;
 const series = (o: Partial<Series> = {}): Series => ({
@@ -85,13 +85,6 @@ describe("MetricChart", () => {
     expect(screen.getByText("Expected range: 90 to 110")).toBeInTheDocument();
     expect(container.querySelector("svg")).toBeNull();
     expect(screen.getByRole("button", { name: "Show as chart" })).toBeInTheDocument();
-  });
-});
-
-describe("measure", () => {
-  it("names a metric in words, its column last", () => {
-    expect(measure("row_count")).toBe("Row count");
-    expect(measure("null_rate.customer_id")).toBe("Null rate, customer_id");
   });
 });
 

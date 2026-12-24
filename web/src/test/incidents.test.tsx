@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -101,8 +101,35 @@ describe("Incidents list", () => {
     incidents = () => reply([], { header: { ...HEADER, runs: 0, needs_attention: 0, critical: 0, confirming: 0 } });
     renderAt("/");
     expect(await screen.findByText("No runs observed yet.")).toBeInTheDocument();
-    expect(screen.getByText(/observe_run/)).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Incidents" })).getByText(/observe_run/)).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Incident" })).getByRole("heading", { name: "Connect your first pipeline" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens the most serious incident on a wide screen, but not over a filter or on a phone", async () => {
+    const wide = (matches: boolean) => vi.stubGlobal("matchMedia", (q: string) => ({ matches: matches && q.includes("64rem"), addEventListener() {}, removeEventListener() {} }));
+    const opened = () => screen.queryByText("No incident selected") === null;
+    wide(true);
+    renderAt("/?dataset=orders");
+    await waitFor(() => expect(opened()).toBe(true));
+    cleanup();
+    renderAt("/?dataset=orders&view=snoozed");
+    await screen.findAllByRole("listitem");
+    expect(opened()).toBe(false);
+    cleanup();
+    wide(false);
+    renderAt("/?dataset=orders");
+    await screen.findAllByRole("listitem");
+    expect(opened()).toBe(false);
+  });
+
+  it("with nothing to decide, says so and points at the data and the pipelines", async () => {
+    incidents = () => reply([], { header: { ...HEADER, runs: 4, needs_attention: 0, critical: 0, confirming: 0 } });
+    renderAt("/?dataset=orders");
+    const pane = screen.getByRole("region", { name: "Incident" });
+    expect(await within(pane).findByRole("heading", { name: "Nothing needs attention" })).toBeInTheDocument();
+    expect(within(pane).getByRole("link", { name: "Check the data" })).toHaveAttribute("href", "/health?dataset=orders");
+    expect(within(pane).getByRole("link", { name: "See the pipelines" })).toHaveAttribute("href", "/flow?dataset=orders");
   });
 
   it("switches between attention, confirming, snoozed and closed, keeping them in the URL", async () => {
@@ -308,39 +335,5 @@ describe("Fix round 1", () => {
     act(() => { vi.advanceTimersByTime(1); });
     expect(calls.some((c) => c.includes("q=zz"))).toBe(true);
     expect(screen.getByTestId("where")).toHaveTextContent("/?q=zz");
-  });
-});
-
-describe("Contract panel", () => {
-  it("never shows another dataset's contract after a switch", async () => {
-    contract = (d) => d === "orders" ? [200, { missing: false, dataset: "orders", owner: "orders-team" }] : [500, { error: "Could not read the contract." }];
-    renderAt("/?dataset=orders");
-    expect(await screen.findByText("orders-team")).toBeInTheDocument();
-    await userEvent.setup().selectOptions(await screen.findByLabelText("Dataset"), "sales/eu daily");
-    expect(await screen.findByText("Could not read the contract.")).toBeInTheDocument();
-    expect(screen.queryByText("orders-team")).toBeNull();
-  });
-
-  it("shows the written contract and that the rest is not checked", async () => {
-    contract = [200, { missing: false, dataset: "orders", owner: "data-team", consumers: ["bi", "ml"], criticality: "high", freshness_sla_minutes: 60, expected_volume: { min: 100, max: 900 }, unique_key: [], row_rules: [] }];
-    renderAt("/?dataset=orders");
-    const panel = (await screen.findByText("Contract for orders")).closest("details")!;
-    await userEvent.setup().click(within(panel).getByText("Contract for orders"));
-    expect(await within(panel).findByText("data-team")).toBeInTheDocument();
-    expect(within(panel).getByText("bi, ml")).toBeInTheDocument();
-    expect(within(panel).queryByText("Unique key")).toBeNull(); // empty: left out
-    expect(within(panel).getByText("Anything not written here is not checked.")).toBeInTheDocument();
-  });
-
-  it("handles a missing contract", async () => {
-    renderAt("/?dataset=orders");
-    expect(await screen.findByText(/No readable contract/)).toBeInTheDocument();
-    expect(screen.queryByText("Anything not written here is not checked.")).toBeNull();
-  });
-
-  it("is not offered when no dataset is chosen", async () => {
-    renderAt("/");
-    await screen.findByRole("link", { name: /aaaa1111/ });
-    expect(screen.queryByText(/^Contract for/)).toBeNull();
   });
 });

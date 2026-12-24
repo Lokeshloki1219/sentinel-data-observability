@@ -10,6 +10,11 @@ export function formatTime(iso: string, locale?: string): { text: string; title:
   return { text, title: d.toISOString().slice(0, 16).replace("T", " ") + " UTC" };
 }
 
+/** "Dec 14, 09:22" in tables and pickers; the full time and UTC stay in the title. */
+export function when(iso: string, locale?: string): string {
+  return new Date(iso).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
 /** "Updated 14:02": the viewer's clock, no zone (the title carries UTC). */
 export function clock(d: Date, locale?: string): string {
   return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

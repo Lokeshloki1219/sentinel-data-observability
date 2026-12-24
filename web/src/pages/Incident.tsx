@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
-import { measure, MetricChart, type Series } from "../charts/MetricChart";
+import { MetricChart, type Series } from "../charts/MetricChart";
 import { DecisionPanel, type Option, type Terms } from "../decide/DecisionPanel";
+import { amount, expected, measure } from "../format";
 import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
@@ -21,7 +22,7 @@ type Run = {
   checks_not_passing: { test: string; model: string | null; status: string; message: string | null }[];
 };
 type Detail = {
-  incident_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
+  incident_id: string; run_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
   sentence: string; needs_attention: boolean; report_due_at: string | null;
   report_state: "writing" | "not_configured" | "failed" | "present";
   report: {
@@ -162,6 +163,10 @@ export function Incident() {
           <div className="chart-block">
             {charts.length === 0 ? <p className="hint">This check has no numbers per run to chart.</p> : <Evidence charts={charts} />}
           </div>
+          <p className="inc-go">
+            <Link className="button" to={{ pathname: "/health", search: `?${new URLSearchParams({ dataset: detail.dataset, step: detail.stage })}` }}>Check this step's data</Link>
+            <Link className="button" to={{ pathname: "/flow", search: `?${new URLSearchParams({ dataset: detail.dataset, run: detail.run_id, step: detail.stage })}` }}>See it on the pipeline</Link>
+          </p>
           {detail.no_later_metric.length > 0 && (
             <p className="inc-warn">{`No later run reported this metric: ${detail.no_later_metric.join(", ")}. The incident stays open until one does.`}</p>
           )}
@@ -301,12 +306,12 @@ function RunDetails({ run }: { run: Run }) {
 function Facts({ d }: { d: Detail }) {
   const first = d.anomalies[0];
   const band = first?.metric_series?.band;
-  const expected = band && band.low !== null && band.high !== null ? `, expected ${show(band.low)} to ${show(band.high)}` : "";
+  const seen = first && (typeof first.observed === "number" ? amount(first.metric, first.observed) : first.check_type === "operational" ? "" : show(first.observed));
   const stages = new Set(d.anomalies.map((a) => a.stage)).size;
   const since = d.timeline[0]?.at;
   return (
     <dl className="inc-facts">
-      {first && <div><dt>What broke</dt><dd>{`${measure(first.metric)} ${show(first.observed)}${expected}`}</dd></div>}
+      {first && <div><dt>What broke</dt><dd>{`${measure(first.metric)} ${seen}${band ? `, expected ${expected(first.metric, band)}` : ""}`.trim()}</dd></div>}
       <div><dt>Dataset</dt><dd>{d.dataset}</dd></div>
       <div><dt>{stages > 1 ? "Started at" : "Step"}</dt><dd><code>{d.stage}</code></dd></div>
       {stages > 1 && <div><dt>Reached</dt><dd>{`${stages - 1} more ${stages === 2 ? "step" : "steps"}`}</dd></div>}
@@ -333,7 +338,7 @@ function Evidence({ charts }: { charts: Anomaly[] }) {
           ))}
         </div>
       )}
-      <MetricChart key={shown.anomaly_id} title={`${measure(shown.metric)}, ${shown.stage}`} series={shown.metric_series!} />
+      <MetricChart key={shown.anomaly_id} title={`${measure(shown.metric)}, ${shown.stage}`} series={shown.metric_series!} write={(v) => amount(shown.metric, v)} />
     </>
   );
 }

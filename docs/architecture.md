@@ -77,9 +77,9 @@ flowchart LR
     W --> O
 ```
 
-## Pipeline data architecture (what the Flow page shows)
+## Pipeline data architecture (what the Pipeline page shows)
 
-The web app's **Flow** page shows a run through these stages: each stage's health, what was found
+The web app's **Pipeline** page shows a run through these stages: each stage's health, what was found
 there, and, when a job failure broke the data after it, which stage it was **caused by**.
 
 ```mermaid

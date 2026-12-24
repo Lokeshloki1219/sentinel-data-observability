@@ -42,7 +42,7 @@ describe("Shell", () => {
     expect(href("Incidents")).toBe("/?dataset=sales%2Feu+daily");
     expect(href("Audit")).toBe("/audit?dataset=sales%2Feu+daily");
     expect(href("AI settings")).toBe("/settings/ai?dataset=sales%2Feu+daily");
-    expect(within(nav).getByRole("link", { name: "Health" })).toHaveAttribute("aria-current", "page");
+    expect(within(nav).getByRole("link", { name: "Data" })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: "Incidents" })).not.toHaveAttribute("aria-current");
   });
 
@@ -113,10 +113,10 @@ describe("Shell", () => {
     expect(screen.getByRole("link", { name: "Back to incidents" })).toHaveAttribute("href", "/?dataset=orders");
   });
 
-  it("renders a titled placeholder for each later page", () => {
+  it("titles each page", () => {
     renderAt("/flow?run=r1");
-    expect(screen.getByRole("heading", { level: 1, name: "Flow" })).toBeInTheDocument();
-    expect(document.title).toBe("Flow · Sentinel");
+    expect(screen.getByRole("heading", { level: 1, name: "Pipeline" })).toBeInTheDocument();
+    expect(document.title).toBe("Pipeline · Sentinel");
   });
 
   it("titles the inbox and gives it one h1 at any width", () => {

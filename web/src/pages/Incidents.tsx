@@ -5,7 +5,6 @@ import { lastSeen } from "../lastSeen";
 import { useTitle } from "../shell/Shell";
 import type { Dataset, ShellContext } from "../shell/Shell";
 import { ago, clock, formatTime } from "../time";
-import { ContractPanel } from "./ContractPanel";
 
 type Row = {
   id: string; short_id: string; dataset: string; severity: string; stage: string; status: string;
@@ -219,7 +218,7 @@ export function Incidents() {
       return (
         <>
           <p>No runs observed yet.</p>
-          <p>
+          <p className="list-howto">
             Record one by calling <code>observe_run</code> from your pipeline, or run{" "}
             <code>sentinel observe-dbt</code> after a dbt build.
           </p>
@@ -261,7 +260,6 @@ export function Incidents() {
         </p>
       )}
       {reply && reply.elsewhere > 0 && <p className="hint">{reply.elsewhere} need attention in other datasets.</p>}
-      {dataset && <ContractPanel dataset={dataset} changes={changes} />}
       {reply && view === "closed" && reply.truncated && (
         <p className="hint">Showing the newest 500 closed incidents. Search by id finds older ones.</p>
       )}

@@ -1,17 +1,18 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Fragment, useEffect, useState } from "react";
+import { Link, useOutletContext } from "react-router-dom";
 import { api, ApiError } from "../api";
-import { useTitle } from "../shell/Shell";
-import { formatTime } from "../time";
-import { Mark, TableScroll } from "./marks";
-import { useRead } from "./useRead";
-import { useOutletContext } from "react-router-dom";
+import { eventName, eventSentence, personName } from "../events";
 import type { ShellContext } from "../shell/Shell";
+import { useTitle } from "../shell/Shell";
+import { clock, formatTime } from "../time";
+import { Cell, Mark } from "./marks";
+import { useRead } from "./useRead";
 
 type Row = { at: string; incident_id: string | null; short_id: string; event: string; actor: string; by: string; detail: unknown };
 type Reply = { rows: Row[]; fetched: number; events: string[] };
 type Verify = { intact: boolean; broken_at: number | null; latest_hash: string | null; unchained: number };
 const LIMIT = 300;
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 
 export function Audit() {
   const { changes } = useOutletContext<ShellContext>();
@@ -19,7 +20,7 @@ export function Audit() {
   const [actor, setActor] = useState("");
   const [actors, setActors] = useState<string[]>([]); // every actor seen so far, so a filter never hides its own choices
   const [events, setEvents] = useState<string[]>([]);
-  const [verified, setVerified] = useState<Verify | null>(null);
+  const [verified, setVerified] = useState<{ v: Verify; at: Date } | null>(null);
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState("");
   useTitle("Audit");
@@ -36,7 +37,7 @@ export function Audit() {
     setWorking(true); setProblem("");
     try {
       const v = await api<Verify>("/api/audit/verify");
-      setVerified(v);
+      setVerified({ v, at: new Date() });
       return v;
     } catch (e) {
       setProblem((e as ApiError).error);
@@ -45,6 +46,7 @@ export function Audit() {
       setWorking(false);
     }
   }
+  useEffect(() => { void check(); }, [changes]); // eslint-disable-line react-hooks/exhaustive-deps -- check reads nothing that changes
 
   async function download() {
     const v = await check();
@@ -61,57 +63,67 @@ export function Audit() {
 
   const rows = log.data?.rows;
   const filtered = !!(event || actor);
+  const v = verified?.v;
   return (
     <div className="page" data-state={log.problem ? "error" : rows ? "ready" : "loading"}>
       <h1>Audit</h1>
-      <p className="hint">Every decision and detection is chained to the one before it, so a changed entry shows.</p>
-      <div className="form-row">
-        <div className="field">
-          <label htmlFor="audit-event">Event</label>
-          <select id="audit-event" className="input" value={event} onChange={(e) => setEvent(e.target.value)}>
-            <option value="">All events</option>
-            {events.map((e) => <option key={e} value={e}>{e}</option>)}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="audit-actor">Actor</label>
-          <select id="audit-actor" className="input" value={actor} onChange={(e) => setActor(e.target.value)}>
-            <option value="">All actors</option>
-            {actors.map((a) => <option key={a} value={a}>{a}</option>)}
-          </select>
-        </div>
-        <button type="button" className="button" disabled={working} onClick={() => void check()}>Verify the chain</button>
-        <button type="button" className="button" disabled={working} onClick={() => void download()}>Download latest hash</button>
-      </div>
       <p role="status" className="verify">
-        {verified && (verified.intact
-          ? <Mark kind="ok">{`Chain intact.${verified.unchained ? ` ${verified.unchained} older entries were written before chaining began.` : ""}`}</Mark>
-          : <Mark kind="bad">{`Chain broken at entry ${verified.broken_at}. Entries from there on cannot be trusted.`}</Mark>)}
-        {verified?.latest_hash && <span className="hint"> Latest hash: <code>{verified.latest_hash}</code></span>}
+        {v && v.latest_hash && (v.intact
+          ? <Mark kind="ok">Chain intact</Mark>
+          : <Mark kind="bad">{`Chain broken at entry ${v.broken_at}. Entries from there on cannot be trusted.`}</Mark>)}{" "}
+        {v?.latest_hash && <span className="hint">{`Checked at ${clock(verified!.at)}.`}{v.unchained ? ` ${v.unchained} older entries were written before chaining began.` : ""}</span>}
       </p>
+      <p className="hint">A changed or deleted entry breaks the chain. Entries cut off the end do not, so keep the latest hash somewhere else.</p>
+      <div className="page-head audit-tools">
+        <div className="form-row">
+          <div className="field">
+            <label htmlFor="audit-event">What happened</label>
+            <select id="audit-event" className="input" value={event} onChange={(e) => setEvent(e.target.value)}>
+              <option value="">Everything</option>
+              {events.map((e) => <option key={e} value={e}>{eventName(e)}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="audit-actor">By</label>
+            <select id="audit-actor" className="input" value={actor} onChange={(e) => setActor(e.target.value)}>
+              <option value="">Everyone</option>
+              {actors.map((a) => <option key={a} value={a}>{personName(a)}</option>)}
+            </select>
+          </div>
+        </div>
+        <div className="page-actions">
+          <button type="button" className="button" disabled={working} onClick={() => void check()}>Check again</button>
+          <button type="button" className="button" disabled={working} onClick={() => void download()}>Download latest hash</button>
+        </div>
+      </div>
       {(problem || log.problem) && <p className="problem" role="alert">{problem || log.problem}</p>}
       {!rows && !log.problem && <p className="hint">Loading the audit log…</p>}
-      {rows && rows.length === 0 && <p>{filtered ? "No entries match these filters." : "No audit entries yet."}</p>}
+      {rows && rows.length === 0 && (filtered
+        ? <p>No entries match. <button type="button" className="text-button" onClick={() => { setEvent(""); setActor(""); }}>Show everything</button></p>
+        : <p>No entries yet. Everything Sentinel finds and everyone's decisions are recorded here.</p>)}
       {rows && rows.length > 0 && (
         <>
           {log.data!.fetched >= LIMIT && <p className="hint">{`Showing the newest ${LIMIT} entries.`}</p>}
-          <TableScroll label="Audit entries"><table className="chart-table">
-            <thead><tr><th scope="col">Time</th><th scope="col">Event</th><th scope="col">By</th><th scope="col">Incident</th><th scope="col">Detail</th></tr></thead>
+          <table className="stacked" aria-label="Audit entries">
+            <thead><tr><th scope="col">Time</th><th scope="col">What happened</th><th scope="col">By</th><th scope="col">Incident</th><th scope="col">Detail</th></tr></thead>
             <tbody>
               {rows.map((r, i) => {
-                const t = formatTime(r.at);
+                const t = formatTime(r.at), said = eventSentence(r.event, r.detail);
                 return (
-                  <tr key={`${r.at}-${i}`}>
-                    <td><time dateTime={r.at} title={t.title}>{t.text}</time></td>
-                    <td>{r.event}</td>
-                    <td>{r.by}</td>
-                    <td>{r.incident_id ? <Link to={`/incidents/${encodeURIComponent(r.incident_id)}`}>{r.short_id}</Link> : ""}</td>
-                    <td><Detail label={`detail for ${r.event} at ${t.text}`} detail={r.detail} /></td>
-                  </tr>
+                  <Fragment key={`${r.at}-${i}`}>
+                    {(i === 0 || dayOf(rows[i - 1].at) !== dayOf(r.at)) && <tr className="day"><th colSpan={5} scope="rowgroup">{dayOf(r.at)}</th></tr>}
+                    <tr>
+                      <Cell label="Time"><time dateTime={r.at} title={t.title}>{clock(new Date(r.at))}</time></Cell>
+                      <th scope="row">{said}</th>
+                      <Cell label="By">{personName(r.by)}</Cell>
+                      <Cell label="Incident" className={r.incident_id ? undefined : "blank"}>{r.incident_id && <Link to={`/incidents/${encodeURIComponent(r.incident_id)}`}><code>{r.short_id}</code></Link>}</Cell>
+                      <td><Detail label={`detail for ${said} at ${t.text}`} detail={r.detail} /></td>
+                    </tr>
+                  </Fragment>
                 );
               })}
             </tbody>
-          </table></TableScroll>
+          </table>
         </>
       )}
     </div>

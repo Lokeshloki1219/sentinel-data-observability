@@ -5,6 +5,7 @@ import { Flow } from "./pages/Flow";
 import { Health } from "./pages/Health";
 import { Incident } from "./pages/Incident";
 import { Incidents } from "./pages/Incidents";
+import { NothingChosen } from "./pages/NothingChosen";
 import { Placeholder } from "./pages/Placeholder";
 import { Shell } from "./shell/Shell";
 import { SignIn } from "./shell/SignIn";
@@ -18,7 +19,7 @@ function Inbox() {
       list={<Incidents />}
       incident={id
         ? <Incident />
-        : <Placeholder level={2} title="No incident selected" text="Choose an incident from the list." />}
+        : <NothingChosen />}
     />
   );
 }

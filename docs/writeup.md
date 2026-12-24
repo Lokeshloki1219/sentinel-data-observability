@@ -169,7 +169,7 @@ Naming these is deliberate — they are exactly what a reviewer probes:
 The differentiator is **correlation**: when a pipeline error causes a downstream data fault,
 both are flagged in one incident, and the LLM is asked to name the cause (`upstream_job` /
 `infrastructure`). It labels this correctly only some of the time; see the eval above. The
-web app's **Flow** page shows this for each run: the broken stage, whether it was a data or a
+web app's **Pipeline** page shows this for each run: the broken stage, whether it was a data or a
 pipeline error, and which stage it was caused by.
 
 ### Extensions beyond the normative spec (Section 7)
