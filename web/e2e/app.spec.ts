@@ -35,7 +35,7 @@ test("link signs in, approve a fix end to end", async ({ page }) => {
   await expect(page).toHaveURL(/\/incidents\//);
   writeFileSync(found, new URL(page.url()).pathname);
 
-  await page.getByRole("button", { name: "Preview fix" }).click();
+  await page.getByRole("button", { name: /^Preview/ }).click();
   const typed = page.getByLabel(/^Type .* to confirm$/);
   if (await typed.count()) {
     const phrase = (await page.locator("label[for=decide-typed]").innerText()).replace(/^Type (.*) to confirm$/, "$1");
@@ -123,6 +123,7 @@ test("sign-out in one tab sends the other to sign-in and back", async ({ page })
   await other.goto(path);
   await expect(other.locator("h1")).toBeVisible();
 
+  await page.getByRole("button", { name: /^Account/ }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/sign-in/);
   await expect(other).toHaveURL(/\/sign-in\?next=%2Fincidents%2F/, { timeout: 11_000 });

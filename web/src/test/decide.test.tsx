@@ -69,6 +69,14 @@ async function previewQuarantine() {
   fireEvent.click(within(s).getByRole("button", { name: "Preview fix" }));
   return s;
 }
+it("names the fix on the button when only one can be approved", async () => {
+  renderAt(detail({ options: [RERUN, BACKFILL] }));
+  const s = await strip();
+  expect(within(s).queryByLabelText("Fix")).toBeNull();
+  fireEvent.click(within(s).getByRole("button", { name: /^Preview: Rerun.*load/i }));
+  expect(within(s).getByText(/Run the pipeline again from load/)).toBeInTheDocument();
+});
+
 async function previewRerun() {
   const s = await strip();
   fireEvent.change(within(s).getByLabelText("Fix"), { target: { value: "rerun_job|load" } });
@@ -164,7 +172,7 @@ describe("DecisionPanel", () => {
     expect(within(s).getByRole("button", { name: "Rerun load" })).toBeInTheDocument();
     fireEvent.change(within(s).getByLabelText("Stage or job to fix"), { target: { value: "cleaned" } });
     expect(within(s).queryByRole("button", { name: "Rerun load" })).toBeNull();
-    fireEvent.click(await within(s).findByRole("button", { name: "Preview fix" }));
+    fireEvent.click(await within(s).findByRole("button", { name: "Preview: Rerun cleaned" }));
     fireEvent.click(within(s).getByRole("button", { name: "Rerun cleaned" }));
     await waitFor(() => expect(approves()).toHaveLength(1));
     expect(approves()[0].body).toMatchObject({ action: "rerun_job", target: "cleaned", modified: true, expected_status: "open", expected_decisions: 2 });
