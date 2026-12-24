@@ -1,4 +1,4 @@
-"""The decision service: every check lives here, so both dashboards enforce it the same way."""
+"""The decision service: every check lives here, so every caller enforces it the same way."""
 
 import json
 import threading

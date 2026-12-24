@@ -35,10 +35,13 @@ from sentinel.views import (
     flow,
     headline,
     health,
+    measures,
     metric_series,
     needs_attention,
+    overview,
     report_state,
     run_context,
+    run_history,
     sentence,
     severity,
     timeline,
@@ -189,6 +192,9 @@ def incidents(request: Request, dataset: Optional[str] = None,
                 seen = {i.incident_id for i in shown}
                 shown += [i for i in store.list_incidents(CLOSED_LIMIT, dataset=dataset, statuses=statuses,
                                                           id_prefix=q) if i.incident_id not in seen]
+            if view == "all":  # an old incident nobody closed is never left out
+                seen = {i.incident_id for i in shown}
+                shown += [i for i in mine if i.incident_id not in seen]
         else:
             shown = mine
         back = {i.incident_id: max(_resurfaced(i, store), default=None) for i in shown}
@@ -208,16 +214,17 @@ def incidents(request: Request, dataset: Optional[str] = None,
                 "truncated": truncated, "kept": kept})
 
 
-def _options(incident: Incident, store) -> list[dict]:
-    """The suggested action and each alternative on the incident's stage: what approving would do
-    and need, or why it can't be approved. Reads only (a preview never executes)."""
+def _options(incident: Incident, store, stage: Optional[str] = None) -> list[dict]:
+    """The suggested action and each alternative on *stage* (default: the incident's): what approving
+    would do and need, or why it can't be approved. Reads only (a preview never executes)."""
+    stage = stage or incident.stage
     executor = ActionExecutor(store)  # no rerun hook: check_approval only previews
     suggested = incident.report.suggested_action if incident.report else None
     real = [t for t in ActionType if t not in (ActionType.none, ActionType.manual)]
     pairs = [(suggested.type, suggested.target, True)] if suggested is not None and suggested.type in real else []
     if suggested is not None:  # the page shows the first option: not a re-run the report didn't suggest
         real.sort(key=lambda t: t == ActionType.rerun_job)
-    pairs += [(t, incident.stage, False) for t in real if pairs[:1] != [(t, incident.stage, True)]]
+    pairs += [(t, stage, False) for t in real if pairs[:1] != [(t, stage, True)]]
     out = []
     for action, target, is_suggested in pairs:
         base = {"action": action.value, "target": target, "suggested": is_suggested}
@@ -278,6 +285,17 @@ def incident_detail(incident_id: str, request: Request):
     return utc(detail)
 
 
+@router.get("/incidents/{incident_id}/options")
+def incident_options(incident_id: str, target: str, request: Request):
+    """The fixes on another stage or job of the incident's run, as ``options`` lists them for its own."""
+    with read_store(request.app) as store:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise HTTPException(404, "No such incident.")
+        found = _options(inc, store, target) if inc.status in DECIDABLE else []
+    return utc([o for o in found if o["target"] == target])
+
+
 @router.get("/contract")
 def contract(request: Request, dataset: str):
     with read_store(request.app) as store:
@@ -291,15 +309,30 @@ def contract(request: Request, dataset: str):
 def health_route(request: Request, dataset: str, stage: Optional[str] = None):
     with read_store(request.app) as store:
         intent = _contract(store, dataset)
-        return utc({**health(store, dataset, stage), "tz": intent.weekend_baseline_tz if intent else None})
+        newest = next(iter(store.list_runs(dataset, 1)), None)
+        steps = flow(store, newest, dataset)["stages"] if newest else []
+        if stage is None:  # open where the newest run broke
+            stage = next((s["id"] for s in steps if s["severity"] and not s["handled"]), None)
+        found = health(store, dataset, stage)
+        if stage in {s["id"] for s in steps}:  # a job that writes no table is a step too
+            found["stage"] = stage
+        found["stage"] = found["stage"] or (steps[0]["id"] if steps else None)
+        return utc({**found, "tz": intent.weekend_baseline_tz if intent else None,
+                    "steps": [{k: s[k] for k in ("id", "kind", "severity", "handled", "incident_id")} for s in steps],
+                    "measures": measures(store, dataset, found["stage"], intent, found["stages"])
+                    if found["stage"] else []})
 
 
 @router.get("/runs")
 def runs(request: Request, dataset: str):
     with read_store(request.app) as store:
-        found = [store.get_run(r) for r in store.list_runs(dataset, 25)]
-    return utc([{"run_id": r["run_id"], "period_end": r["period_end"], "attempt": r["attempt"],
-                 "superseded": bool(r["superseded"])} for r in found if r])
+        return utc(run_history(store, dataset))
+
+
+@router.get("/overview")
+def overview_route(request: Request):
+    with read_store(request.app) as store:
+        return utc(overview(store, _contract))
 
 
 @router.get("/flow")
@@ -310,7 +343,8 @@ def flow_route(request: Request, run_id: str):
             raise HTTPException(404, "No such run.")
         found = flow(store, run_id, run["dataset"])
         rows = [_row(i, max(_resurfaced(i, store), default=None)) for i in _order(found["incidents"])]
-    return utc({"run_id": run_id, "dataset": run["dataset"], "stages": found["stages"], "incidents": rows})
+    return utc({"run_id": run_id, "dataset": run["dataset"], "stages": found["stages"],
+                "links_recorded": found["links_recorded"], "incidents": rows})
 
 
 @router.get("/audit")

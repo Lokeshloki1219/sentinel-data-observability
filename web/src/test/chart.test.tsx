@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { MetricChart, type Series } from "../charts/MetricChart";
+import { MetricChart, ticks, type Series } from "../charts/MetricChart";
 
 const at = (d: number) => `2026-12-${String(d).padStart(2, "0")}T06:00:00+00:00`;
 const series = (o: Partial<Series> = {}): Series => ({
@@ -46,6 +46,21 @@ describe("MetricChart", () => {
     expect(container.querySelector("[data-anomaly] text")!.getAttribute("text-anchor")).toBe("end");
   });
 
+  it("never starts the axis below zero for a measure that cannot be negative", () => {
+    const { container } = render(<MetricChart title="row_count" series={series({ points: series().points.map((p, i) => (i === 3 ? { ...p, value: 0 } : p)), anomaly: { run_id: "r4", value: 0 } })} />);
+    const zero = [...container.querySelectorAll("g")].find((g) => g.querySelector(".chart-grid") && g.textContent === "0")!;
+    expect(zero.querySelector("line")!.getAttribute("y1")).toBe(container.querySelector(".chart-axis")!.getAttribute("y1"));
+  });
+
+  it("dates runs along the axis, each day once, not only the first and last", () => {
+    const points = Array.from({ length: 28 }, (_, i) => ({ run_id: `r${i}`, at: at(1 + Math.floor(i / 2)), value: 100, in_baseline: true }));
+    const { container } = render(<MetricChart title="row_count" series={series({ points, anomaly: null })} />);
+    const days = [...container.querySelectorAll("[data-day]")].map((n) => n.textContent!);
+    expect(days.length).toBeGreaterThan(3);
+    expect(new Set(days).size).toBe(days.length);
+    expect(days.at(-1)).toMatch(/14/);
+  });
+
   it("puts the chart in the tab order, and the table toggle before it", () => {
     const { container } = render(<MetricChart title="row_count" series={series()} />);
     expect(container.querySelector("svg")!.getAttribute("tabindex")).toBe("0");
@@ -70,5 +85,12 @@ describe("MetricChart", () => {
     expect(screen.getByText("Expected range: 90 to 110")).toBeInTheDocument();
     expect(container.querySelector("svg")).toBeNull();
     expect(screen.getByRole("button", { name: "Show as chart" })).toBeInTheDocument();
+  });
+});
+
+describe("ticks", () => {
+  it("gives round values inside the range", () => {
+    expect(ticks(1750, 5400)).toEqual([2000, 3000, 4000, 5000]);
+    expect(ticks(0, 1)).toEqual([0, 0.25, 0.5, 0.75, 1]);
   });
 });

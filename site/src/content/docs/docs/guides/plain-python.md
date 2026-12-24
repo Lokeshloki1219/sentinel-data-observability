@@ -40,7 +40,7 @@ for incident in incidents:
     print(incident.stage, [a.metric for a in incident.anomalies])
 ```
 
-Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+Then open `sentinel web` to see the incidents and approve or reject the suggested actions.
 
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 

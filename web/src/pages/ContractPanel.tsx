@@ -1,85 +1,65 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { duration } from "../format";
+import { SEVERITY } from "./Incidents";
+import { useRead } from "./useRead";
 
-type Contract = { missing: true } | ({ missing: false } & Record<string, unknown>);
-
-const LABELS: Record<string, string> = {
-  owner: "Owner",
-  consumers: "Consumers",
-  criticality: "Criticality",
-  freshness_sla_minutes: "Freshness limit (minutes)",
-  expected_volume: "Expected row count",
-  accepted_null_pct: "Accepted null share",
-  expected_ranges: "Expected ranges",
-  unique_key: "Unique key",
-  key_columns: "Key columns",
-  max_duration_seconds: "Longest run (seconds)",
-  max_retries: "Most retries",
-  job_limits: "Job limits",
-  row_rules: "Row rules",
-  accepted_values: "Accepted values",
-  mean_ranges: "Mean ranges",
-  weekend_baseline_tz: "Weekend baseline zone",
+type Range = { min: number; max: number };
+type Contract = { missing: true } | {
+  missing: false; owner?: string; consumers?: string[]; criticality?: string; freshness_sla_minutes?: number;
+  expected_volume?: { min_rows: number; max_rows: number } | null; accepted_null_pct?: Record<string, number>;
+  expected_ranges?: Record<string, Range>; mean_ranges?: Record<string, Range>; unique_key?: string[]; key_columns?: string[];
+  max_duration_seconds?: number | null; max_retries?: number | null;
+  job_limits?: Record<string, { max_duration_seconds: number | null; max_retries: number | null }>;
+  row_rules?: { name: string; expr: string; where?: string | null; max_violation_pct?: number }[];
+  accepted_values?: Record<string, unknown[]>; weekend_baseline_tz?: string | null;
 };
 
-function show(v: unknown): string {
-  if (Array.isArray(v) && v.every((x) => typeof x !== "object" || x === null)) return v.join(", ");
-  return typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+const n = (v: number) => v.toLocaleString();
+const pct = (v: number) => `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+const lines = <T,>(map: Record<string, T> | undefined, say: (key: string, value: T) => string) => Object.entries(map ?? {}).map(([k, v]) => say(k, v));
+
+/** The contract in words: a label and one or more lines for each thing it sets. */
+function terms(c: Extract<Contract, { missing: false }>): [string, string[]][] {
+  const limits = (l: { max_duration_seconds: number | null; max_retries: number | null }) =>
+    [l.max_duration_seconds !== null && `up to ${duration(l.max_duration_seconds)}`, l.max_retries !== null && `${l.max_retries} retries`].filter(Boolean).join(", ");
+  const all: [string, (string | false | null | undefined)[]][] = [
+    ["Importance", [c.criticality && (SEVERITY[c.criticality] ?? c.criticality)]],
+    ["Owner", [c.owner]],
+    ["Used by", [c.consumers?.join(", ")]],
+    ["New data within", [!!c.freshness_sla_minutes && duration(c.freshness_sla_minutes * 60)]],
+    ["Rows per run", [c.expected_volume && `${n(c.expected_volume.min_rows)} to ${n(c.expected_volume.max_rows)}`]],
+    ["Unique", [c.unique_key?.join(", ")]],
+    ["Key columns", [c.key_columns?.join(", ")]],
+    ["Empty values allowed", lines(c.accepted_null_pct, (k, v) => (v ? `${k} up to ${pct(v)}` : `${k} none`))],
+    ["Values between", lines(c.expected_ranges, (k, r) => `${k} ${n(r.min)} to ${n(r.max)}`)],
+    ["Average between", lines(c.mean_ranges, (k, r) => `${k} ${n(r.min)} to ${n(r.max)}`)],
+    ["Allowed values", lines(c.accepted_values, (k, v) => `${k}: ${v.join(", ")}`)],
+    ["Rules", (c.row_rules ?? []).map((r) => `${r.name}: ${r.expr}${r.where ? `, where ${r.where}` : ""}${r.max_violation_pct ? `, up to ${pct(r.max_violation_pct)} may break it` : ""}`)],
+    ["Longest run", [typeof c.max_duration_seconds === "number" && duration(c.max_duration_seconds)]],
+    ["Retries", [typeof c.max_retries === "number" && `up to ${c.max_retries}`]],
+    ["Job limits", lines(c.job_limits, (k, l) => `${k}: ${limits(l)}`)],
+    ["Weekends compared apart, in", [c.weekend_baseline_tz]],
+  ];
+  return all.flatMap(([label, said]) => { const kept = said.filter((s): s is string => !!s); return kept.length ? [[label, kept] as [string, string[]]] : []; });
 }
 
-/** The dataset's written contract, as a disclosure in the list pane. */
+/** What the team wrote down about this dataset, beside the measures it is checked against. */
 export function ContractPanel({ dataset, changes }: { dataset: string; changes: number }) {
-  const [contract, setContract] = useState<Contract | null>(null);
-  const [problem, setProblem] = useState("");
-  const shownFor = useRef(dataset);
-
-  useEffect(() => {
-    let live = true;
-    if (dataset !== shownFor.current) { // another dataset's contract is never shown for this one
-      shownFor.current = dataset;
-      setContract(null);
-      setProblem("");
-    }
-    api<Contract>(`/api/contract?${new URLSearchParams({ dataset })}`).then(
-      (c) => live && (setContract(c), setProblem("")),
-      (e: Error) => live && setProblem(e.message),
-    );
-    return () => {
-      live = false;
-    };
-  }, [dataset, changes]);
-
-  const fields = contract && !contract.missing
-    ? Object.entries(LABELS).filter(([k]) => {
-        const v = contract[k];
-        return v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && v.length === 0)
-          && !(typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
-      })
-    : [];
-
+  const { data, problem } = useRead<Contract>(`/api/contract?${new URLSearchParams({ dataset })}`, changes);
   return (
-    <details className="contract">
-      <summary>Contract for {dataset}</summary>
+    <aside className="contract" aria-labelledby="contract-h">
+      <h2 id="contract-h">What the contract expects</h2>
       {problem && <p className="form-error">{problem}</p>}
-      {contract?.missing && (
-        <p>
-          No readable contract. Sentinel cannot check this dataset against written rules, and approving a fix
-          asks you to type the incident id.
-        </p>
+      {data?.missing && (
+        <p>No readable contract. Sentinel cannot check this dataset against written rules, and approving a fix asks you to type the incident id.</p>
       )}
-      {contract && !contract.missing && (
+      {data && !data.missing && (
         <>
-          <dl className="contract-list">
-            {fields.map(([k, label]) => (
-              <div key={k}>
-                <dt>{label}</dt>
-                <dd>{show(contract[k as string])}</dd>
-              </div>
-            ))}
+          <dl>
+            {terms(data).map(([label, said]) => <div key={label}><dt>{label}</dt>{said.map((s) => <dd key={s}>{s}</dd>)}</div>)}
           </dl>
-          <p className="hint">Anything not written here is not checked.</p>
+          <p className="hint">Row counts and null rates without a limit here are compared with earlier runs. Nothing else is checked.</p>
         </>
       )}
-    </details>
+    </aside>
   );
 }

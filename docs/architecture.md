@@ -29,7 +29,7 @@ flowchart TD
     MEMORY["(5) MEMORY — memory/<br/>ChromaDB: incidents, outcomes, negatives"]
     GOV["(6) GOVERNANCE — governance/<br/>risk-tier gate · suppression · audit · auto-resolve"]
     ACTION["(4) ACTION — action/<br/>rerun_job · quarantine_batch (reversible, sandboxed)"]
-    OUT["sentinel/routing/slack.py + sentinel/dashboard/app.py<br/>(approve / reject / modify + preview)"]
+    OUT["sentinel/routing/slack.py + sentinel/web/<br/>(approve / reject / modify + preview)"]
 
     INTENT --> OBS
     TX --> METRICS
@@ -77,12 +77,10 @@ flowchart LR
     W --> O
 ```
 
-## Pipeline data architecture (the live flow animation)
+## Pipeline data architecture (what the Pipeline page shows)
 
-The dashboard's **🔀 Pipeline Flow** tab animates this architecture: dense particles stream
-through the pipes, each stage glows by health, the two observability streams fan into the
-Detection engine, and an operational failure draws a dashed **caused‑by** link to the data
-error it produced.
+The web app's **Pipeline** page shows a run through these stages: each stage's health, what was found
+there, and, when a job failure broke the data after it, which stage it was **caused by**.
 
 ```mermaid
 flowchart LR
@@ -118,7 +116,7 @@ flowchart LR
 (red: the job failed/slowed/retried — OOM, timeout, compute, 429). The example shows the
 flagship case: `enriched` fails (🔴) → `fraud_scoring_features` data collapses (🟠), linked by
 the **caused‑by** arc. Drive it live with `python scripts/seed_demo.py` then
-`sentinel dashboard`.
+`sentinel web`.
 
 ## Your pipeline → Sentinel (plain Python, dbt, Airflow)
 
@@ -136,7 +134,7 @@ flowchart LR
     AO -->|"tasks = jobs"| OBS
     AO -->|"dbt task finished in this try"| AD
     OBS --> STORE[("Sentinel's store<br/>DuckDB")]
-    DASH["dashboard: approve re-run"] -->|"kind = airflow:<br/>clearTaskInstances"| API
+    DASH["web app: approve re-run"] -->|"kind = airflow:<br/>clearTaskInstances"| API
 ```
 
 ### Who owns what
@@ -157,7 +155,7 @@ Each rule has one owner, so no two places can disagree about it.
 | Rows kept | the caller (`keep_rows`) | Off by default; only kept rows can be quarantined. |
 | Re-run | the run's `source.kind` | `demo` rebuilds a PaySim day; `airflow` clears a task in that DAG run; anything else: unavailable, with the reason shown. |
 | dbt results | the dbt adapter | Stale (nothing read, the build recorded as failed) if its `invocation_id` is stored for another period, it is older than `not_before`, or the Airflow dbt task didn't finish in this try. Only models that built are read. |
-| Store access | `SentinelStore.open` | One writer at a time. The dashboard opens the store only while a page loads; writers wait for it. |
+| Store access | `SentinelStore.open` | One writer at a time. The web app opens the store only while a request runs; writers wait for it. |
 
 ## Fidelity at a glance
 

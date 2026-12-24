@@ -1,7 +1,7 @@
 """rerun_job handlers, chosen by where a run came from (``runs.source.kind``).
 
 ``demo`` regenerates a PaySim day; ``airflow`` clears the failed task in the run's DAG run, so
-Airflow runs it again. Runs from anywhere else are re-run where they came from; the dashboard
+Airflow runs it again. Runs from anywhere else are re-run where they came from; the web app
 shows why the button is unavailable.
 """
 

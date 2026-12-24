@@ -47,7 +47,7 @@ AI reports are optional. Without a key, incidents are still found, rated and rou
 
 ## 5. Look at the incidents
 
-Open `sentinel web` (or `sentinel dashboard`) every day or two. For each incident, note whether it was real, and whether the suggested cause was right.
+Open `sentinel web` every day or two. For each incident, note whether it was real, and whether the suggested cause was right.
 
 ## 6. Tell us how it went
 

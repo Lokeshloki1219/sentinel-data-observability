@@ -5,7 +5,6 @@ import { lastSeen } from "../lastSeen";
 import { useTitle } from "../shell/Shell";
 import type { Dataset, ShellContext } from "../shell/Shell";
 import { ago, clock, formatTime } from "../time";
-import { ContractPanel } from "./ContractPanel";
 
 type Row = {
   id: string; short_id: string; dataset: string; severity: string; stage: string; status: string;
@@ -21,7 +20,7 @@ type Reply = {
   kept?: Row | null; // the selected incident, when it is no longer in this view
 };
 
-const VIEWS = [["attention", "Needs attention"], ["confirming", "Confirming"], ["snoozed", "Snoozed"], ["closed", "Closed"]] as const;
+const VIEWS = [["attention", "Attention"], ["confirming", "Confirming"], ["snoozed", "Snoozed"], ["closed", "Closed"], ["all", "All"]] as const;
 export const STATUS: Record<string, string> = {
   open: "Open", awaiting_approval: "Awaiting approval", acted: "Fixed, confirming", resolved: "Resolved",
   suppressed: "Suppressed", acknowledged_manual: "Fixed by hand", snoozed: "Snoozed", rejected: "Rejected",
@@ -93,6 +92,7 @@ export function Incidents() {
   const dataset = params.get("dataset") ?? "";
   const view = VIEWS.some(([v]) => v === params.get("view")) ? params.get("view")! : "attention";
   const q = params.get("q") ?? "";
+  const severity = params.get("severity") ?? "";
   useTitle(id ? null : "Incidents");
 
   const baseline = useBaseline();
@@ -105,7 +105,7 @@ export function Incidents() {
   rowsRef.current = rows;
   const appliedFor = useRef("");
   const listRef = useRef<HTMLUListElement>(null);
-  const queryKey = `${dataset}|${view}|${q}`;
+  const queryKey = `${dataset}|${view}|${severity}|${q}`;
 
   useEffect(() => {
     // a new question: nothing from the old one stays on screen while this one is asked
@@ -119,6 +119,7 @@ export function Incidents() {
     let live = true;
     const query = new URLSearchParams({ view });
     if (dataset) query.set("dataset", dataset);
+    if (severity) query.set("severity", severity);
     if (q) query.set("q", q);
     if (id && appliedFor.current === queryKey) query.set("keep", id); // a refresh: the selected row stays on screen
     api<Reply>(`/api/incidents?${query}`).then((r) => {
@@ -209,6 +210,7 @@ export function Incidents() {
 
   function empty() {
     if (q) return <p>{`Nothing matches “${q}”.`}</p>;
+    if (severity) return <p>{`No incidents of ${(SEVERITY[severity] ?? severity).toLowerCase()} severity in this view.`}</p>;
     if (view === "confirming") return <p>No fixes are waiting on clean runs.</p>;
     if (view === "snoozed") return <p>No incidents are snoozed.</p>;
     if (view === "closed") return <p>No closed incidents yet.</p>;
@@ -216,13 +218,14 @@ export function Incidents() {
       return (
         <>
           <p>No runs observed yet.</p>
-          <p>
+          <p className="list-howto">
             Record one by calling <code>observe_run</code> from your pipeline, or run{" "}
             <code>sentinel observe-dbt</code> after a dbt build.
           </p>
         </>
       );
     }
+    if (view === "all") return <p>No incidents yet.</p>;
     if (!run) return null; // the datasets are still on their way
     const at = new Date(run.last_run_at);
     return <p title={formatTime(run.last_run_at).title}>{`No open incidents. Last run: ${run.dataset}, ${clock(at)}, ${ago(run.last_run_at)}.`}</p>;
@@ -241,24 +244,27 @@ export function Incidents() {
             </button>
           ))}
         </div>
+        <select className="input" aria-label="Severity" value={severity} onChange={(e) => change("severity", e.target.value)}>
+          <option value="">Any severity</option>
+          {Object.entries(SEVERITY).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        </select>
         <input
           type="search" className="input" aria-label="Search incidents" placeholder="Search by stage, metric, run or id"
           value={text} onChange={(e) => type(e.target.value)}
         />
       </div>
       {h && (
-        <div role="group" aria-label="Figures"><dl className="figures">
-          <div><dt>Needs attention</dt><dd className="num">{h.needs_attention}</dd></div>
-          <div><dt>Critical</dt><dd className="num">{h.critical}</dd></div>
-          <div><dt>Confirming</dt><dd className="num">{h.confirming}</dd></div>
-          <div><dt>Runs</dt><dd className="num">{h.runs}</dd></div>
-          <div><dt>Audit</dt><dd>{h.audit_intact ? "Intact" : "Broken"}</dd></div>
-        </dl></div>
+        <p className="figures" aria-label="Figures">
+          {`${h.needs_attention} ${h.needs_attention === 1 ? "needs" : "need"} attention, ${h.critical} critical, ${h.confirming} confirming, across ${h.runs} ${h.runs === 1 ? "run" : "runs"}. `}
+          {h.audit_intact ? "Audit chain intact." : <strong className="figure-bad">Audit chain broken.</strong>}
+        </p>
       )}
       {reply && reply.elsewhere > 0 && <p className="hint">{reply.elsewhere} need attention in other datasets.</p>}
-      {dataset && <ContractPanel dataset={dataset} changes={changes} />}
       {reply && view === "closed" && reply.truncated && (
         <p className="hint">Showing the newest 500 closed incidents. Search by id finds older ones.</p>
+      )}
+      {reply && view === "all" && reply.truncated && (
+        <p className="hint">Showing the newest 500 incidents and every open one. Search by id finds older ones.</p>
       )}
       {rows !== null && (
         <div className="list-count">

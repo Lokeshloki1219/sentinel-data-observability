@@ -11,7 +11,7 @@ or a ``postgresql://`` URL (several processes and machines at once). The SQL is 
 for both; ``?`` placeholders become ``%s`` on Postgres.
 
 All SQL goes through :meth:`SentinelStore._execute`, which holds a re-entrant
-lock: one connection is shared by every Streamlit session thread, and DuckDB
+lock: one connection is shared by every web app thread, and DuckDB
 connections are not safe for concurrent use from several threads.
 """
 
@@ -175,11 +175,11 @@ class SentinelStore:
         try:
             return duckdb.connect(self.db_path, read_only=self.read_only)
         except duckdb.IOException as exc:
-            # DuckDB allows one writing process per file (e.g. the dashboard
+            # DuckDB allows one writing process per file (e.g. the web app
             # holds it while seed/eval scripts try to open it).
             raise StoreBusy(
                 f"Cannot open Sentinel DB '{self.db_path}'. If another process holds it, stop the "
-                f"dashboard or the running script first. {exc}"
+                f"web app or the running script first. {exc}"
             ) from exc
 
     @staticmethod
@@ -201,7 +201,7 @@ class SentinelStore:
 
     @contextmanager
     def released(self, wait_seconds: float = 5.0):
-        """Let go of a DuckDB file for the block (a slow LLM call), so the dashboard and other
+        """Let go of a DuckDB file for the block (a slow LLM call), so the web app and other
         processes can use it; reconnect after, waiting like ``open``. No-op for ``:memory:`` and Postgres."""
         if self._tx_depth:
             raise RuntimeError("cannot release the store inside a transaction")
@@ -341,7 +341,7 @@ class SentinelStore:
                 PRIMARY KEY (run_id, name)
             )
             """,
-            # The latest contract each dataset was observed with (resolution, dashboard).
+            # The latest contract each dataset was observed with (resolution, web app).
             "CREATE TABLE IF NOT EXISTS contracts (dataset VARCHAR PRIMARY KEY, data JSON NOT NULL)",
             # Every contract a run was observed with, by hash (runs.contract_id): the approval gate.
             "CREATE TABLE IF NOT EXISTS contract_versions (contract_id VARCHAR PRIMARY KEY, "
@@ -1130,7 +1130,7 @@ class SentinelStore:
         ``{"data": [...], "signals": [...], "kept": bool}``: what actions may target.
         """
         period_end = to_utc(period_end)
-        with self.transaction():  # checks and insert as one step (Streamlit threads share a store)
+        with self.transaction():  # checks and insert as one step (the web app's threads share a store)
             # A probe and a real delivery never share a token: neither may hide the other.
             # Asked first: a stored delivery replayed is a no-op even if its tables changed hands.
             if delivery_id is not None and self._fetchall(
@@ -1207,7 +1207,7 @@ class SentinelStore:
         return out
 
     def max_run_day(self, dataset: str) -> Optional[int]:
-        """The highest demo day recorded (``source.day``): the dashboard's next PaySim day follows it."""
+        """The highest demo day recorded (``source.day``): the web app's next PaySim day follows it."""
         rows = self._fetchall(
             "SELECT MAX(CAST(source->>'day' AS INTEGER)) FROM runs WHERE dataset = ?",
             [dataset])
@@ -1238,6 +1238,11 @@ class SentinelStore:
         """``{"data": [...], "signals": [...], "kept": bool}`` recorded for *run_id*, None if unknown."""
         rows = self._fetchall("SELECT stages FROM runs WHERE run_id = ?", [run_id])
         return json.loads(rows[0][0]) if rows and rows[0][0] else None
+
+    def run_row_counts(self, run_id: str) -> Dict[str, int]:
+        """Rows in each data stage of *run_id*."""
+        return {m.stage: m.row_count for (d,) in self._fetchall(
+            "SELECT data FROM run_metrics WHERE run_id = ?", [run_id]) for m in [RunMetrics.model_validate_json(d)]}
 
     def previous_run(self, run_id: str) -> Optional[str]:
         """The run whose open incidents a recurring symptom of *run_id* joins.

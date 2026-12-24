@@ -42,7 +42,7 @@ describe("Shell", () => {
     expect(href("Incidents")).toBe("/?dataset=sales%2Feu+daily");
     expect(href("Audit")).toBe("/audit?dataset=sales%2Feu+daily");
     expect(href("AI settings")).toBe("/settings/ai?dataset=sales%2Feu+daily");
-    expect(within(nav).getByRole("link", { name: "Health" })).toHaveAttribute("aria-current", "page");
+    expect(within(nav).getByRole("link", { name: "Data" })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: "Incidents" })).not.toHaveAttribute("aria-current");
   });
 
@@ -78,6 +78,7 @@ describe("Shell", () => {
   it("toggles the theme with a pressed button and remembers it", async () => {
     document.documentElement.dataset.theme = "light";
     renderAt("/");
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Account/ }));
     const toggle = screen.getByRole("button", { name: "Dark theme" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     await userEvent.setup().click(toggle);
@@ -99,7 +100,9 @@ describe("Shell", () => {
 
   it("signs out and goes to sign-in", async () => {
     renderAt("/");
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Sign out" }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^Account/ }));
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByTestId("where")).toHaveTextContent(/^\/sign-in$/);
   });
 
@@ -110,10 +113,10 @@ describe("Shell", () => {
     expect(screen.getByRole("link", { name: "Back to incidents" })).toHaveAttribute("href", "/?dataset=orders");
   });
 
-  it("renders a titled placeholder for each later page", () => {
+  it("titles each page", () => {
     renderAt("/flow?run=r1");
-    expect(screen.getByRole("heading", { level: 1, name: "Flow" })).toBeInTheDocument();
-    expect(document.title).toBe("Flow · Sentinel");
+    expect(screen.getByRole("heading", { level: 1, name: "Pipeline" })).toBeInTheDocument();
+    expect(document.title).toBe("Pipeline · Sentinel");
   });
 
   it("titles the inbox and gives it one h1 at any width", () => {

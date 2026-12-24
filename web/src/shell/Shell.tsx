@@ -22,8 +22,8 @@ export function useTitle(title: string | null) {
 
 const PAGES = [
   ["/", "Incidents"],
-  ["/health", "Health"],
-  ["/flow", "Flow"],
+  ["/health", "Data"],
+  ["/flow", "Pipeline"],
   ["/audit", "Audit"],
   ["/settings/ai", "AI settings"],
 ] as const;
@@ -44,11 +44,12 @@ export function Shell() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [changes, setChanges] = useState(0);
   const [menu, setMenu] = useState(false); // below 64rem the bar keeps the name and a Menu button; the rest opens under it
+  const [account, setAccount] = useState(false); // the theme and sign-out live in the account menu
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const refresh = () => setChanges((n) => n + 1);
   const { updatedAt, busy } = usePoll(refresh);
 
-  useEffect(() => setMenu(false), [pathname]);
+  useEffect(() => { setMenu(false); setAccount(false); }, [pathname]);
   useEffect(() => {
     api<Me>("/api/me").then(setMe, (e: ApiError) => setProblem(e.error));
   }, []);
@@ -61,7 +62,8 @@ export function Shell() {
     const next = new URLSearchParams(params);
     if (value) next.set("dataset", value);
     else next.delete("dataset");
-    next.delete("run"); // a run belongs to the dataset it came from
+    next.delete("run"); // a run and a step belong to the dataset they came from
+    next.delete("step");
     setParams(next);
   }
 
@@ -123,10 +125,15 @@ export function Shell() {
               ))}
             </ul>
           </nav>
-          <button type="button" className="button bar-end" aria-pressed={dark} onClick={toggleTheme}>Dark theme</button>
-          <div className="bar-user bar-end">
-            {me?.name && <span><span className="visually-hidden">Signed in as </span>{me.name}</span>}
-            <button type="button" className="button" onClick={signOut}>Sign out</button>
+          <div className="bar-user bar-end" onKeyDown={(e) => { if (e.key === "Escape") setAccount(false); }}>
+            <button type="button" className="bar-account" aria-expanded={account} aria-controls="account-menu" onClick={() => setAccount(!account)}>
+              <span className="avatar" aria-hidden="true">{(me?.name ?? "?").charAt(0).toUpperCase()}</span>
+              <span><span className="visually-hidden">Account: </span>{me?.name ?? "Account"}</span>
+            </button>
+            <div id="account-menu" className="account-menu" hidden={!account}>
+              <button type="button" className="button" aria-pressed={dark} onClick={toggleTheme}>Dark theme</button>
+              <button type="button" className="button" onClick={signOut}>Sign out</button>
+            </div>
           </div>
         </div>
       </header>

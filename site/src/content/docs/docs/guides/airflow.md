@@ -30,9 +30,9 @@ A retried or cleared task makes the next call a new attempt of the same period. 
 
 ## Connect to Airflow
 
-Set `AIRFLOW_API_URL`, `AIRFLOW_USERNAME` and `AIRFLOW_PASSWORD` for both the task and the dashboard. Sentinel reads task states through Airflow's REST API.
+Set `AIRFLOW_API_URL`, `AIRFLOW_USERNAME` and `AIRFLOW_PASSWORD` for both the task and the web app. Sentinel reads task states through Airflow's REST API.
 
-Approving a re-run in the dashboard clears a task in that DAG run, so Airflow runs it again. Sentinel picks the task in this order:
+Approving a re-run in the web app clears a task in that DAG run, so Airflow runs it again. Sentinel picks the task in this order:
 
 1. The earliest failed task.
 2. The incident's stage, if it is a task.
@@ -48,4 +48,4 @@ A full, runnable example with Docker, dbt and a fault you can approve away is in
 docker compose up -d --build     # first build downloads Airflow's image (~1-2 GB)
 ```
 
-Airflow opens at `http://localhost:8080` and Sentinel's dashboard at `http://localhost:8501`.
+Airflow opens at `http://localhost:8080` and Sentinel's web app at `http://localhost:8600`. The app prints its private link when it starts: `docker compose logs sentinel-web` shows it.

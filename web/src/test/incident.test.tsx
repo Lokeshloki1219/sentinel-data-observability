@@ -58,11 +58,18 @@ describe("Incident page", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
-  it("puts the decision strip under the chart", async () => {
+  it("puts the decision strip above the chart", async () => {
     renderAt(detail());
     const slot = await waitFor(() => { const s = pane().querySelector("[data-slot='decision']"); expect(s).not.toBeNull(); return s!; });
     expect(within(slot as HTMLElement).getByRole("region", { name: "Decision" })).toBeInTheDocument();
-    expect(slot.previousElementSibling).toBe(pane().querySelector(".chart-block"));
+    expect(slot.nextElementSibling).toBe(pane().querySelector(".chart-block"));
+  });
+
+  it("reads in the order an on-call person needs: cause, decision, evidence, checks, timeline", async () => {
+    renderAt(detail({ report: { ...REPORT, differential: [{ cause: "A filter drops rows", likelihood: "medium", signal: "raw kept its count", fix: "" }] } }));
+    await screen.findByRole("heading", { name: "Likely cause" });
+    const heads = [...pane().querySelectorAll("h2")].map((h) => h.textContent);
+    expect(heads.slice(0, 5)).toEqual(["Likely cause", "Decision", "Evidence", "What to check", "Timeline"]);
   });
 
   it("shows the cause, confidence and evidence when the report is present", async () => {
@@ -77,11 +84,46 @@ describe("Incident page", () => {
       differential: [{ cause: "A filter in the transform drops rows", likelihood: "medium", signal: "raw kept its count", fix: "Fix the filter" }],
       suggested_action: { type: "rerun_job", target: "load", rationale: "The export finished late" } } }));
     expect(await screen.findByText("Data source")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Possible causes" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What to check" })).toBeInTheDocument();
     expect(screen.getByText("A filter in the transform drops rows")).toBeInTheDocument();
     expect(screen.getByText(/raw kept its count/)).toBeInTheDocument();
     expect(screen.getByText(/Fix the filter/)).toBeInTheDocument();
     expect(screen.getByText(/The export finished late/)).toBeInTheDocument();
+  });
+
+  it("shows AI text as plain text, never as a live link or image", async () => {
+    const bad = "fine\n\n[click](http://evil.example) ![x](http://evil.example/p.png) <img src=x> <a href='http://evil.example'>a</a>";
+    renderAt(detail({ report: { ...REPORT, likely_root_cause: bad, evidence: [bad],
+      differential: [{ cause: bad, likelihood: "high", signal: bad, fix: bad }],
+      suggested_action: { type: "rerun_job", target: "load", rationale: bad } } }));
+    await within(pane()).findByRole("heading", { name: "What to check" });
+    expect(pane().textContent!.split("[click](http://evil.example)")).toHaveLength(7); // all six places show it as written
+    expect(pane().querySelectorAll("a[href*='evil'], img")).toHaveLength(0);
+  });
+
+  it("lists every signal with what was observed and expected, also those with no chart", async () => {
+    renderAt(detail({ anomalies: [
+      { anomaly_id: "a", metric: "columns", check_type: "schema", stage: "load", observed: ["id", "qty"], expected: ["id"], deviation: 1, severity_hint: "high", detected_at: "2026-12-04T06:01:00+00:00", metric_series: null },
+      { anomaly_id: "b", metric: "row_count", check_type: "volume", stage: "clean", observed: 1234, expected: { min: 5000, max: null }, deviation: 0.123456, severity_hint: "low", detected_at: "2026-12-04T06:01:00+00:00", metric_series: null },
+    ] }));
+    const [, first, second] = within(await screen.findByRole("region", { name: "Signals in this incident" })).getAllByRole("row");
+    expect(first).toHaveTextContent(/columns.*load.*Schema.*id, qty.*id.*1.*High/);
+    expect(second).toHaveTextContent(/row_count.*clean.*Volume.*1,234.*min: 5,000, max: none.*0\.1235.*Low/);
+  });
+
+  it("shows the run: period, attempt, Airflow links, jobs and the tests that did not pass", async () => {
+    renderAt(detail({ run: {
+      period_end: "2026-12-04T05:00:00+00:00", attempt: 2, superseded: true, source: "airflow", dbt_invocation_id: "inv-1",
+      links: [{ label: "Open DAG run in Airflow", url: "http://localhost:8080/dags/d/runs/a%3Ab" }],
+      jobs: [{ job: "dbt_build", status: "upstream_failed", started_at: "2026-12-04T05:01:00+00:00", duration_seconds: null, retries: 1 }],
+      checks_total: 5, checks_not_passing: [{ test: "unique_id", model: "orders", status: "fail", message: "3 rows" }],
+    } }));
+    const run = (await within(pane()).findByRole("heading", { name: "Run" })).closest("section")!;
+    expect(run).toHaveTextContent(/Attempt 2, replaced by a later one\. Recorded from airflow\. dbt build inv-1\./);
+    expect(within(run).getByRole("link", { name: /Open DAG run in Airflow/ })).toHaveAttribute("href", "http://localhost:8080/dags/d/runs/a%3Ab");
+    expect(within(run).getByRole("row", { name: /dbt_build/ })).toHaveTextContent(/Upstream failed.*1$/);
+    expect(within(run).getByRole("heading", { name: "Tests not passing (1 of 5)" })).toBeInTheDocument();
+    expect(within(run).getByRole("row", { name: /unique_id/ })).toHaveTextContent("orders");
   });
 
   it("shows the note written with a fix by hand in the timeline", async () => {
@@ -176,7 +218,7 @@ describe("Incident page", () => {
 
   it("charts the anomaly's metric", async () => {
     renderAt(detail());
-    expect(await screen.findByRole("img", { name: /row_count/ })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: /Row count/ })).toBeInTheDocument();
   });
 
   it("says Open, came back for an expired snooze", async () => {

@@ -197,7 +197,7 @@ def unreported(incident: Incident, store, k: Optional[int] = None) -> List[str]:
     """The incident's check and job symptoms with no result in the latest k later runs.
 
     Only a later result can confirm their recovery, so a renamed or removed check or job keeps
-    its incident open: the dashboard says so instead of leaving it waiting in silence.
+    its incident open: the web app says so instead of leaving it waiting in silence.
     """
     k = k or config.AUTO_RESOLVE_K
     latest = store.get_runs_after_run(incident.dataset, incident.run_id, incident.created_at, limit=k)

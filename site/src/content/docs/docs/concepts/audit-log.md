@@ -3,7 +3,7 @@ title: Audit log
 description: Every incident, decision and outcome is recorded in a hash chain.
 ---
 
-Sentinel records every incident, decision and outcome. Each entry stores the SHA-256 of the previous entry, so the entries form a chain. The dashboard's Audit tab verifies the chain.
+Sentinel records every incident, decision and outcome. Each entry stores the SHA-256 of the previous entry, so the entries form a chain. The web app's Audit page verifies the chain.
 
 ## What it records
 

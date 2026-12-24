@@ -1,6 +1,6 @@
 """One place that decides whether a human decision may go ahead.
 
-The Streamlit dashboard and the web API both call these functions, so they apply the same checks
+The web API and anything else that decides call these functions, so they apply the same checks
 under the same lock. Each of approve, decide and undo runs under :data:`DECISION_LOCK`, re-reads the
 stored incident, and refuses a caller whose view is out of date: two people approving at once run
 the action once (an Airflow clear can't be taken back).
@@ -29,10 +29,10 @@ from sentinel.schemas import ActionType, DecisionType, GateType, Incident, Incid
 
 logger = logging.getLogger(__name__)
 
-# One process, one lock: shared by every dashboard and API thread in it.
+# One process, one lock: shared by every API thread in it.
 DECISION_LOCK = threading.Lock()
 
-# Where the dashboard offers reject and snooze (an acted incident gets only Undo once its fix has run).
+# Where the web app offers reject and snooze (an acted incident gets only Undo once its fix has run).
 REJECTABLE = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.snoozed,
               IncidentStatus.report_invalid}
 

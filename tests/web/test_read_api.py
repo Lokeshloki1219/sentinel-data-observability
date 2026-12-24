@@ -39,6 +39,8 @@ from sentinel.schemas import (
     SuggestedAction,
 )
 from sentinel.web.storeaccess import STORE_LOCK
+from tests.test_airflow import BEFORE_BUILD, DAY_END, DBT, _Airflow, _ti, warehouse  # noqa: F401
+from tests.test_airflow import _observe as _airflow_observe
 from tests.test_store_open import _hold
 
 UTC = timezone.utc
@@ -164,6 +166,79 @@ def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     assert body["probe"] is False
     assert body["terms"] == {"clean_runs": 3, "snooze_hours": 24, "mute_days": 30, "mute_margin": 1.5}
     assert app_client.get("/api/incidents/nope").status_code == 404
+
+
+def test_options_for_another_stage_of_the_run(app_client, seeded):
+    inc, _ = seeded
+    url = f"/api/incidents/{inc.incident_id}/options"
+    other = next(t for t in app_client.get(f"/api/incidents/{inc.incident_id}").json()["targets"] if t != inc.stage)
+    found = app_client.get(url, params={"target": other}).json()
+    assert {o["target"] for o in found} == {other}
+    assert "gate" in next(o for o in found if o["action"] == "rerun_job")
+    refused = app_client.get(url, params={"target": "not_a_stage"}).json()
+    assert refused and all("refused" in o for o in refused)
+    assert app_client.get("/api/incidents/nope/options", params={"target": other}).status_code == 404
+
+
+def test_an_open_incident_older_than_the_newest_500_is_still_listed(app_client, store_url):
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    with _Store(store_url) as store, store.transaction():
+        for n in range(502):
+            store.save_incident(Incident(incident_id=f"i{n}", created_at=t0 + timedelta(minutes=n), dataset="d",
+                                         stage="s", run_id="r", status="resolved" if n else "open"))
+    for view in ("attention", "all"):
+        body = app_client.get("/api/incidents", params={"view": view}).json()
+        assert body["rows"][0]["id"] == "i0" and body["header"]["needs_attention"] == 1
+    assert body["truncated"] is True and len(body["rows"]) == 501
+
+
+def test_an_airflow_run_shows_its_jobs_failed_tests_and_links(app_client, store_url, tmp_path, warehouse,  # noqa: F811
+                                                              monkeypatch):
+    """A dbt build with a failing test, then a re-run whose fetch failed, so dbt never ran."""
+    monkeypatch.setenv("AIRFLOW_UI_URL", "http://localhost:8080")
+    early = "2026-12-01T05:00:00+00:00"
+    with _Store(store_url) as store:
+        store.record_run("t1", "transactions", DAY_END, source={"kind": "demo", "day": 0})
+        built = _Airflow(_ti("fetch_311_day", "success", start=early), _ti("dbt_build", "failed", start=BEFORE_BUILD))
+        _airflow_observe(store, built, DBT / "fail", warehouse)
+        failed = _Airflow(_ti("fetch_311_day", "failed", try_number=2, start=early),
+                          _ti("dbt_build", "upstream_failed", try_number=2, start=None))
+        _airflow_observe(store, failed, DBT / "fail", tmp_path / "not_read.duckdb")
+        first = next(i for i in store.list_incidents(10) if store.get_check_results(i.run_id))
+        assert views.flow_order(store, store.list_runs("nyc311_dbt")[0]) == ["fetch_311_day", "dbt_build"]
+    assert app_client.get("/api/datasets").json()[0]["dataset"] == "nyc311_dbt"  # the newest run's dataset
+    runs = app_client.get("/api/runs", params={"dataset": "nyc311_dbt"}).json()
+    assert [r["attempt"] for r in runs] == [2, 1]  # the failed fetch is listed
+    run = app_client.get(f"/api/incidents/{first.incident_id}").json()["run"]
+    assert run["source"] == "airflow" and {j["job"] for j in run["jobs"]} >= {"fetch_311_day", "dbt_build"}
+    assert "unique_stg_requests_unique_key" in {c["test"] for c in run["checks_not_passing"]}
+    assert run["links"][0]["url"].startswith("http://localhost:8080/dags/")
+
+
+def test_airflow_links_are_encoded_and_point_at_the_stages_task():
+    run = {"source": {"kind": "airflow", "dag_id": "nyc311", "dag_run_id": "scheduled__2026-12-09T05:00:00+00:00",
+                      "dbt_task_id": "dbt_build", "tasks": ["dbt_build", "fetch_311_day"]}}
+    links = views.airflow_links(run, "stg_requests", {"stg_requests", "dbt_build"}, "http://localhost:8080/")
+    assert links == [
+        ("Open DAG run in Airflow",
+         "http://localhost:8080/dags/nyc311/runs/scheduled__2026-12-09T05%3A00%3A00%2B00%3A00"),
+        ("Open task dbt_build",
+         "http://localhost:8080/dags/nyc311/runs/scheduled__2026-12-09T05%3A00%3A00%2B00%3A00/tasks/dbt_build")]
+    assert views.airflow_links({"source": {"kind": "demo"}}, "x", set(), "http://a") == []
+    old = {"source": {k: v for k, v in run["source"].items() if k != "tasks"}}  # recorded before task ids were kept
+    labels = [label for label, _ in views.airflow_links(old, "stg_requests", set(), "http://a")]
+    assert labels == ["Open DAG run in Airflow"]
+
+
+def test_a_store_that_cannot_open_is_an_error_not_busy(make_client, caplog):
+    """Only a store in use answers "busy"; a wrong address or password must not look like one."""
+    pytest.importorskip("psycopg")
+    from fastapi.testclient import TestClient
+    client = make_client(db_url="postgresql://u:Secret1@127.0.0.1:1/sentinel?connect_timeout=2")  # nothing listens
+    client.cookies.set(client.app.state.cookie_name, client.app.state.accounts.new_session(None, "link"))
+    quiet = TestClient(client.app, base_url="http://localhost", cookies=client.cookies, raise_server_exceptions=False)
+    answer = quiet.get("/api/incidents")
+    assert answer.status_code == 500 and "busy" not in answer.text and "Secret1" not in answer.text + caplog.text
 
 
 def test_missing_contract_shows_missing_and_asks_phrase(app_client, store_url):

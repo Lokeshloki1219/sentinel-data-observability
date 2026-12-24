@@ -4,13 +4,12 @@ Sentinel — Demo Seeder.
 Populates the **live** warehouse (``config.DB_URL``) and vector memory
 (``config.CHROMA_DIR``) by running a stretch of clean pipeline runs followed by
 the labelled fault scenarios through the real control loop
-(:func:`sentinel.orchestrator.process_run`).  After running this, launch the dashboard:
+(:func:`sentinel.orchestrator.process_run`).  After running this, launch the web app:
 
     python scripts/seed_demo.py
-    sentinel dashboard
+    sentinel web
 
-The Health Timeline, Incident feed (with Approve/Reject/Modify + preview), and
-Audit Log will all be populated.
+The Incidents, Data, Pipeline and Audit pages will all be populated.
 
 No API key is required by default (incidents carry a rules-only severity).  Pass
 ``--use-llm`` to generate full LLM root-cause reports (needs ``ANTHROPIC_API_KEY``)
@@ -43,7 +42,7 @@ logger = logging.getLogger("seed_demo")
 
 
 def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -> None:
-    """Run clean + fault cycles into the live store so the dashboard has data."""
+    """Run clean + fault cycles into the live store so the web app has data."""
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
 
     if fresh:
@@ -87,13 +86,13 @@ def seed(num_clean_runs: int = 12, use_llm: bool = False, fresh: bool = False) -
         logger.info("  %-18s -> %d incident(s)", fault_spec.fault_type, len(incidents))
 
     logger.info(
-        "Done. Seeded %d incidents into %s. Launch:  sentinel dashboard",
+        "Done. Seeded %d incidents into %s. Launch:  sentinel web",
         incident_total, display_db(config.DB_URL),
     )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Seed the live Sentinel DB for the dashboard.")
+    parser = argparse.ArgumentParser(description="Seed the live Sentinel DB for the web app.")
     parser.add_argument("--clean-runs", type=int, default=12)
     parser.add_argument("--use-llm", action="store_true", help="Generate LLM reports (needs ANTHROPIC_API_KEY).")
     parser.add_argument("--fresh", action="store_true", help="Wipe the live DB/memory before seeding.")
