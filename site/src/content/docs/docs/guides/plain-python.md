@@ -44,6 +44,8 @@ Then open `sentinel web` to see the incidents and approve or reject the suggeste
 
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
+When a job fails, pass its error text as `OperationalSignals(..., status=JobStatus.failed, error_message=str(error))`. The AI report then works from the real reason. The text goes to [your AI provider](/sentinel-data-observability/docs/guides/ai-providers/#what-the-ai-gets).
+
 ## Slack alerts
 
 Set `SLACK_WEBHOOK_URL` in the environment or `.env`, and `observe_run` posts every new high or critical incident to that channel. Pass `slack_webhook=""` to keep one call quiet.

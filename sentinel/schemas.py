@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, model_serializer, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 
 class _Model(BaseModel):
@@ -332,6 +333,22 @@ class RunMetrics(_Model):
 
 # ── 7.3  OperationalSignals ───────────────────────────────────────────────
 
+# shortcut: the usual ways to write a password, not all of them; a secret scanner if one slips through.
+_SECRETS = [re.compile(p, re.IGNORECASE) for p in (
+    r"""(://[^:/@\s"']*:)(?!\d+/)[^\s"'/]*(?=@)""",  # in a URL; not a port
+    r"\b(bearer\s+)[\w.~+/=-]{8,}",
+    # password=x, "password": "x y", Pwd={x}, x-api-key: x. A bare "token: ..." is a parser's message.
+    r"""((?:password|passwd|pwd|secret|token|(?:api|access|account)[_-]?key|authorization)[\w-]{0,30}"""
+    r"""(?:["']?\s*(?:=|%3d)|["']\s*:|(?<!token):)\s*(?:(?:bearer|basic)\s+)?)"""
+    r"""(?!\*\*\*)(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s&;,)]+)""",
+)]
+
+
+def _ends(text: str, size: int) -> str:
+    """*text*, or its two ends when it is longer than *size*."""
+    return text if len(text) <= size else f"{text[:size // 2]} … {text[-size // 2:]}"
+
+
 class OperationalSignals(_Model):
     run_id: str = ""  # observe_run sets it
     job_name: str
@@ -342,6 +359,19 @@ class OperationalSignals(_Model):
     retries: int = 0
     exit_code: Optional[int] = None
     upstream_jobs: List[str] = Field(default_factory=list)
+    error_message: str = ""  # why it failed; stored and sent to the AI, so kept short and without passwords
+
+    @field_validator("error_message", mode="before")
+    @classmethod
+    def _short_and_without_passwords(cls, text: object) -> str:
+        # The database takes neither NUL nor half a character (a file name that isn't UTF-8).
+        text = str(text or "").replace("\x00", "").encode("utf-8", "replace").decode()
+        # Hidden before the cut to 500: half a password would no longer look like one. The first cut
+        # only bounds the work.
+        text = _ends(text, 10_000)
+        for secret in _SECRETS:
+            text = secret.sub(r"\1***", text)
+        return _ends(text, 500)
 
 
 class ExternalCheck(_Model):
@@ -396,6 +426,8 @@ class ReasoningContext(_Model):
     operational_history: List[OperationalSignals] = Field(default_factory=list)
     # This run's row count at every stage, upstream first (where a problem starts, without job order).
     stage_rows: Dict[str, int] = Field(default_factory=dict)
+    # Each affected column's summary at every stage that has it, upstream first ("raw: … → mart: …").
+    columns_by_stage: Dict[str, str] = Field(default_factory=dict)
 
 
 # ── 7.6  ReasoningOutput ─────────────────────────────────────────────────
