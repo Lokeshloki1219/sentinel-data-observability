@@ -319,7 +319,7 @@ def main(argv=None) -> int:
 def run_kwargs(llm: bool, error) -> dict:
     """The demo's layers for :func:`process_run`: memory of past incidents, Slack, and with *llm*
     the LLM report. *error* reports an --llm that can't work (argparse's ``ap.error``)."""
-    # Memory follows the DB file (config.CHROMA_DIR), shared with the dashboard's decisions.
+    # Memory follows the DB file (config.CHROMA_DIR), shared with the web app's decisions.
     from sentinel.memory.store import MemoryStore
     try:
         memory = MemoryStore(str(config.CHROMA_DIR))

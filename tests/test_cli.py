@@ -1,4 +1,4 @@
-"""The ``sentinel`` command: dispatch, the dashboard launch and its install hint."""
+"""The ``sentinel`` command: dispatch, install hints and the README's example."""
 
 import sys
 from pathlib import Path
@@ -15,32 +15,9 @@ def test_try_hands_its_arguments_to_the_sample_runner(capsys):
     assert "usage: sentinel try" in capsys.readouterr().out
 
 
-def test_dashboard_runs_the_packaged_app_with_its_theme_and_extra_options(monkeypatch):
-    calls = []
-
-    def call(cmd):
-        calls.append(cmd)
-        return 0
-
-    monkeypatch.setattr(cli.subprocess, "call", call)
-    assert cli.main(["dashboard", "--server.port=9999"]) == 0
-    (cmd,) = calls
-    assert cmd[:4] == [sys.executable, "-m", "streamlit", "run"]
-    assert Path(cmd[4]) == Path(cli.__file__).resolve().parent / "dashboard" / "app.py" and Path(cmd[4]).is_file()
-    assert "--theme.base=dark" in cmd and cmd[-1] == "--server.port=9999"
-    assert "--server.address=localhost" in cmd  # it can approve actions: not open to the network by default
-
-
-def test_every_theme_setting_is_a_streamlit_option():
-    from streamlit import config as streamlit_config
-    streamlit_config.get_option("theme.base")  # loads the option table
-    assert set(cli.THEME) <= set(streamlit_config._config_options)
-
-
-def test_dashboard_without_streamlit_names_the_extra(monkeypatch, capsys):
-    monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: None)
-    assert cli.main(["dashboard"]) == 1
-    assert "pip install 'sentinel-observability[dashboard]'" in capsys.readouterr().err
+def test_dashboard_points_to_the_web_app(capsys):
+    assert cli.main(["dashboard", "--server.port=9999"]) == 1  # options from an old script don't hide the message
+    assert "sentinel web" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("argv, code", [(["--help"], 0), ([], 2), (["serve"], 2)])
@@ -106,3 +83,4 @@ def test_all_extra_includes_the_web_app():
     pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     extras = tomllib.loads(pyproject)["project"]["optional-dependencies"]
     assert "web" in extras["all"][0].split("[")[1].rstrip("]").split(",")
+    assert extras["dashboard"] == ["sentinel-observability[web]"]  # old install lines still work

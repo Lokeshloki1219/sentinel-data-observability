@@ -7,6 +7,8 @@ description: What changed in each Sentinel release.
 
 **Changes to know before you upgrade**
 
+- The Streamlit dashboard is gone; the web app replaces it. `sentinel dashboard` now only says to run `sentinel web`. The `dashboard` extra still installs and gives you the web app. `SENTINEL_DASHBOARD_PASSWORD` does nothing any more: `sentinel web` opens with a private link, or with an account for each person.
+- The Docker example serves the web app at `http://localhost:8600` instead of the dashboard on port 8501. Its README says how to get in.
 - A contract file with a setting Sentinel doesn't know, such as `expected_range` for `expected_ranges`, is refused, and the error names it. Before, it was ignored without a word, and its check never ran.
 - `observe_run` posts high and critical incidents to Slack when `SLACK_WEBHOOK_URL` is set, as the settings page says. Before, it needed `slack_webhook=`. Pass `slack_webhook=""` to post nothing.
 
@@ -22,9 +24,15 @@ description: What changed in each Sentinel release.
 - A Slack alert without an AI report says what broke. Texts longer than Slack allows are cut, instead of Slack refusing the alert.
 - Two columns with the same name give an error that names them.
 - Wrong passwords sent at the same time no longer skip the web app's sign-in wait: one try at a time for each name and address. Expired sign-ins are deleted.
-- The Streamlit dashboard lists open incidents older than the newest 500.
-- `sentinel observe-dbt` lets go of the DuckDB store while it reads the warehouse, so the dashboard stays usable.
+- `sentinel observe-dbt` lets go of the DuckDB store while it reads the warehouse, so the web app stays usable.
 - A run no longer re-checks the open incidents of every other dataset.
+
+**New**
+
+- The web app's incident page shows the run: its period and attempt, links to Airflow, its jobs, and the dbt tests that did not pass.
+- The incident page lists every signal with what was observed and expected, also those with no chart.
+- A fix can be approved on another stage or job of the run, not only the incident's own.
+- The incident list has a severity filter and an All view.
 
 ## v0.1.3
 

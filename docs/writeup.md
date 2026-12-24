@@ -75,7 +75,7 @@ See [architecture.md](architecture.md) for the diagram.
 6. **Persist + Audit** — create the `Incident`, write `incident_created` /
    `report_generated` audit entries.
 7. **Gate + Route** — `evaluate_gate` maps risk tier × criticality to a gate; high/critical
-   incidents route to Slack; everything surfaces in the dashboard with an action preview.
+   incidents route to Slack; everything surfaces in the web app with an action preview.
 8. **Auto-resolve** — subsequent runs are watched; if the offending metric returns to
    baseline within `AUTO_RESOLVE_K` (3) runs, the incident is closed with an `Outcome` and
    a `MemoryRecord` is written.
@@ -169,8 +169,8 @@ Naming these is deliberate — they are exactly what a reviewer probes:
 The differentiator is **correlation**: when a pipeline error causes a downstream data fault,
 both are flagged in one incident, and the LLM is asked to name the cause (`upstream_job` /
 `infrastructure`). It labels this correctly only some of the time; see the eval above. The
-dashboard's **🔀 Pipeline Flow** tab animates this live — a batch streams through the stages,
-the broken stage glows (🟠 data / 🔴 pipeline), and a dashed "caused-by" arc links the two.
+web app's **Pipeline** page shows this for each run: the broken stage, whether it was a data or a
+pipeline error, and which stage it was caused by.
 
 ### Extensions beyond the normative spec (Section 7)
 
@@ -233,7 +233,7 @@ drift) per stage.
   it is a new attempt; a reschedule sensor's pokes don't, so they aren't. The cost: a re-run
   Sentinel asked for also shows as one retry of the cleared task.
 - **DuckDB for Sentinel's own results.** One file, no server, which suits one pipeline. DuckDB
-  allows one writing process at a time, so the dashboard opens the store only while a page loads
+  allows one writing process at a time, so the web app opens the store only while a request runs
   and writers wait a few seconds for it. Many pipelines writing at once need a server database;
   Postgres is the planned next store, and nothing above the store changes for it.
 - **Whole model tables in pandas.** The dbt adapter reads each model's table into the same
@@ -260,8 +260,8 @@ drift) per stage.
 - Every state transition is an append-only `AuditEntry`.
 - Re-run end-to-end:
   ```bash
-  python scripts/seed_demo.py            # populate the live dashboard DB
-  sentinel dashboard         # health, incidents, approve/reject/modify
+  python scripts/seed_demo.py            # populate the live DB
+  sentinel web                           # health, incidents, approve/reject/modify
   python -m evaluation.run_experiments   # detection F1 + FP trend (no key needed)
   pytest -q                              # unit + integration tests
   ```

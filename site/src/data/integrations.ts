@@ -24,7 +24,7 @@ incidents = observe_run(
     signals=job_signals,           # duration, retries, exit code
     checks=my_test_results,        # your own tests, e.g. dbt
 )`,
-    note: "Then open the dashboard to approve or reject what it suggests.",
+    note: "Then open the web app to approve or reject what it suggests.",
     link: { href: `${base}docs/guides/plain-python/`, text: "The Python guide", after: " has the full example." },
     copy: "Copy code",
   },

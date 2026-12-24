@@ -34,8 +34,8 @@ and the [design write-up](docs/writeup.md).
 > The last scene is real NYC 311 data, where Sentinel flagged Hurricane Ida.
 > [Sharper MP4](docs/demo.mp4)._
 >
-> _Try it with `python scripts/seed_demo.py --fresh` → `sentinel dashboard`; the
-> **🔀 Pipeline Flow** tab animates each run live._
+> _Try it with `python scripts/seed_demo.py --fresh` → `sentinel web`; the
+> **Pipeline** page shows each run stage by stage._
 
 ## Architecture — six layers
 
@@ -56,12 +56,11 @@ Each run goes round this loop once. The highlight shows where the run is; it sto
 
 `sentinel/orchestrator.py` wires these into the full control loop (Spec §10).
 
-## Live pipeline-flow animation
+## The pipeline, stage by stage
 
-The dashboard's **🔀 Pipeline Flow** tab renders the real data architecture as a live animated
-canvas: a batch streams through the stages, the broken stage glows, and the two error classes
-are colour‑coded with the cross‑signal correlation drawn in. Click **▶ Run a batch** (optionally
-injecting any fault) to watch detection happen in‑flight.
+The web app's **Pipeline** page shows each run stage by stage: which stage broke, whether it was a
+data error or a pipeline error, and which stage caused it. On the demo dataset, click
+**Run a batch** (optionally injecting any fault) to watch Sentinel find it.
 
 ```mermaid
 flowchart LR
@@ -96,11 +95,17 @@ pip install -e ".[dev]"     # add ",viz" to regenerate the charts
 # 2. (optional) configure — only needed for LLM reports / Slack
 copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
 
-# 3. Seed the live dashboard DB (no API key needed)
+# 3. Build the web app's screens (Node 22 or newer; a pip install from PyPI has them already)
+cd web
+npm ci
+npm run build
+cd ..
+
+# 4. Seed the live DB (no API key needed)
 python scripts/seed_demo.py --fresh
 
-# 4. Launch the dashboard
-sentinel dashboard
+# 5. Launch the web app
+sentinel web
 ```
 
 Install it into your own project, then try it on a public sample (needs internet access):
@@ -150,11 +155,11 @@ for incident in incidents:
     print(incident.stage, [a.metric for a in incident.anomalies])
 ```
 
-Then open `sentinel dashboard` to see the incidents and approve or reject the suggested actions.
+Then open `sentinel web` to see the incidents and approve or reject the suggested actions.
 
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
-`sentinel web` is the browser app, with accounts. Its screens come built into the PyPI release. For a git install, run
+`sentinel web` opens with a private link, or with accounts for a team. Its screens come built into the PyPI release. For a git install, run
 `npm ci && npm run build` in `web/` first, then `pip install -e ".[web]"`.
 
 dbt, Airflow, Postgres, other LLM providers, every setting and the limits are in the
@@ -350,9 +355,9 @@ Known limits:
 - **Older DB files** are upgraded in place the first time this version opens them (times become
   UTC moments; each run gets its period and attempt). Older branches can still read and write
   an upgraded file. Copy `data/` first if you want to keep the old format.
-- **Dashboard:** Re-run works for the demo pipeline (it regenerates PaySim data) and for Airflow
-  DAG runs (it clears a task); other runs show it greyed out with the reason. Real days of the
-  samples are re-processed with `sentinel try`. The health page shows the demo data only.
+- **Web app:** Re-run works for the demo pipeline (it regenerates PaySim data) and for Airflow
+  DAG runs (it clears a task); other runs say why it isn't offered. Real days of the
+  samples are re-processed with `sentinel try`.
 - **Wikimedia reconnects:** after a dropped connection the stream resumes from the last event id
   and replays what was missed. Replays are de-duplicated, but they all land in one window, so
   that window is larger than normal.

@@ -343,7 +343,7 @@ def test_a_stale_undo_does_not_reopen_a_resolved_incident():
     s = _store_with_rows()
     ex = ActionExecutor(s)
     execute_approved_action(s.get_incident("i"), ActionType.quarantine_batch, "raw_transactions", ex, s, "ann")
-    stale = s.get_incident("i")  # the dashboard's copy, still `acted`
+    stale = s.get_incident("i")  # the web app's copy, still `acted`
     resolved = s.get_incident("i")
     resolved.status = IncidentStatus.resolved  # auto-resolution ran meanwhile
     s.update_incident(resolved)

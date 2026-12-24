@@ -109,7 +109,7 @@ PIPELINE run ──▶ OBSERVABILITY
 | LLM | Anthropic Claude API, model `claude-sonnet-4-6` | JSON-only structured output. |
 | Embeddings + vector store | any embedding model + Chroma / FAISS / pgvector | For Memory retrieval. |
 | Records / audit store | SQLite or Postgres | |
-| Dashboard | Streamlit | Approve/Reject/Modify UI. |
+| Web app | React + FastAPI | Approve/Reject/Modify UI. |
 | Routing | Slack incoming webhook / SMTP | |
 | Tooling | git, uv/poetry, ruff, pytest | |
 
@@ -321,7 +321,7 @@ Each component lists **Inputs → Outputs** and key responsibilities. Module pat
 - **governance/resolution.py** — Auto-resolution detector: watches subsequent runs; sets `Outcome.fix_worked` if the metric returns to baseline within K runs.
 - **governance/audit.py** — Appends `AuditEntry`; writes outcomes back to Memory.
 - **routing/slack.py** — Sends incident reports for high/critical severity.
-- **dashboard/app.py** — Streamlit UI: health timeline, metric charts with anomaly markers, incident feed, and Approve/Reject(reason)/Modify controls with action preview.
+- **web/** — the web app (FastAPI, with React screens): health timeline, metric charts with anomaly markers, incident feed, and Approve/Reject(reason)/Modify controls with action preview.
 
 ---
 
@@ -474,7 +474,7 @@ sentinel/
 │   └── audit.py
 │
 ├── routing/slack.py
-├── dashboard/app.py             # Streamlit (approve/reject/modify + preview)
+├── web/                         # FastAPI; screens in /web (approve/reject/modify + preview)
 ├── evaluation/
 │   ├── run_experiments.py
 │   ├── detection_metrics.py

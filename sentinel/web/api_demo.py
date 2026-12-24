@@ -22,7 +22,7 @@ NOT_DEMO = "Fault controls work only on the built-in demo dataset."
 class RunBody(BaseModel):
     fault: str
     dataset: str = DEMO_DATASET
-    report: bool = False  # an AI report costs money: only when asked, as the dashboard's checkbox does
+    report: bool = False  # an AI report costs money: only when asked
 
 
 @router.get("/faults", dependencies=[Depends(current_session)])

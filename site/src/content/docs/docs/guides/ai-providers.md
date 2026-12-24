@@ -23,7 +23,7 @@ Reports ask for JSON that matches the report schema. A server or model that can'
 
 ## Developing without spending Claude credit
 
-Set `SENTINEL_LLM_PROVIDER=gemini` and `GEMINI_API_KEY` (a free key from Google AI Studio), and run `pip install "sentinel-observability[gemini]"`. LLM reports, the dashboard and `run_experiments --use-llm` then use Gemini. Its answers are cached separately and its results record the model.
+Set `SENTINEL_LLM_PROVIDER=gemini` and `GEMINI_API_KEY` (a free key from Google AI Studio), and run `pip install "sentinel-observability[gemini]"`. LLM reports, the web app and `run_experiments --use-llm` then use Gemini. Its answers are cached separately and its results record the model.
 
 Gemini scores are for development only. They don't predict Claude's.
 

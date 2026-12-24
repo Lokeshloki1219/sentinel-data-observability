@@ -121,7 +121,7 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
 
     Args:
         store: a :class:`SentinelStore`; by default ``SENTINEL_DB_URL``'s, opened here (waiting
-            while another process, such as the dashboard, holds it) and closed after.
+            while another process, such as the web app, holds it) and closed after.
         **kwargs: passed to :func:`~sentinel.observe_run` (``memory_store``, ``reporter``, ...). By
             default, as ``sentinel observe-dbt``: incident memory, and Slack at ``SLACK_WEBHOOK_URL``.
     """

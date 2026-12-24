@@ -48,7 +48,8 @@ function renderAt(d: unknown, r: typeof replies = {}) {
       const hung = new Promise<Reply>((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
       reply = await Promise.race([hung, replies[kind]?.() ?? [200, kind === "name" ? { name: "ana" } : { ...summary("open"), result: { success: true } }]]);
     } else {
-      const d = path.startsWith("/api/incidents/") ? await (typeof current === "function" ? current(decodeURIComponent(path.slice(15))) : current) : null;
+      const d = path.endsWith("/options") ? replies[`options ${new URLSearchParams(input.split("?")[1]).get("target")}`]()
+        : path.startsWith("/api/incidents/") ? await (typeof current === "function" ? current(decodeURIComponent(path.slice(15))) : current) : null;
       reply = [200, path === "/api/me" ? { name: "ana", mode: "accounts" }
         : path === "/api/datasets" ? []
         : path === "/api/changes" ? { token: "t", changed: true }
@@ -162,6 +163,19 @@ describe("DecisionPanel", () => {
     expect(within(s).getByText(/Backfill is not allowed on/)).toBeInTheDocument();
     expect(within(s).getByText("this", { selector: "code" })).toBeInTheDocument();
     expect(s.textContent).not.toContain("`");
+  });
+
+  it("offers another stage's fixes, clears the open preview, and approves on the chosen stage", async () => {
+    const other = { ...RERUN, target: "cleaned" };
+    renderAt(detail(), { "options cleaned": () => [other] as unknown as Reply });
+    const s = await previewRerun();
+    expect(within(s).getByRole("button", { name: "Rerun load" })).toBeInTheDocument();
+    fireEvent.change(within(s).getByLabelText("Stage or job to fix"), { target: { value: "cleaned" } });
+    expect(within(s).queryByRole("button", { name: "Rerun load" })).toBeNull();
+    fireEvent.click(await within(s).findByRole("button", { name: "Preview: Rerun cleaned" }));
+    fireEvent.click(within(s).getByRole("button", { name: "Rerun cleaned" }));
+    await waitFor(() => expect(approves()).toHaveLength(1));
+    expect(approves()[0].body).toMatchObject({ action: "rerun_job", target: "cleaned", modified: true, expected_status: "open", expected_decisions: 2 });
   });
 
   it("labels the confirmation field with the phrase, and enables the button only on an exact match", async () => {

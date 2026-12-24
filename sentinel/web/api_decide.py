@@ -55,7 +55,7 @@ class RejectBody(_Body):
 
 
 def _memory(app):
-    """The memory store, or None when it can't be built: memory writes are best-effort, as in Streamlit."""
+    """The memory store, or None when it can't be built: memory writes are best-effort."""
     if getattr(app.state, "memory_store", None) is None:
         try:
             from sentinel.config import config
@@ -129,7 +129,7 @@ def _decide(request, session, incident_id, body, decision, reason, note=None):
 
 @router.post("/{incident_id}/reject")
 def reject(incident_id: str, body: RejectBody, request: Request, session: Session = Depends(current_session)):
-    note = (body.note or "")[:2000] if body.reason == "will_fix_manually" else None  # as the dashboard keeps it
+    note = (body.note or "")[:2000] if body.reason == "will_fix_manually" else None
     return _decide(request, session, incident_id, body, DecisionType.rejected, ReasonCode(body.reason), note)
 
 

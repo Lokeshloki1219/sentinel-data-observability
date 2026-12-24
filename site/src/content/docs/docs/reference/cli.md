@@ -1,6 +1,6 @@
 ---
 title: Command line
-description: The sentinel command and its four subcommands.
+description: The sentinel command and its subcommands.
 ---
 
 ```bash
@@ -52,13 +52,7 @@ Give exactly one of `--day` and `--period-end`. Give `--warehouse`, or set `SENT
 
 ## sentinel dashboard
 
-Open the dashboard. It needs the `dashboard` extra: `pip install "sentinel-observability[dashboard]"`.
-
-```bash
-sentinel dashboard
-```
-
-The dashboard listens on this computer only. Any options you add go to `streamlit run`. To share it, pass `--server.address=0.0.0.0` and set `SENTINEL_DASHBOARD_PASSWORD`. See [security](/sentinel-data-observability/docs/security/).
+Removed. The web app replaced the dashboard, so this command only says to run `sentinel web`, and exits with 1.
 
 ## sentinel web
 

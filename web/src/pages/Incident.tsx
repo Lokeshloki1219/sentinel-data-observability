@@ -8,8 +8,19 @@ import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
 import { formatTime } from "../time";
 import { SEVERITY, SeverityMark, statusLabel } from "./Incidents";
+import { Mark, TableScroll } from "./marks";
 
-type Anomaly = { anomaly_id: string; metric: string; check_type?: string; stage: string; observed: unknown; metric_series: Series | null };
+type Anomaly = {
+  anomaly_id: string; metric: string; check_type?: string; stage: string; observed: unknown; metric_series: Series | null;
+  expected?: unknown; deviation?: number | null; severity_hint?: string; detected_at?: string;
+};
+type Run = {
+  period_end: string | null; attempt: number | null; superseded: boolean; source: string; dbt_invocation_id: string | null;
+  links: { label: string; url: string }[];
+  jobs: { job: string; status: string; started_at: string; duration_seconds: number | null; retries: number }[];
+  checks_total: number;
+  checks_not_passing: { test: string; model: string | null; status: string; message: string | null }[];
+};
 type Detail = {
   incident_id: string; run_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
   sentence: string; needs_attention: boolean; report_due_at: string | null;
@@ -21,11 +32,12 @@ type Detail = {
   } | null;
   snoozed_until: string | null;
   anomalies: Anomaly[];
+  run?: Run | null;
   related: { incident_id: string; summary: string; outcome: string | null }[];
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
   timeline: { at: string; event: string; by: string; note?: string }[];
-  decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; terms: Terms; probe?: boolean;
+  decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; targets: string[]; terms: Terms; probe?: boolean;
 };
 
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
@@ -179,6 +191,8 @@ export function Incident() {
               ))}
             </ol>
           </section>
+          <Signals anomalies={detail.anomalies} />
+          {detail.run && <RunDetails run={detail.run} />}
           {detail.related.length > 0 && (
             <section aria-labelledby="inc-related">
               <h2 id="inc-related">Seen before</h2>
@@ -199,7 +213,94 @@ export function Incident() {
   );
 }
 
-const show = (v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 3 }) : String(v));
+/** A measured or expected value as text; a value below 1 keeps four figures, so a small rate is not shown as 0. */
+function show(v: unknown): string {
+  if (v === null || v === undefined) return "none";
+  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString("en-US") : v.toLocaleString("en-US", Math.abs(v) < 1 ? { maximumSignificantDigits: 4 } : { maximumFractionDigits: 3 });
+  if (Array.isArray(v)) return v.map(show).join(", ");
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k}: ${show(x)}`).join(", ");
+  return String(v);
+}
+
+/** Every signal in the incident, also those with no number per run to chart (schema, jobs, tests). */
+function Signals({ anomalies }: { anomalies: Anomaly[] }) {
+  if (anomalies.length === 0) return null;
+  return (
+    <section aria-labelledby="inc-signals">
+      <h2 id="inc-signals">Signals</h2>
+      <TableScroll label="Signals in this incident"><table className="chart-table">
+        <thead><tr><th scope="col">Metric</th><th scope="col">Stage</th><th scope="col">Check</th><th scope="col">Observed</th><th scope="col">Expected</th><th scope="col">Deviation</th><th scope="col">Severity</th><th scope="col">Detected</th></tr></thead>
+        <tbody>
+          {anomalies.map((a) => (
+            <tr key={a.anomaly_id}>
+              <th scope="row">{a.metric}</th><td>{a.stage}</td><td>{a.check_type && said(a.check_type)}</td>
+              <td>{show(a.observed)}</td><td>{show(a.expected)}</td>
+              <td className="num">{typeof a.deviation === "number" ? show(a.deviation) : ""}</td>
+              <td>{a.severity_hint && (SEVERITY[a.severity_hint] ?? a.severity_hint)}</td>
+              <td>{a.detected_at && <Time iso={a.detected_at} />}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table></TableScroll>
+    </section>
+  );
+}
+
+const jobKind = (status: string) => (status === "success" ? "ok" : status.endsWith("failed") ? "bad" : "warn");
+
+/** The run the incident is about: its period and attempt, the way to Airflow, its jobs and its failing tests. */
+function RunDetails({ run }: { run: Run }) {
+  const bad = run.checks_not_passing;
+  return (
+    <section aria-labelledby="inc-run">
+      <h2 id="inc-run">Run</h2>
+      <p>
+        {run.period_end && <>Period ends <Time iso={run.period_end} />. </>}
+        {run.attempt !== null && `Attempt ${run.attempt}${run.superseded ? ", replaced by a later one" : ""}. `}
+        {`Recorded from ${run.source}.`}
+        {run.dbt_invocation_id && <> dbt build <code>{run.dbt_invocation_id}</code>.</>}
+      </p>
+      {run.links.length > 0 && (
+        <ul className="plain">
+          {run.links.map((l) => <li key={l.url}><a href={l.url} target="_blank" rel="noreferrer">{`${l.label} (new tab)`}</a></li>)}
+        </ul>
+      )}
+      {run.jobs.length > 0 && (
+        <TableScroll label="Jobs in this run"><table className="chart-table">
+          <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Seconds</th><th scope="col">Retries</th></tr></thead>
+          <tbody>
+            {run.jobs.map((j) => (
+              <tr key={j.job}>
+                <th scope="row">{j.job}</th><td><Mark kind={jobKind(j.status)}>{said(j.status)}</Mark></td>
+                <td><Time iso={j.started_at} /></td><td className="num">{j.duration_seconds === null ? "" : show(j.duration_seconds)}</td>
+                <td className="num">{j.retries}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table></TableScroll>
+      )}
+      {bad.length > 0 && (
+        <>
+          <h3>{`Tests not passing (${bad.length} of ${run.checks_total})`}</h3>
+          <TableScroll label="Tests not passing in this run"><table className="chart-table">
+            <thead><tr><th scope="col">Test</th><th scope="col">Model</th><th scope="col">Status</th><th scope="col">Message</th></tr></thead>
+            <tbody>
+              {bad.map((c, i) => (
+                <tr key={`${i}-${c.test}`}>
+                  <th scope="row">{c.test}</th><td>{c.model}</td>
+                  <td><Mark kind={c.status === "warn" ? "warn" : "bad"}>{said(c.status)}</Mark></td><td>{c.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></TableScroll>
+        </>
+      )}
+      {bad.length === 0 && run.checks_total > 0 && (
+        <p>{run.checks_total === 1 ? "The one test in this run passed." : `All ${run.checks_total} tests in this run passed.`}</p>
+      )}
+    </section>
+  );
+}
 
 /** What broke, where, since when and how far: the facts an on-call reader needs before the charts. */
 function Facts({ d }: { d: Detail }) {
