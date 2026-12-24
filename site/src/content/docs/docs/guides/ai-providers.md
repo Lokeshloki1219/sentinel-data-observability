@@ -5,6 +5,38 @@ description: Use Claude, Gemini or any OpenAI-style API for incident reports.
 
 Sentinel asks an LLM to turn an incident's symptoms into a report. Claude is the default, and every published number comes from Claude.
 
+## Turn reports on
+
+Reports are off until you ask for them. A key alone doesn't turn them on.
+
+First, install the Claude package (the `all` extra already has it):
+
+```bash
+pip install "sentinel-observability[llm]"
+```
+
+Then put your key in a `.env` file in the folder you run Sentinel from:
+
+```bash
+SENTINEL_LLM_API_KEY=your-key
+```
+
+Last, ask for reports where you run Sentinel:
+
+| How you run it | What to add |
+|---|---|
+| `sentinel try` or `sentinel observe-dbt` | `--llm` |
+| `observe_run` in Python | `reporter=make_reporter()` |
+| `observe` in an Airflow task | `reporter=make_reporter()` |
+
+```python
+from sentinel.reasoning.reporter import make_reporter
+
+observe_run(..., reporter=make_reporter())
+```
+
+Each new incident usually costs one AI call. Without a reporter, Sentinel still finds, rates and routes incidents by rules. To test the key, open **AI settings** in `sentinel web` and choose **Test connection**.
+
 ## What the AI gets
 
 The AI gets an incident's symptoms, column summaries (such as medians, empty shares and the most common values), job results, your contract and similar past incidents. It never gets your tables' rows, but some single values from them can be in what it gets:
