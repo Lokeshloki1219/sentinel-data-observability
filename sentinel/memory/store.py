@@ -94,17 +94,6 @@ class MemoryStore:
         """True when a record for *incident_id* already exists."""
         return bool(self._collection.get(ids=[incident_id])["ids"])
 
-    def delete_record(self, incident_id: str) -> None:
-        """Remove a record from the collection by incident ID.
-
-        Parameters
-        ----------
-        incident_id:
-            The unique identifier of the incident to remove.
-        """
-        self._collection.delete(ids=[incident_id])
-        logger.debug("Deleted MemoryRecord incident_id=%s", incident_id)
-
     # ── Internal helpers ───────────────────────────────────────────────
 
     @staticmethod

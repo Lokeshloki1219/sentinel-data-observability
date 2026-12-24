@@ -180,3 +180,16 @@ def test_flush_failure_does_not_duplicate_entries(acc, monkeypatch):
     names = [json.loads(r["detail"])["detail"]["name"] for r in store.get_audit_chain()]
     assert names == ["a", "b", "c"]
     assert verify_audit_chain(store)[0] is True
+
+
+def test_expired_sessions_are_deleted(tmp_path):
+    now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+    acc = Accounts(tmp_path / "u.sqlite", now=lambda: now[0])
+    old = acc.new_session(None, "link")
+    now[0] += timedelta(hours=11)
+    live = acc.new_session(None, "link")
+    now[0] += timedelta(hours=2)
+    acc.new_session(None, "link")
+    with acc._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone() == (2,)
+    assert acc.session(old) is None and acc.session(live) is not None

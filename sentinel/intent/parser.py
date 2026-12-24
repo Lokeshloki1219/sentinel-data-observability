@@ -16,9 +16,10 @@ from typing import Dict, Iterable, List, Optional, Set
 
 import pandas as pd
 import yaml
+from pydantic import BaseModel
 
 from sentinel.config import config
-from sentinel.schemas import ExpectedVolume, IntentConfig
+from sentinel.schemas import IntentConfig
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,19 @@ logger = logging.getLogger(__name__)
 def _intent_dir() -> Path:
     """Return the resolved path to the intent datasets directory."""
     return config.INTENT_DIR
+
+
+def _unknown_settings(raw, parsed, path: str = "") -> List[str]:
+    """Keys of *raw* that *parsed*, the model made from it, has no field for, as dotted paths."""
+    if isinstance(parsed, BaseModel):
+        fields = type(parsed).model_fields
+        return [f"{path}{k}" for k in raw if k not in fields] + [
+            u for k in raw if k in fields for u in _unknown_settings(raw[k], getattr(parsed, k), f"{path}{k}.")]
+    if isinstance(parsed, dict):
+        return [u for k, v in raw.items() for u in _unknown_settings(v, parsed.get(k), f"{path}{k}.")]
+    if isinstance(parsed, list):
+        return [u for i, v in enumerate(raw) for u in _unknown_settings(v, parsed[i], f"{path}{i}.")]
+    return []
 
 
 def _parse_yaml(path: Path) -> IntentConfig:
@@ -49,15 +63,18 @@ def _parse_yaml(path: Path) -> IntentConfig:
         If the file is not valid YAML.
     pydantic.ValidationError
         If the parsed dict does not satisfy the ``IntentConfig`` schema.
+    ValueError
+        If the file holds no settings, or a setting Sentinel doesn't know.
     """
     with open(path, "r", encoding="utf-8") as fh:
-        raw: dict = yaml.safe_load(fh)
-
-    # Convert nested expected_volume dict → ExpectedVolume model if present
-    if "expected_volume" in raw and isinstance(raw["expected_volume"], dict):
-        raw["expected_volume"] = ExpectedVolume(**raw["expected_volume"])
+        raw = yaml.safe_load(fh)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path} holds no settings; a contract needs at least 'dataset' and 'owner'")
 
     intent = IntentConfig(**raw)
+    # Only the file is this strict: a contract stored by another version must still open.
+    if unknown := _unknown_settings(raw, intent):
+        raise ValueError(f"{path} has unknown settings (misspelled?): {', '.join(unknown)}")
     logger.info("Loaded intent for dataset=%s from %s", intent.dataset, path)
     return intent
 

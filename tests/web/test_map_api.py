@@ -159,3 +159,26 @@ def test_a_dealt_with_incident_stays_on_the_map_but_a_false_alarm_does_not(
     raw = next(s for s in _flow(app_client)["stages"] if s["id"] == "raw")
     assert (raw["severity"] is not None, raw["handled"]) == (severity, handled)
     assert app_client.get("/api/overview").json()[0]["needs_attention"] == 0
+
+
+def test_a_step_without_the_whole_key_shows_no_duplicate_check(app_client, store_url):
+    """The detector skips it there, so calling it OK would be untrue."""
+    store = SentinelStore(store_url)
+    _run(store, 0, contract=_contract(unique_key=["order_id", "line"]))
+    _run(store, 1, contract=_contract(unique_key=["order_id", "line"]))
+    store.close()
+    body = app_client.get("/api/health", params={"dataset": "orders", "stage": "raw"}).json()
+    assert "uniqueness.duplicate_rate" not in {m["metric"] for m in body["measures"]}
+    assert "row_count" in {m["metric"] for m in body["measures"]}
+
+
+def test_a_changed_column_is_a_problem_of_its_step_with_its_incident(app_client, store_url):
+    store = SentinelStore(store_url)
+    for day in range(2):
+        _run(store, day)
+    frame = pd.DataFrame({"order_id": range(1000), "price": 1.5})
+    found = observe_run(store, _contract(), period_end=T0 + timedelta(days=2), stages={"raw": frame})
+    store.close()
+    step = next(s for s in app_client.get("/api/health", params={"dataset": "orders", "stage": "raw"}).json()["steps"]
+                if s["id"] == "raw")
+    assert step["severity"] and step["incident_id"] in {i.incident_id for i in found}

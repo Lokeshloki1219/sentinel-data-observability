@@ -25,6 +25,7 @@ from sentinel.observability.detection.rules import (
     check_distribution,
     check_freshness,
     check_null_rate,
+    check_schema,
     check_uniqueness,
     check_validity,
     check_volume,
@@ -130,7 +131,7 @@ def _still_anomalous(
     elif ct == CheckType.schema:
         # Recovered when the schema is back to the pre-incident one.  An
         # intentional migration is accepted by a human (not_a_problem) instead.
-        return not before or post.schema_hash != before[0].schema_hash
+        return not before or check_schema(post, before[0]) is not None
     else:
         return True
     return any(x is not None and x.metric == a.metric for x in found)
@@ -222,7 +223,7 @@ def check_auto_resolution(
     Args:
         store: SentinelStore.
         memory_store: optional MemoryStore; resolved incidents are written to memory.
-        intent: IntentConfig for the dataset (loaded per dataset when omitted).
+        intent: the contract of the one dataset to sweep; every dataset, each with its own, when omitted.
         k: post-incident runs that must all be clean (default ``AUTO_RESOLVE_K``).
 
     Returns:
@@ -234,10 +235,10 @@ def check_auto_resolution(
     for incident in store.get_open_incidents():
         if incident.status not in WATCHABLE or not incident.anomalies:
             continue
+        if intent and incident.dataset != intent.dataset:  # a run brings news of its own dataset only
+            continue
         try:  # one bad incident (e.g. no intent yaml) must not block the sweep
-            # The contract passed in wins for its own dataset; others use the copy their runs stored.
-            inc_intent = intent if (intent and intent.dataset == incident.dataset) \
-                else store.get_contract(incident.dataset) or _load_intent_cached(incident.dataset)
+            inc_intent = intent or store.get_contract(incident.dataset) or _load_intent_cached(incident.dataset)
             # A sustained symptom is attached once per run: judge each (stage, check, metric) once.
             symptoms = {(a.stage, a.check_type, a.metric): a for a in incident.anomalies}
             verdicts = [_anomaly_cleared(a, incident, inc_intent, store, k)

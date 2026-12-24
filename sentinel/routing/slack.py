@@ -18,6 +18,7 @@ import requests
 
 from sentinel.config import config
 from sentinel.schemas import Incident, SeverityLevel
+from sentinel.views import sentence
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,8 @@ def _build_blocks(incident: Incident) -> list[dict]:
     report = incident.report
     severity = incident.severity.value.upper()
     # LLM text is untrusted: escape it so it can't ping <!channel> or forge links.
-    root_cause = _esc(report.likely_root_cause) if report else "N/A (rules-only incident)"
+    cause = f"*Likely Root Cause:*\n{_esc(report.likely_root_cause)}" if report else (
+        f"*What happened:*\n{_esc(sentence(incident))}")
     confidence = f"{report.confidence:.0%}" if report else "N/A"
     action_type = report.suggested_action.type.value if report else "none"
     action_target = _esc(report.suggested_action.target) if report else ""
@@ -87,7 +89,7 @@ def _build_blocks(incident: Incident) -> list[dict]:
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"*Likely Root Cause:*\n{root_cause}",
+                "text": cause,
             },
         },
     ]
@@ -127,6 +129,10 @@ def _build_blocks(incident: Incident) -> list[dict]:
     elif base and not _warned_web_url:
         _warned_web_url.append(1)
         logger.warning("SENTINEL_WEB_URL must start with http:// or https://; no link added to Slack alerts.")
+
+    for b in blocks:  # Slack refuses the whole message when one text is longer than this
+        if "text" in b:
+            b["text"]["text"] = b["text"]["text"][:3000]
 
     # Context footer.
     blocks.append(

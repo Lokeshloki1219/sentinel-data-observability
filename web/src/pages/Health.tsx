@@ -15,7 +15,7 @@ type Measure = {
   metric: string; value: number | null; state: "outside" | "learning" | "ok" | "none"; severity: string | null; incident_id: string | null;
   points: Point[]; band: Band | null; anomaly: { run_id: string; value: unknown } | null; forming: { have: number; need: number } | null;
 };
-type Step = { id: string; kind: string; severity: string | null; handled: boolean };
+type Step = { id: string; kind: string; severity: string | null; handled: boolean; incident_id: string | null };
 type Test = { test: string; model: string | null; pass: number; warn: number; fail: number; error: number; last_failure: string };
 type Reply = { stage: string | null; steps: Step[]; measures: Measure[]; tests: Test[]; test_runs: number };
 
@@ -71,6 +71,9 @@ function DatasetData({ dataset, changes, step }: { dataset: string; changes: num
   const steps = data?.steps ?? [];
   const measures = data?.measures ?? [];
   const outside = measures.filter((m) => m.state === "outside"), rest = measures.filter((m) => m.state !== "outside");
+  const now = steps.find((s) => s.id === here);
+  // a changed column or a failed test has no number per run, so no chart above says it
+  const other = now?.severity && !now.handled && now.incident_id && !outside.some((m) => m.incident_id === now.incident_id) ? now : null;
   const learning = measures.some((m) => m.state === "learning");
   const runs = Math.max(0, ...measures.map((m) => m.points.length));
   const last = measures[0]?.points.at(-1)?.at;
@@ -124,6 +127,14 @@ function DatasetData({ dataset, changes, step }: { dataset: string; changes: num
           <Chart m={m} step={here} />
         </section>
       ))}
+      {other && (
+        <section className="outside" aria-label="Another problem at this step">
+          <div className="page-head">
+            <p className="outside-line"><StepState severity={other.severity} /> <strong>{outside.length ? "This step has another problem" : "This step has a problem"}</strong> {"that is not one of the measures below."}</p>
+            <Link className="button button-primary" to={{ pathname: `/incidents/${encodeURIComponent(other.incident_id!)}`, search: `?${new URLSearchParams({ dataset })}` }}>Open incident</Link>
+          </div>
+        </section>
+      )}
       {data && !bare && (
         <div className="data-cols">
           <div>

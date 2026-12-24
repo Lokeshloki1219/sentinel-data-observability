@@ -358,7 +358,7 @@ def test_rerun_job_executes_a_real_new_run():
     from sentinel.pipeline.flows import run_pipeline
 
     s, out = _loop(range(3))
-    run_id = s.get_recent_run_ids("transactions", 1)[0]
+    run_id = s.list_runs("transactions", 1)[0]
 
     def rerun(stage, rid):
         m = run_pipeline(s.get_run(rid)["day"], num_rows=2000)
@@ -412,7 +412,7 @@ def test_save_batch_matches_columns_by_name():
     s = SentinelStore(":memory:")
     s.save_batch("raw_transactions", "r1", pd.DataFrame({"a": [1], "b": [2]}))
     s.save_batch("raw_transactions", "r2", pd.DataFrame({"b": [20], "a": [10]}))
-    row = s.get_batch("raw_transactions", "r2").iloc[0]
+    row = s.con.execute("SELECT * FROM raw_transactions WHERE run_id = 'r2'").fetchdf().iloc[0]
     assert (row["a"], row["b"]) == (10, 20)
 
 
@@ -941,3 +941,214 @@ def test_contract_columns_match_whatever_their_case():
     # a real typo, and a name two columns could match, are still reported
     assert unknown_columns(contract, {c.upper() for c in good.columns} - {"TAX"} | {"TAXX"})
     assert unknown_columns(contract, set(good.columns) - {"tax"} | {"TAX", "Tax"})
+
+
+# ── Audit for 0.1.4: checks that hid a problem or raised a false alarm ─────
+
+def _c(**kw):
+    from sentinel.schemas import IntentConfig
+    return IntentConfig(dataset="orders", owner="t", freshness_sla_minutes=0, **kw)
+
+
+def _observe(store, contract, frame, day=0, **kw):
+    from datetime import timedelta
+
+    from sentinel.orchestrator import observe_run
+    stages = frame if isinstance(frame, dict) else {"orders": frame}
+    return observe_run(store, contract, period_end=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=day),
+                       stages=stages, **kw)
+
+
+def _metrics_of(incidents):
+    return [(a.stage, a.metric) for i in incidents for a in i.anomalies]
+
+
+_AMOUNT = {"expected_ranges": {"amount": {"min": 0, "max": 100}}}
+_BAD = pd.DataFrame({"id": [1, 2], "amount": [-5.0, 3.0]})
+
+
+class _Report:
+    """A reporter that always answers, with *cause* as the root cause."""
+    def __init__(self, cause="late file"):
+        self.cause = cause
+
+    def generate_report(self, ctx):
+        from sentinel.schemas import ReasoningOutput
+        return ReasoningOutput(severity="high", likely_root_cause=self.cause, caused_by="data_source",
+                               evidence=["e" * 900] * 5, suggested_action={"type": "none"}, confidence=0.5), True
+
+
+@pytest.fixture
+def slack(monkeypatch):
+    """Every incident that would be posted to Slack, as (incident id, webhook)."""
+    import sentinel.orchestrator as orchestrator
+    sent = []
+    monkeypatch.setattr(orchestrator, "send_incident_to_slack", lambda i, hook: sent.append((i.incident_id, hook)))
+    return sent
+
+
+def test_observe_run_posts_to_the_slack_webhook_in_the_settings(monkeypatch, slack):
+    import sentinel.orchestrator as orchestrator
+    monkeypatch.setattr(orchestrator.config, "SLACK_WEBHOOK_URL", "https://hooks.example.test/x")
+    (inc,) = _observe(SentinelStore(":memory:"), _c(**_AMOUNT), _BAD)
+    assert slack == [(inc.incident_id, "https://hooks.example.test/x")]
+    _observe(SentinelStore(":memory:"), _c(**_AMOUNT), _BAD, slack_webhook="")  # "" keeps one run quiet
+    assert len(slack) == 1
+
+
+def test_a_report_that_cannot_be_saved_still_alerts(monkeypatch, slack):
+    import sentinel.orchestrator as orchestrator
+
+    def lost(*a, **kw):
+        raise ConnectionError("server closed the connection")
+    monkeypatch.setattr(orchestrator, "_apply_report", lost)
+    s = SentinelStore(":memory:")
+    with pytest.raises(ConnectionError):
+        _observe(s, _c(**_AMOUNT), _BAD, reporter=_Report(), slack_webhook="https://hooks.example.test/x")
+    assert [i for i, _ in slack] == [i.incident_id for i in s.get_open_incidents()] and len(slack) == 1
+
+
+@pytest.mark.parametrize("dtype", ["Int64", "Float64", "float64"])
+def test_a_row_rule_runs_on_a_column_with_an_empty_value(dtype):
+    frame = pd.DataFrame({"kind": ["a", "a", "b"], "amount": pd.array([5, 7, None], dtype=dtype)})
+    rule = {"name": "ok", "expr": "amount >= 0"}
+    (inc,) = _observe(SentinelStore(":memory:"), _c(row_rules=[rule]), frame)
+    assert inc.anomalies[0].observed == {"violating_rows_pct": 0.3333}  # empty is not >= 0
+    assert _observe(SentinelStore(":memory:"), _c(row_rules=[{**rule, "where": "amount > 1"}]), frame) == []
+
+
+def test_a_row_rule_on_the_whole_batch_still_works():
+    rule = {"name": "total", "expr": "amount.sum() > 0"}
+    frame = pd.DataFrame({"amount": [1, 2]})
+    assert _observe(SentinelStore(":memory:"), _c(row_rules=[rule]), frame) == []
+    assert len(_observe(SentinelStore(":memory:"), _c(row_rules=[rule]), -frame)) == 1
+
+
+@pytest.mark.parametrize("allowed", [[1, 2], ["1", "2"], [1, 2, "other"]])
+def test_accepted_whole_numbers_match_a_column_with_an_empty_value(allowed):
+    c = _c(accepted_values={"code": allowed})
+    assert _observe(SentinelStore(":memory:"), c, pd.DataFrame({"code": [1, 2, None]})) == []
+    (inc,) = _observe(SentinelStore(":memory:"), c, pd.DataFrame({"code": [1, 3, None]}))
+    assert inc.anomalies[0].observed == {"violating_rows_pct": 0.5}
+
+
+@pytest.mark.parametrize("extra, named", [
+    ("expected_range: {amount: {min: 0}}", "expected_range"),
+    ("expected_ranges: {amount: {min: 0, max: 9, maximum: 5}}", "expected_ranges.amount.maximum"),
+    ("row_rules: [{name: a, expr: 'x > 0', when: 'y'}]", "row_rules.0.when"),
+    ("job_limits: {load: {retries: 1}}", "job_limits.load.retries"),
+])
+def test_a_misspelled_contract_setting_is_refused(tmp_path, extra, named):
+    from sentinel.intent.parser import load_intent
+    path = tmp_path / "orders.yaml"
+    path.write_text(f"dataset: orders\nowner: t\n{extra}\n")
+    with pytest.raises(ValueError, match=f"unknown settings.*{named}"):
+        load_intent(str(path))
+
+
+@pytest.mark.parametrize("text", ["", "- a\n- b\n"])
+def test_a_contract_file_without_settings_says_so(tmp_path, text):
+    from sentinel.intent.parser import load_intent
+    path = tmp_path / "orders.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError, match="orders.yaml.*no settings"):
+        load_intent(str(path))
+
+
+def test_the_range_check_reads_numbers_kept_as_text_or_decimal():
+    from decimal import Decimal
+    for bad in (["-999", "5"], [Decimal("-999"), Decimal("5")]):
+        (inc,) = _observe(SentinelStore(":memory:"), _c(**_AMOUNT), pd.DataFrame({"amount": bad}))
+        assert _metrics_of([inc]) == [("orders", "validity.amount")]
+    # as a key column too: one drift check, on the numbers
+    s = SentinelStore(":memory:")
+    _observe(s, _c(key_columns=["amount"], **_AMOUNT), pd.DataFrame({"amount": ["4", "5"]}))
+    (m,) = s.get_recent_metrics("orders", "orders", n=1)
+    assert m.numeric_stats["amount"].max == 5 and m.categorical_dist == {}
+
+
+def test_a_range_that_cannot_be_checked_is_reported_on_the_second_run():
+    s, c = SentinelStore(":memory:"), _c(**_AMOUNT)
+    text = pd.DataFrame({"amount": ["n/a", "$5"]})
+    assert _observe(s, c, text) == []
+    (inc,) = _observe(s, c, text, day=1)
+    assert _metrics_of([inc]) == [("orders", "validity.amount")] and inc.severity.value == "medium"
+    assert _observe(SentinelStore(":memory:"), c, pd.DataFrame({"amount": [None, None]})) == []  # nothing to check
+
+
+def test_a_unique_key_is_checked_only_where_all_its_columns_are():
+    lines = pd.DataFrame({"order_id": [1, 1], "line": [1, 2]})
+    c = _c(unique_key=["order_id", "line"])
+    assert _observe(SentinelStore(":memory:"), c, {"lines": lines, "totals": lines[["order_id"]]}) == []
+    twice = pd.concat([lines, lines])
+    assert _metrics_of(_observe(SentinelStore(":memory:"), c, twice)) == [("orders", "uniqueness.duplicate_rate")]
+
+
+def _retyped(*columns):
+    """The columns called retyped when one column holds each of *columns* on consecutive days."""
+    s, out = SentinelStore(":memory:"), []
+    for d, values in enumerate(columns):
+        frame = values if isinstance(values, pd.DataFrame) else pd.DataFrame({"x": values})
+        out += [a.observed["retyped"] for i in _observe(s, _c(), frame, day=d) for a in i.anomalies]
+    return out
+
+
+def test_an_empty_value_is_not_a_schema_change():
+    assert _retyped([1, 2], [1, None], [1, 2]) == []
+    assert _retyped([True, False], [True, None], [True, False]) == []
+    assert _retyped([1.5, 2], [1, None], [1.5, 2]) == []      # decimals that happen to be whole
+    assert _retyped([1, 2], pd.DataFrame(columns=["x"]), [1, 2]) == []  # an empty day
+
+
+def test_a_real_type_change_still_alerts():
+    assert _retyped([1, 2], [1.5, 2]) == [["x"]]
+    assert _retyped([1, 2], [1.5, None]) == [["x"]]
+    assert _retyped([1, 2], ["a", None]) == [["x"]]
+    assert _retyped([1, 2], [1.0, 2.0]) == [["x"]]
+    assert _retyped([1, 2], [None, None]) == [["x"]]  # every value vanished
+
+
+def test_a_gap_after_a_real_schema_change_counts_as_recovered():
+    s, c = SentinelStore(":memory:"), _c()
+    _observe(s, c, pd.DataFrame({"x": [1, 2]}))
+    (inc,) = _observe(s, c, pd.DataFrame({"x": ["a", "b"]}), day=1)
+    for d in (2, 3, 4):
+        _observe(s, c, pd.DataFrame({"x": [1, None]}), day=d)
+    assert s.get_incident(inc.incident_id).status.value == "resolved"
+
+
+def test_a_runs_sweep_reads_only_its_own_dataset(monkeypatch):
+    import sentinel.governance.resolution as resolution
+    s = SentinelStore(":memory:")
+    for name in ("orders", "billing"):
+        _observe(s, _c(**_AMOUNT).model_copy(update={"dataset": name}), _BAD)
+    judged = []
+    monkeypatch.setattr(resolution, "_anomaly_cleared", lambda a, inc, *rest: judged.append(inc.dataset))
+    _observe(s, _c(**_AMOUNT), _BAD, day=1)
+    assert set(judged) == {"orders"}
+    resolution.check_auto_resolution(s)  # after a decision: every dataset
+    assert set(judged) == {"orders", "billing"}
+
+
+def _slack_texts(incident):
+    from sentinel.routing.slack import _build_blocks
+    return [b["text"]["text"] for b in _build_blocks(incident) if b["type"] == "section" and "text" in b]
+
+
+def test_a_slack_alert_without_an_ai_report_says_what_broke():
+    (inc,) = _observe(SentinelStore(":memory:"), _c(**_AMOUNT), _BAD)
+    assert _slack_texts(inc)[0] == "*What happened:*\nAmount on orders has values outside the allowed range"
+    rule = _c(row_rules=[{"name": "ok_total", "expr": "amount.nope() > 0"}])
+    (inc,) = _observe(SentinelStore(":memory:"), rule, _BAD)
+    assert _slack_texts(inc)[0] == "*What happened:*\nThe ok total rule could not be checked on orders"
+
+
+def test_slack_texts_stay_under_slacks_limit():
+    (inc,) = _observe(SentinelStore(":memory:"), _c(**_AMOUNT), _BAD, reporter=_Report("x" * 4000))
+    assert max(map(len, _slack_texts(inc))) == 3000
+
+
+def test_a_repeated_column_name_is_named_in_the_error():
+    frame = pd.DataFrame([[1, 2, 3]], columns=["id", "amount", "id"])
+    with pytest.raises(ValueError, match=r"stage 'orders' has more than one column named \['id'\]"):
+        _observe(SentinelStore(":memory:"), _c(), frame)

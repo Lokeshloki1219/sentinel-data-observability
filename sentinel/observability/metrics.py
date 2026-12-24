@@ -65,7 +65,7 @@ def compute_metrics(
 
     # ── Schema fingerprint ─────────────────────────────────────────────
     schema_cols: List[ColumnSchema] = [
-        ColumnSchema(name=col, dtype=str(dtype))
+        ColumnSchema(name=col, dtype=str(dtype), without_gaps=_without_gaps(batch[col]))
         for col, dtype in batch.dtypes.items()
     ]
     schema_hash = RunMetrics.compute_schema_hash(schema_cols)
@@ -94,8 +94,14 @@ def compute_metrics(
     # (drift checks read only key columns; the range check reads min/max of its own columns)
     numeric_stats: Dict[str, NumericStats] = {}
     for col in dict.fromkeys(list(key_columns) + list(intent.expected_ranges if intent else [])):
-        if col in batch.columns and pd.api.types.is_numeric_dtype(batch[col]):
-            series = batch[col].dropna()
+        if col not in batch.columns:
+            continue
+        values = batch[col]
+        if intent and col in intent.expected_ranges and (
+                pd.api.types.is_object_dtype(values) or pd.api.types.is_string_dtype(values)):
+            values = pd.to_numeric(values, errors="coerce")  # numbers kept as text or Decimal
+        if pd.api.types.is_numeric_dtype(values):
+            series = values.dropna()
             if pd.api.types.is_bool_dtype(series):
                 series = series.astype(float)  # mean = share of true
             if len(series) == 0:
@@ -112,15 +118,15 @@ def compute_metrics(
 
     # ── Duplicate rate on the uniqueness key (0.0 if not configured) ───
     duplicate_rate: float = 0.0
-    dup_cols = [c for c in (unique_key or []) if c in batch.columns]
-    if dup_cols and len(batch) > 0:
-        n_dups = int(batch.duplicated(subset=dup_cols, keep="first").sum())
+    # Part of a key may repeat: a stage without every key column isn't checked.
+    if unique_key and len(batch) > 0 and set(unique_key) <= set(batch.columns):
+        n_dups = int(batch.duplicated(subset=list(unique_key), keep="first").sum())
         duplicate_rate = n_dups / len(batch)
 
     # ── Categorical distributions for low-cardinality columns ──────────
     categorical_dist: Dict[str, Dict[str, float]] = {}
     for col in key_columns:
-        if col not in batch.columns:
+        if col not in batch.columns or col in numeric_stats:
             continue
         if batch[col].dtype in ("object", "category") or pd.api.types.is_string_dtype(
             batch[col]
@@ -133,6 +139,9 @@ def compute_metrics(
             categorical_dist[col] = {str(k): float(v) for k, v in freq.items()}
 
     rule_violations, column_means = _contract_metrics(batch, intent) if intent else ({}, {})
+    for col in intent.expected_ranges if intent else []:
+        if col in batch.columns and col not in numeric_stats and batch[col].notna().any():
+            rule_violations[f"validity.{col}"] = None  # values, but none a number: the range can't be checked
 
     return RunMetrics(
         run_id=run_id,
@@ -157,15 +166,38 @@ _MAX_CATEGORIES = 50
 _OTHER = "__other__"
 
 
+def _without_gaps(col: pd.Series) -> str:
+    """The type pandas would have used had the column no empty values, when empty values changed it:
+    whole numbers become float64, true/false becomes object. "any" when there are no rows to tell from.
+    A column with rows but no values keeps its new type: that everything vanished is worth an alert."""
+    if col.dtype not in ("float64", "object"):
+        return ""
+    if col.empty:
+        return "any"
+    values = col.dropna()
+    if values.empty or len(values) == len(col):
+        return ""
+    if col.dtype == "float64":
+        return "int64" if (values % 1 == 0).all() else ""
+    return "bool" if pd.api.types.infer_dtype(values) == "boolean" else ""
+
+
+def _true(result):
+    """A rule's result as plain booleans. In a nullable column (dbt tables), comparing an empty value
+    gives <NA>: not true, as in ordinary pandas columns."""
+    if isinstance(result, pd.Series) and pd.api.types.is_bool_dtype(result):
+        result = result.fillna(False)
+    return result.astype(bool)
+
+
 def _contract_metrics(batch: pd.DataFrame, intent: IntentConfig):
     """Violating fraction per client rule, and column means for ``mean_ranges``."""
     out: Dict[str, Optional[float]] = {}
     for rule in intent.row_rules:
         key = f"rule.{rule.name}"
         try:
-            rows = batch[batch.eval(rule.where).astype(bool)] if rule.where else batch
-            ok = rows.eval(rule.expr)
-            out[key] = float((~ok.astype(bool)).mean()) if len(rows) else 0.0
+            rows = batch[_true(batch.eval(rule.where))] if rule.where else batch
+            out[key] = float((~_true(rows.eval(rule.expr))).mean()) if len(rows) else 0.0
         except pd.errors.UndefinedVariableError:
             # A referenced column is absent here (another stage / a schema change,
             # which the schema check reports): nothing to evaluate.
@@ -176,9 +208,10 @@ def _contract_metrics(batch: pd.DataFrame, intent: IntentConfig):
     for col, allowed in intent.accepted_values.items():
         if col in batch.columns:
             vals = batch[col].dropna()
-            allowed_s = {str(a) for a in allowed}
-            out[f"accepted_values.{col}"] = (
-                float((~vals.astype(str).isin(allowed_s)).mean()) if len(vals) else 0.0)
+            ok = vals.astype(str).isin({str(a) for a in allowed})
+            if pd.api.types.is_numeric_dtype(vals):  # one empty value makes pandas keep 1 as 1.0
+                ok |= vals.isin(pd.to_numeric(pd.Series(allowed, dtype=object), errors="coerce").dropna())
+            out[f"accepted_values.{col}"] = float((~ok).mean()) if len(vals) else 0.0
     means = {col: float(pd.to_numeric(batch[col], errors="coerce").mean())
              for col in intent.mean_ranges if col in batch.columns and len(batch) > 0}
     return out, {k: v for k, v in means.items() if not np.isnan(v)}

@@ -27,7 +27,7 @@ const status = () => within(screen.getByRole("main")).findByRole("status");
 const pts = (values: (number | null)[]) => values.map((value, i) => ({ run_id: `r${i + 1}`, at: at(i + 1), value, in_baseline: true }));
 const HEALTH = {
   stage: "load", stages: ["load"], tz: null,
-  steps: [{ id: "load", kind: "table", severity: "critical", handled: false }, { id: "clean", kind: "table", severity: null, handled: false }],
+  steps: [{ id: "load", kind: "table", severity: "critical", handled: false, incident_id: "abcd1234-0000" }, { id: "clean", kind: "table", severity: null, handled: false, incident_id: null }],
   measures: [
     { metric: "row_count", value: 6204, state: "outside", severity: "critical", incident_id: "abcd1234-0000", points: pts([12000, 12100, 6204]),
       band: { low: 11900, high: 12850 }, anomaly: { run_id: "r3", value: 6204 }, forming: null },
@@ -77,6 +77,7 @@ describe("Data page", () => {
     expect(bad).toHaveTextContent(`${(6204).toLocaleString()}, expected ${(11900).toLocaleString()} to ${(12850).toLocaleString()}`);
     expect(within(bad).getByRole("link", { name: "Open incident" })).toHaveAttribute("href", "/incidents/abcd1234-0000?dataset=orders");
     expect(screen.getAllByRole("figure")).toHaveLength(1); // the rest stay closed
+    expect(screen.queryByRole("region", { name: "Another problem at this step" })).toBeNull(); // same incident
   });
 
   it("lists the other measures with their limit, and opens one to its chart", async () => {
@@ -90,6 +91,13 @@ describe("Data page", () => {
     await userEvent.click(open);
     expect(open).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByRole("figure")).toHaveLength(2);
+  });
+
+  it("links a problem that has no number to chart, such as a changed column", async () => {
+    go("/health?dataset=orders", data({ ...HEALTH, measures: HEALTH.measures.slice(1) }));
+    const other = await screen.findByRole("region", { name: "Another problem at this step" });
+    expect(other).toHaveTextContent(/Critical.*This step has a problem/);
+    expect(within(other).getByRole("link", { name: "Open incident" })).toHaveAttribute("href", "/incidents/abcd1234-0000?dataset=orders");
   });
 
   it("asks for the step in the address, and links each step", async () => {

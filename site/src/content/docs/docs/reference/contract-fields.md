@@ -17,13 +17,13 @@ A contract is a YAML file. Only `dataset` and `owner` are required. Every other 
 | `accepted_null_pct` | Per-column null tolerance, a fraction from 0 to 1. | none |
 | `expected_volume` | `min_rows` and `max_rows` for a batch. | none |
 | `expected_ranges` | Per-column `min` and `max` values (validity check). | none |
-| `unique_key` | Columns a row must be unique on (uniqueness check). | none |
+| `unique_key` | Columns a row must be unique on (uniqueness check). Checked in the stages that have all of them. | none |
 | `max_duration_seconds` | Longest a job may run (timeout check). Above 0. | none |
 | `max_retries` | Most retries a job may use (retry-storm check). 0 or more. | none |
 | `job_limits` | Per-job `max_duration_seconds` and `max_retries` for jobs that are not data stages. Other jobs are only checked for failing. | none |
 | `event_time_column` | The column that holds business time, used for freshness. Never guessed from column names. | a datetime column |
 | `event_time_hours_since` | When `event_time_column` counts hours since a moment, that moment. A plain date means midnight UTC. | none |
-| `row_rules` | Business rules: a `name`, a pandas `expr`, an optional `where`, and `max_violation_pct` (0 to 1, default `0`). Names must be unique. | none |
+| `row_rules` | Business rules: a `name`, a pandas `expr`, an optional `where`, and `max_violation_pct` (0 to 1, default `0`). Names must be unique. An empty value makes most comparisons false, so its row counts as breaking the rule; leave such rows out with `where`. | none |
 | `accepted_values` | Per-column list of allowed values. | none |
 | `mean_ranges` | Per-column `min` and `max` for a batch's mean, for example a fraud label rate. | none |
 | `weekend_baseline_tz` | A time zone. Daily datasets then compare a weekend day only with earlier weekend days, and a weekday only with weekdays. Leave the key out for off. | none |
@@ -35,4 +35,4 @@ job_limits:
   fetch_311_day: {max_duration_seconds: 600, max_retries: 3}
 ```
 
-Sentinel rejects a contract at load time if a range has `min` above `max`, a null fraction is outside 0 to 1, or the time zone is unknown.
+Sentinel rejects a contract at load time if a range has `min` above `max`, a null fraction is outside 0 to 1, the time zone is unknown, or a setting's name is not one of these (a misspelled name would otherwise turn its check off).

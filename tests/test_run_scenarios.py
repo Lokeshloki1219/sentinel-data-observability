@@ -327,7 +327,7 @@ def test_02a_run_picker_shows_the_latest_attempt_first():
     s = SentinelStore(":memory:")
     day(s, 0)
     second, _ = day(s, 0)
-    assert s.get_recent_run_ids("transactions", 1) == [second]
+    assert s.list_runs("transactions", 1) == [second]
 
 
 def _medium(run_id, metric="null_rate.amount"):
@@ -744,7 +744,9 @@ def test_registry_sweep_uses_the_stored_contract_of_another_dataset(tmp_path):
     (inc,) = obs(s, c, 0, signals=[sig("load", "failed")])
     for d in (1, 2, 3):
         obs(s, c, d, signals=[sig("load")], auto_resolve=False)
-    check_auto_resolution(s, intent=PAYSIM)   # a sweep from another dataset's run
+    check_auto_resolution(s, intent=PAYSIM)   # another dataset's run says nothing about this one
+    assert status(s, inc) != IncidentStatus.resolved
+    check_auto_resolution(s)                  # the sweep after a decision covers every dataset
     assert status(s, inc) == IncidentStatus.resolved
 
 
@@ -1031,7 +1033,7 @@ def test_registry_a_stage_that_saved_no_rows_claims_no_table(tmp_path):
     c = contract(tmp_path, "a")
     obs(s, c, 0, stages={"orders": pd.DataFrame({"id": [1]}), "items": pd.DataFrame({"qty": ["x"]})},
         keep_rows=True)
-    assert s.count_batch_rows("items", s.get_recent_run_ids("a", 1)[0]) == 0
+    assert s.count_batch_rows("items", s.list_runs("a", 1)[0]) == 0
     b = contract(tmp_path, "b")
     obs(s, b, 0, stages={"items": pd.DataFrame({"qty": [2]})}, keep_rows=True)  # used to be refused
     with pytest.raises(ValueError, match="another dataset"):

@@ -301,7 +301,7 @@ def health_route(request: Request, dataset: str, stage: Optional[str] = None):
             found["stage"] = stage
         found["stage"] = found["stage"] or (steps[0]["id"] if steps else None)
         return utc({**found, "tz": intent.weekend_baseline_tz if intent else None,
-                    "steps": [{k: s[k] for k in ("id", "kind", "severity", "handled")} for s in steps],
+                    "steps": [{k: s[k] for k in ("id", "kind", "severity", "handled", "incident_id")} for s in steps],
                     "measures": measures(store, dataset, found["stage"], intent, found["stages"])
                     if found["stage"] else []})
 

@@ -258,3 +258,23 @@ def test_rotating_hosts_stay_under_the_cap_and_names_are_summarised(make_client,
         assert "ana, bob, cy (+2)" in row and "junk" not in row and '"count":7' in row
     finally:
         store.close()
+
+
+def test_passwords_sent_at_the_same_time_do_not_skip_the_wait(make_client):
+    import asyncio
+
+    import httpx
+    app = make_client().app
+    app.state.accounts.add_user("ana", PW)
+    app.state.accounts.add_user("bob", PW)
+
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost", headers=POST) as c:
+            def try_(name, password):
+                return c.post("/api/sign-in", json={"name": name, "password": password})
+            together = await asyncio.gather(*[try_("ana", f"wrong guess {i:04}") for i in range(20)], try_("bob", PW))
+            return [r.status_code for r in together], (await try_("ana", PW)).status_code
+    (*guesses, bob), after = asyncio.run(go())
+    assert sorted(guesses) == [401] + [429] * 19  # one try at a time for one name and address
+    assert bob == 200 and after == 200            # others, and the next single try, still get in

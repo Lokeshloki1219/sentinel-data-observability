@@ -651,14 +651,6 @@ class SentinelStore:
                                 f"AND TRY_CAST({q} AS {types[col]}) IS NULL").fetchall()[0][0]:
                 raise ValueError(f"values in {col} don't fit {table}.{col} ({types[col]})")
 
-    def get_batch(self, stage: str, run_id: str) -> "pd.DataFrame":
-        """Return the rows of *stage* produced by *run_id* (empty if none)."""
-        table = self._safe_table(stage)
-        with self._lock:
-            if not self._has_table(table):
-                return pd.DataFrame()
-            return self._execute(f"SELECT * FROM {table} WHERE run_id = ?", [run_id]).fetchdf()
-
     def count_batch_rows(self, stage: str, run_id: str, quarantined: bool = False) -> int:
         """Rows of *run_id* in the stage table (or its quarantine table); 0 if absent."""
         table = self._safe_table(stage) + ("_quarantine" if quarantined else "")
@@ -1011,21 +1003,6 @@ class SentinelStore:
             except Exception:
                 logger.warning("Skipping unreadable incident row")
         return out
-
-    def get_recent_run_ids(self, dataset: str, n: int = 25) -> List[str]:
-        """Return recent distinct run_ids for a dataset, newest-first."""
-        rows = self._fetchall(
-            """
-            SELECT m.run_id, MAX(m.ts_run) AS last_ts
-            FROM run_metrics m LEFT JOIN runs r ON r.run_id = m.run_id
-            WHERE m.dataset = ?
-            GROUP BY m.run_id
-            ORDER BY last_ts DESC, MAX(r.seq) DESC NULLS LAST  -- a period's latest attempt first
-            LIMIT ?
-            """,
-            [dataset, n],
-        )
-        return [r[0] for r in rows]
 
     # ── AuditEntry (hash-chained, append-only) ─────────────────────────────
 

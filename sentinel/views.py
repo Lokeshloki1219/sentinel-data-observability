@@ -18,7 +18,7 @@ from sentinel.governance.approval import snooze_expired
 from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract
 from sentinel.observability.detection.operational import is_limited
-from sentinel.observability.detection.rules import _Z_THRESHOLD, baseline_fetch_n, same_day_kind
+from sentinel.observability.detection.rules import _Z_THRESHOLD, NOT_EVALUATED, baseline_fetch_n, same_day_kind
 from sentinel.observability.detection.statistical import _ABS_SIGMA_FLOOR, _REL_SIGMA_FLOOR
 from sentinel.observability.store import to_utc
 from sentinel.schemas import Anomaly, Incident, IncidentStatus, IntentConfig, RunMetrics
@@ -78,6 +78,8 @@ def sentence(inc: Incident) -> str:
         "operational": f"Job {stage} had a problem: {op_badge(a)}",
         "external": f"Check {a.metric.removeprefix('external.').replace('_', ' ')} failed on {stage}",
     }.get(ct, f"{col} on {stage} needs a look")
+    if a.observed == NOT_EVALUATED:
+        what = f"the {col} rule could not be checked on {stage}"
     more = f" and {len(inc.anomalies) - 1} more" if len(inc.anomalies) > 1 else ""
     return (what[0].upper() + what[1:]) + more
 
@@ -482,7 +484,9 @@ def measures(store, dataset: str, step: str, intent: Optional[IntentConfig], tab
                                           baseline_only=True)
         history = same_day_kind(before, last.ts_run, intent) if intent else before[: config.BASELINE_WINDOW]
         names = ["row_count", "freshness_minutes", *(f"null_rate.{c}" for c in last.null_rate),
-                 "uniqueness.duplicate_rate", *(f"mean_range.{c}" for c in last.column_means), *last.rule_violations]
+                 *(f"mean_range.{c}" for c in last.column_means), *last.rule_violations]
+        if intent and set(intent.unique_key) <= {c.name for c in last.schema_}:  # checked only with the whole key
+            names.append("uniqueness.duplicate_rate")
         for metric in names:
             band, forming = _contract_limit(metric, intent), None
             if band is None and metric.partition(".")[0] not in ("row_count", "null_rate"):
