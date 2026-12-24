@@ -33,7 +33,7 @@ def test_the_readme_example_runs_as_written(tmp_path):
     import subprocess
     repo = Path(__file__).resolve().parent.parent
     readme = (repo / "README.md").read_text(encoding="utf-8")
-    section = readme.split("### Use Sentinel in your own pipeline", 1)[1]
+    section = readme.split("## Use Sentinel in your own pipeline", 1)[1]
     found = [re.search(rf"```{lang}\n(.*?)```", section, re.S) for lang in ("yaml", "python")]
     assert all(found), "README's 'Use Sentinel in your own pipeline' section needs a yaml block and a python block"
     contract, example = (m[1] for m in found)
