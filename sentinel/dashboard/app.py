@@ -286,6 +286,8 @@ def _render_page(store: SentinelStore):
 
     try:
         everywhere = store.list_incidents(500)
+        listed = {i.incident_id for i in everywhere}
+        everywhere += [i for i in store.get_open_incidents() if i.incident_id not in listed]  # older, still open
     except Exception:
         everywhere = []
     dataset = _render_sidebar(store)

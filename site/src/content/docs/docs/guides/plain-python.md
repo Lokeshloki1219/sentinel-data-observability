@@ -44,6 +44,10 @@ Then open `sentinel dashboard` to see the incidents and approve or reject the su
 
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
+## Slack alerts
+
+Set `SLACK_WEBHOOK_URL` in the environment or `.env`, and `observe_run` posts every new high or critical incident to that channel. Pass `slack_webhook=""` to keep one call quiet.
+
 ## Your own checks
 
 Results of your own checks go in as `observe_run(..., checks=[ExternalCheck(name=..., status="fail")])`. A check alert clears once later runs report `pass` for it. `not_run` neither alerts nor clears.

@@ -78,7 +78,7 @@ def test_a_failed_build_opens_one_incident_and_observing_it_again_does_nothing(w
 def test_a_clean_build_reads_every_model_table(warehouse):
     store = SentinelStore(":memory:")
     observe_dbt(store, INTENT, FIXTURES / "pass", warehouse, period_end=DAY_END, dbt_exit=0)
-    run_id = store.get_recent_run_ids("nyc311_dbt", 1)[0]
+    run_id = store.list_runs("nyc311_dbt", 1)[0]
     assert store.run_stages(run_id)["data"] == ["stg_requests", "requests_by_borough"]
     assert store.get_run(run_id)["delivery_id"] == load_dbt_run(FIXTURES / "pass").invocation_id
 
@@ -101,7 +101,7 @@ def test_unit_tests_model_versions_and_custom_schemas_keep_their_own_names(tmp_p
     con.close()
     store = SentinelStore(":memory:")
     observe_dbt(store, INTENT, FIXTURES / "extra", path, period_end=DAY_END, dbt_exit=0)
-    run_id = store.get_recent_run_ids("nyc311_dbt", 1)[0]
+    run_id = store.list_runs("nyc311_dbt", 1)[0]
     assert set(store.run_stages(run_id)["data"]) == {"stg_requests", "borough_dim", "counts_v1", "counts_v2",
                                                      "requests_by_borough"}
 
@@ -153,7 +153,7 @@ def test_observe_dbt_command_takes_the_day_in_the_contracts_time_zone(warehouse,
     assert cli.main([*args, "--day", "2026-12-01", "--dbt-exit", "0"]) == 0
     assert "nyc311_dbt at 2026-12-02T05:00:00+00:00" in capsys.readouterr().err
     store = SentinelStore(str(db))
-    assert store.get_run(store.get_recent_run_ids("nyc311_dbt", 1)[0])["period_end"] == DAY_END
+    assert store.get_run(store.list_runs("nyc311_dbt", 1)[0])["period_end"] == DAY_END
     store.con.close()
     with pytest.raises(SystemExit):  # a time without an offset is ambiguous
         cli.main([*args, "--period-end", "2026-12-02T00:00:00"])
@@ -193,3 +193,21 @@ def test_observe_dbt_command_names_each_problems_own_stage(tmp_path, monkeypatch
     contract.write_text("dataset: orders\nowner: t\n", encoding="utf-8")
     assert dbt.main(["--contract", str(contract), "--warehouse", "w.duckdb", "--day", "2026-12-01"]) == 0
     assert "abc123  stg_orders: freshness_minutes, fct_orders: freshness_minutes" in capsys.readouterr().err
+
+
+def test_the_store_is_free_while_the_warehouse_is_read(warehouse, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    import sentinel.integrations.dbt as dbt
+    path, real, seen = str(tmp_path / "s.duckdb"), dbt.read_tables, []
+
+    def read(*a):
+        code = "import sys, duckdb; duckdb.connect(sys.argv[1]).close()"  # another process, writing
+        seen.append(subprocess.run([sys.executable, "-c", code, path], capture_output=True).returncode)
+        return real(*a)
+    monkeypatch.setattr(dbt, "read_tables", read)
+    store = SentinelStore(path)
+    observe_dbt(store, INTENT, FIXTURES / "pass", warehouse, period_end=DAY_END)
+    assert seen == [0] and store.count_runs("nyc311_dbt") == 1
+    store.close()

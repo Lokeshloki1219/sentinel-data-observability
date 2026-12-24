@@ -193,6 +193,7 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
     playbook's candidate causes: volume vs baseline, job duration vs baseline,
     retries, exit_code, freshness vs SLA, and whether the schema just changed.
     """
+    from sentinel.observability.detection.rules import check_schema
     from sentinel.observability.detection.statistical import compute_zscore
 
     a = ctx.anomaly
@@ -225,7 +226,7 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
                  else f"{round(cur.freshness_minutes)}min")
         digest["freshness"] = f"{fresh} vs SLA {ctx.intent.freshness_sla_minutes}min"
         prev = hist[0] if hist else None
-        digest["schema_changed_vs_prev"] = bool(prev and prev.schema_hash != cur.schema_hash)
+        digest["schema_changed_vs_prev"] = check_schema(cur, prev) is not None
         # The run ends at the midnight after its data's day; in the contract's time zone when it has one.
         tz = ZoneInfo(ctx.intent.weekend_baseline_tz) if ctx.intent.weekend_baseline_tz else timezone.utc
         ts = cur.ts_run if cur.ts_run.tzinfo else cur.ts_run.replace(tzinfo=timezone.utc)

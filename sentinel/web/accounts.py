@@ -209,9 +209,11 @@ class Accounts:
     # ── sessions ───────────────────────────────────────────────────────────
 
     def new_session(self, name: Optional[str], mode: Mode) -> str:
-        raw = secrets.token_urlsafe(32)
+        raw, now = secrets.token_urlsafe(32), self._now()
         with self._db() as db:
-            db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (_sha(raw), name, mode, self._now().isoformat()))
+            expired = (now - timedelta(hours=SESSION_HOURS)).isoformat()
+            db.execute("DELETE FROM sessions WHERE created_at < ?", (expired,))
+            db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (_sha(raw), name, mode, now.isoformat()))
         return raw
 
     def session(self, raw: str) -> Optional[Session]:

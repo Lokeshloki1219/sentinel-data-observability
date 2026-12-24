@@ -82,6 +82,7 @@ def create_app(settings: WebSettings) -> FastAPI:
     app.state.accounts, app.state.settings = accounts, settings
     app.state.cookie_name = "__Host-sentinel_session" if https else "sentinel_session"
     sign_in_slots = asyncio.Semaphore(4)
+    signing_in: set[tuple[str, str]] = set()  # (name, client) of each try being answered
 
     def set_cookie(response: Response, raw: str) -> None:
         response.set_cookie(app.state.cookie_name, raw, max_age=SESSION_HOURS * 3600, path="/",
@@ -135,9 +136,16 @@ def create_app(settings: WebSettings) -> FastAPI:
         client = request.client.host if request.client else "unknown"
         name, password = clean(body.name), clean(body.password)
         if name is not None and password is not None:
-            await asyncio.sleep(accounts.delay_for(name, client))
-            async with sign_in_slots:
-                ok = await run_in_threadpool(accounts.check_password, name, password, client)
+            # One try at a time: tries sent together would all read the same count of failures.
+            if (name, client) in signing_in:
+                raise HTTPException(429, "Another sign-in with this name is still running. Try again in a moment.")
+            signing_in.add((name, client))
+            try:
+                await asyncio.sleep(accounts.delay_for(name, client))
+                async with sign_in_slots:
+                    ok = await run_in_threadpool(accounts.check_password, name, password, client)
+            finally:
+                signing_in.discard((name, client))
         else:
             ok = False
         if not ok:

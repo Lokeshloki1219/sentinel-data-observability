@@ -34,17 +34,17 @@ def test_quarantine_roundtrip():
 
     # Quarantining raw also pulls the rows derived from it in every later stage.
     from sentinel.pipeline.flows import PIPELINE_STAGES
-    before = {s: len(store.get_batch(s, run_id)) for s in PIPELINE_STAGES}
+    before = {s: store.count_batch_rows(s, run_id) for s in PIPELINE_STAGES}
     assert before["raw_transactions"] > 0, "Batch rows were not persisted (P0-5 regression)"
 
     res = executor.execute(ActionType.quarantine_batch, "raw_transactions", run_id)
     assert res["success"], f"Quarantine failed: {res}"
     assert res["rows_moved"] == sum(before.values())
-    assert all(len(store.get_batch(s, run_id)) == 0 for s in PIPELINE_STAGES)
+    assert all(store.count_batch_rows(s, run_id) == 0 for s in PIPELINE_STAGES)
 
     undo = executor.undo(ActionType.quarantine_batch, "raw_transactions", run_id)
     assert undo["success"], f"Un-quarantine failed: {undo}"
-    assert {s: len(store.get_batch(s, run_id)) for s in PIPELINE_STAGES} == before
+    assert {s: store.count_batch_rows(s, run_id) for s in PIPELINE_STAGES} == before
     print("  quarantine + undo round-trip OK")
 
 

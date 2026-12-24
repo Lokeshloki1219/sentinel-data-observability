@@ -15,7 +15,12 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
+
+
+class _Model(BaseModel):
+    # JSON has no infinity or NaN: by default they are written as null, which a float field can't read back.
+    model_config = {"ser_json_inf_nan": "strings"}
 
 
 def _utcnow() -> datetime:
@@ -165,7 +170,7 @@ class ActorType(str, Enum):
 
 # ── 7.1  IntentConfig ──────────────────────────────────────────────────────
 
-class ExpectedVolume(BaseModel):
+class ExpectedVolume(_Model):
     min_rows: int = Field(ge=0)
     max_rows: int = Field(gt=0)
 
@@ -176,7 +181,7 @@ class ExpectedVolume(BaseModel):
         return self
 
 
-class ColumnRange(BaseModel):
+class ColumnRange(_Model):
     min: float
     max: float
 
@@ -187,7 +192,7 @@ class ColumnRange(BaseModel):
         return self
 
 
-class RowRule(BaseModel):
+class RowRule(_Model):
     """A row-level business rule from the data owner: *expr* must hold on every row.
 
     *expr* and *where* are pandas ``DataFrame.eval`` expressions over the batch's
@@ -200,13 +205,13 @@ class RowRule(BaseModel):
     max_violation_pct: float = Field(0.0, ge=0.0, le=1.0)
 
 
-class JobLimits(BaseModel):
+class JobLimits(_Model):
     """Duration / retry limits for one job that is not a data stage (e.g. a fetch task)."""
     max_duration_seconds: Optional[float] = Field(None, gt=0)
     max_retries: Optional[int] = Field(None, ge=0)
 
 
-class IntentConfig(BaseModel):
+class IntentConfig(_Model):
     dataset: str
     owner: str
     consumers: List[str] = Field(default_factory=list)
@@ -264,12 +269,27 @@ class IntentConfig(BaseModel):
 
 # ── 7.2  RunMetrics ───────────────────────────────────────────────────────
 
-class ColumnSchema(BaseModel):
+class ColumnSchema(_Model):
     name: str
     dtype: str
+    without_gaps: str = ""  # the type its values would have without empty ones; "any" = no rows
+
+    @model_serializer(mode="wrap")
+    def _short(self, handler):  # leave the usual "" out: every column is stored and sent to the AI
+        data = handler(self)
+        if not self.without_gaps:
+            data.pop("without_gaps", None)
+        return data
+
+    def retyped_from(self, before: "ColumnSchema") -> bool:
+        """True when the type changed, and empty values in the column don't explain it."""
+        # shortcut: a type change right after a day without rows is missed; compare with the last day
+        # that had rows if that matters.
+        now, then = {self.dtype, self.without_gaps} - {""}, {before.dtype, before.without_gaps} - {""}
+        return not (now & then or "any" in now | then)
 
 
-class NumericStats(BaseModel):
+class NumericStats(_Model):
     mean: float
     std: float
     p05: float
@@ -279,7 +299,7 @@ class NumericStats(BaseModel):
     max: float
 
 
-class RunMetrics(BaseModel):
+class RunMetrics(_Model):
     run_id: str
     dataset: str
     stage: str
@@ -312,7 +332,7 @@ class RunMetrics(BaseModel):
 
 # ── 7.3  OperationalSignals ───────────────────────────────────────────────
 
-class OperationalSignals(BaseModel):
+class OperationalSignals(_Model):
     run_id: str = ""  # observe_run sets it
     job_name: str
     status: JobStatus
@@ -324,7 +344,7 @@ class OperationalSignals(BaseModel):
     upstream_jobs: List[str] = Field(default_factory=list)
 
 
-class ExternalCheck(BaseModel):
+class ExternalCheck(_Model):
     """The result of a check the team's own tooling ran (a dbt test, a Great Expectations suite)."""
     name: str = Field(min_length=1)
     status: CheckStatus
@@ -334,7 +354,7 @@ class ExternalCheck(BaseModel):
 
 # ── 7.4  Anomaly ──────────────────────────────────────────────────────────
 
-class Anomaly(BaseModel):
+class Anomaly(_Model):
     anomaly_id: str
     run_id: str
     dataset: str
@@ -351,7 +371,7 @@ class Anomaly(BaseModel):
 
 # ── 7.5  ReasoningContext ─────────────────────────────────────────────────
 
-class MemoryRecord(BaseModel):
+class MemoryRecord(_Model):
     """Forward-declared here so ReasoningContext can reference it."""
     incident_id: str
     dataset: str
@@ -362,7 +382,7 @@ class MemoryRecord(BaseModel):
     outcome: Optional[Outcome] = None        # forward ref resolved below
 
 
-class ReasoningContext(BaseModel):
+class ReasoningContext(_Model):
     anomaly: Anomaly
     intent: IntentConfig
     recent_metrics: List[RunMetrics] = Field(default_factory=list)
@@ -380,7 +400,7 @@ class ReasoningContext(BaseModel):
 
 # ── 7.6  ReasoningOutput ─────────────────────────────────────────────────
 
-class SuggestedAction(BaseModel):
+class SuggestedAction(_Model):
     type: ActionType
     target: str = ""
     rationale: str = ""
@@ -392,7 +412,7 @@ class Likelihood(str, Enum):
     low = "low"
 
 
-class DifferentialCause(BaseModel):
+class DifferentialCause(_Model):
     """One candidate root cause in a differential diagnosis.
 
     Pairs a plausible cause with the signal that rules it in/out (or what to
@@ -405,7 +425,7 @@ class DifferentialCause(BaseModel):
     fix: str = ""             # targeted remedy for THIS cause
 
 
-class ReasoningOutput(BaseModel):
+class ReasoningOutput(_Model):
     severity: SeverityLevel
     likely_root_cause: str
     caused_by: CausedBy
@@ -417,7 +437,7 @@ class ReasoningOutput(BaseModel):
 
 # ── 7.7  Incident ────────────────────────────────────────────────────────
 
-class Incident(BaseModel):
+class Incident(_Model):
     incident_id: str
     created_at: datetime
     dataset: str
@@ -443,7 +463,7 @@ class Incident(BaseModel):
 
 # ── 7.8  ActionDefinition ────────────────────────────────────────────────
 
-class ActionDefinition(BaseModel):
+class ActionDefinition(_Model):
     action_type: ActionType
     risk_tier: RiskTier
     reversible: bool
@@ -453,7 +473,7 @@ class ActionDefinition(BaseModel):
 
 # ── 7.9  Resolution ──────────────────────────────────────────────────────
 
-class Resolution(BaseModel):
+class Resolution(_Model):
     resolution_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     incident_id: str
     decision: DecisionType
@@ -466,7 +486,7 @@ class Resolution(BaseModel):
 
 # ── 7.10 Outcome ─────────────────────────────────────────────────────────
 
-class Outcome(BaseModel):
+class Outcome(_Model):
     incident_id: str
     resolved: bool
     resolved_at: Optional[datetime] = None
@@ -477,13 +497,13 @@ class Outcome(BaseModel):
 
 # ── 7.11 SuppressionRule ─────────────────────────────────────────────────
 
-class SuppressionMatch(BaseModel):
+class SuppressionMatch(_Model):
     metric: str
     check_type: str
     condition: str = ""
 
 
-class SuppressionRule(BaseModel):
+class SuppressionRule(_Model):
     rule_id: str
     dataset: str
     match: SuppressionMatch
@@ -500,7 +520,7 @@ class SuppressionRule(BaseModel):
 
 # ── 7.13 AuditEntry ──────────────────────────────────────────────────────
 
-class AuditEntry(BaseModel):
+class AuditEntry(_Model):
     entry_id: str
     ts: datetime = Field(default_factory=_utcnow)
     incident_id: Optional[str] = None

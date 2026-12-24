@@ -3,6 +3,29 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
+## Unreleased
+
+**Changes to know before you upgrade**
+
+- A contract file with a setting Sentinel doesn't know, such as `expected_range` for `expected_ranges`, is refused, and the error names it. Before, it was ignored without a word, and its check never ran.
+- `observe_run` posts high and critical incidents to Slack when `SLACK_WEBHOOK_URL` is set, as the settings page says. Before, it needed `slack_webhook=`. Pass `slack_webhook=""` to post nothing.
+
+**Fixes**
+
+- An infinite value in a watched column is recorded and raises an alert. Before, the whole run failed and nothing was saved.
+- When the AI report can't be saved, for example because the database connection dropped, the Slack alert is still sent.
+- Row rules work on dbt columns with an empty value. Before, one empty value stopped the rule.
+- `accepted_values: [1, 2]` no longer reports every row when the column has an empty value.
+- `expected_ranges` also checks numbers kept as text or `Decimal`. When a column has values but none is a number, a medium alert says so from the second run in a row.
+- A `unique_key` of several columns is checked only in stages that have all of them. Before, a stage with one of the columns could report false duplicates.
+- An empty value, or an empty day, no longer looks like a changed column type.
+- A Slack alert without an AI report says what broke. Texts longer than Slack allows are cut, instead of Slack refusing the alert.
+- Two columns with the same name give an error that names them.
+- Wrong passwords sent at the same time no longer skip the web app's sign-in wait: one try at a time for each name and address. Expired sign-ins are deleted.
+- The Streamlit dashboard lists open incidents older than the newest 500.
+- `sentinel observe-dbt` lets go of the DuckDB store while it reads the warehouse, so the dashboard stays usable.
+- A run no longer re-checks the open incidents of every other dataset.
+
 ## v0.1.3
 
 **Fixes**

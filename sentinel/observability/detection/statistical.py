@@ -95,7 +95,6 @@ def align_profiles(profiles: List[Dict[str, float]]) -> List[Dict[str, float]]:
 def compute_psi(
     current_dist: Dict[str, float],
     baseline_dist: Dict[str, float],
-    bins: int = 10,
 ) -> float:
     """Compute the Population Stability Index (PSI) between two
     categorical distributions.
@@ -111,9 +110,6 @@ def compute_psi(
         Current (observed) distribution.
     baseline_dist : dict[str, float]
         Expected / baseline distribution.
-    bins : int
-        Unused for categorical PSI but kept in the signature for API
-        symmetry with histogram-based PSI.
 
     Returns
     -------

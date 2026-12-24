@@ -91,32 +91,11 @@ def _preview_quarantine_batch(target: str, dataset: str) -> PreviewResult:
     )
 
 
-def _preview_backfill(target: str, dataset: str) -> PreviewResult:
-    """Preview a backfill operation."""
-    return PreviewResult(
-        action_type=ActionType.backfill,
-        target=target,
-        description=(
-            f"Backfill the window '{target}' for dataset '{dataset}' by "
-            f"re-ingesting from the data source.  This will overwrite the "
-            f"existing batch for the specified window."
-        ),
-        estimated_effect=(
-            "Data for the backfill window will be re-fetched and "
-            "re-processed.  If the source data has been corrected, the "
-            "anomaly should resolve after the backfill completes."
-        ),
-        reversible=True,
-        risk_tier=RiskTier.medium,
-    )
-
-
 # ── Dispatch table ────────────────────────────────────────────────────────
 
 _PREVIEW_DISPATCH = {
     ActionType.rerun_job: _preview_rerun_job,
     ActionType.quarantine_batch: _preview_quarantine_batch,
-    ActionType.backfill: _preview_backfill,
 }
 
 
@@ -135,8 +114,7 @@ def preview_action(
         The action to preview.
     target:
         The target entity — a job name for ``rerun_job``, a run/batch ID
-        for ``quarantine_batch``, or a time-window identifier for
-        ``backfill``.
+        for ``quarantine_batch``.
     dataset:
         The dataset affected by the action.
 

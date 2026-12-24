@@ -304,3 +304,18 @@ def test_config_keeps_a_postgres_url_and_memory_in_home(monkeypatch):
     finally:
         monkeypatch.delenv("SENTINEL_DB_URL")
         importlib.reload(cfg)
+
+
+def test_an_infinite_value_is_recorded_and_alerts(store):
+    import pandas as pd
+
+    from sentinel.schemas import IntentConfig
+    c = IntentConfig(dataset="orders", owner="t", freshness_sla_minutes=0, key_columns=["amount"],
+                     expected_ranges={"amount": {"min": 0, "max": 100}})
+    good = {"orders": pd.DataFrame({"amount": [1.0, 2.0, 50.0]})}
+    assert obs(store, c, 0, stages=good) == []
+    (inc,) = obs(store, c, 1, stages={"orders": pd.DataFrame({"amount": [1.0, float("inf"), 50.0]})})
+    assert [a.metric for a in inc.anomalies] == ["validity.amount"]
+    for d in (2, 3, 4):
+        assert obs(store, c, d, stages=good) == []
+    assert store.get_incident(inc.incident_id).status == IncidentStatus.resolved
