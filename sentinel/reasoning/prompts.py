@@ -178,19 +178,24 @@ def _origin(ctx: ReasoningContext) -> str:
         before = [st for st in before if st in reads]
     clean = [st for st in before if st in ctx.stage_rows]
     if not clean:
-        jobs = f"; the data of the jobs before it ({', '.join(before)}) was not measured" if before else ""
+        jobs = f" ({', '.join(before)})" if before else ""
         if any(o.job_name == first and o.status == JobStatus.failed for o in ctx.operational):
             return (f"present from the first stage ({first}), whose own job failed: "
-                    f"the data is what that job left behind{jobs}")
-        if list(ctx.stage_rows) == [first]:
-            return (f"only {first} was measured: these signals can't tell whether the data came in like this "
-                    f"or the {first} step's own code did it{jobs}")
-        return f"present from the first stage ({first}): the data arrived this way{jobs}"
+                    "the data is what that job left behind")
+        if before or list(ctx.stage_rows) == [first]:
+            return (f"nothing before {first} was measured{jobs}: these signals can't tell whether the data came in "
+                    f"like this or the {first} step's own code did it")
+        return f"present from the first stage ({first}): the data arrived this way"
     # Said only here: as a rule in the system prompt it also stopped re-runs of jobs that failed.
     again = "" if any(o.status != JobStatus.success for o in ctx.operational) else (
         "; no job failed, so a re-run would repeat it")
-    retyped = any(x.stage == first and x.check_type == CheckType.schema for x in [ctx.anomaly, *ctx.related_anomalies])
-    how = f"the columns changed at {first} (a schema change)" if retyped else f"introduced by the {first} transform"
+    kinds = {x.check_type for x in [ctx.anomaly, *ctx.related_anomalies]
+             if x.stage == first and x.check_type != CheckType.operational}
+    how = f"introduced by the {first} transform"
+    if kinds == {CheckType.schema}:
+        how = f"the columns changed at {first} (a schema change)"
+    elif CheckType.schema in kinds:
+        how += ", whose columns changed too"
     return f"first appears at {first}; upstream stages {', '.join(clean)} show no anomaly: {how}{again}"
 
 
@@ -222,6 +227,11 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
         digest["origin"] = origin
     if ctx.stage_rows:
         digest["rows_by_stage"] = " → ".join(f"{st}={n}" for st, n in ctx.stage_rows.items())
+    told = [o.job_name for o in ctx.operational if o.status == JobStatus.failed and o.error_message]
+    if told:  # here and not in the system prompt, for the same reason as in _origin
+        digest["job_errors"] = (
+            f"{', '.join(told)} failed with the error_message in `operational`: a re-run helps only if "
+            "that error can pass by itself; if someone must change something first, the action is manual")
     if ctx.columns_by_stage:
         digest["columns_by_stage"] = ctx.columns_by_stage
 

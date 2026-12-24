@@ -142,7 +142,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
     if stale:
         logger.warning("Not reading the dbt results in %s: %s", target_dir, stale)
         signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.failed,
-                                      started_at=datetime.now(timezone.utc), exit_code=dbt_exit)]
+                                      started_at=datetime.now(timezone.utc), exit_code=dbt_exit, error_message=stale)]
     else:
         too_large: Dict[str, str] = {}
         if run.tables:

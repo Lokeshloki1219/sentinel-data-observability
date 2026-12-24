@@ -7,7 +7,14 @@ Sentinel asks an LLM to turn an incident's symptoms into a report. Claude is the
 
 ## What the AI gets
 
-The AI gets an incident's symptoms, column summaries (such as medians, empty shares and the most common values), job results, your contract and similar past incidents. It never gets your tables' rows. Two texts can quote a value from your data: a failed job's `error_message` (dbt's own message for a dbt model) and the message of a failed check. Passwords in an `error_message` are hidden, and it is cut to 500 characters.
+The AI gets an incident's symptoms, column summaries (such as medians, empty shares and the most common values), job results, your contract and similar past incidents. It never gets your tables' rows, but some single values from them can be in what it gets:
+
+- the most common values of a watched text column
+- the lowest and highest value of a watched number column
+- a failed job's `error_message` (dbt's own message for a dbt model)
+- the message of a failed check
+
+An `error_message` is cut to 500 characters, and passwords written in the usual ways are hidden in it. Leave it out if your errors can hold secrets.
 
 ## Other LLM providers
 

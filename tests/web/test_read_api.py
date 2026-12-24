@@ -507,3 +507,14 @@ def test_openai_key_counts_only_for_api_openai_com(monkeypatch):
     assert ping.key_set() is True
     monkeypatch.setattr(config, "LLM_BASE_URL", "https://gateway.example/v1")
     assert ping.key_set() is False
+
+
+@pytest.mark.parametrize("suggested, first", [
+    (None, "rerun_job"), ("manual", "quarantine_batch"), ("rerun_job", "rerun_job")])
+def test_a_rerun_the_report_did_not_suggest_is_not_offered_first(app_client, seeded, store_url, suggested, first):
+    inc, _ = seeded  # the page shows the first option before anyone chooses
+    with _Store(store_url) as store:
+        report = _report(action=ActionType(suggested), target=inc.stage) if suggested else None
+        store.update_incident(store.get_incident(inc.incident_id).model_copy(update={"report": report}))
+    options = app_client.get(f"/api/incidents/{inc.incident_id}").json()["options"]
+    assert options[0]["action"] == first and {"rerun_job", "quarantine_batch"} <= {o["action"] for o in options}

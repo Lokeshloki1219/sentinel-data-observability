@@ -31,14 +31,15 @@ def columns_by_stage(anomalies: List[Anomaly], metrics: Dict[str, RunMetrics]) -
     for col in columns:
         stages = []
         for stage, m in metrics.items():
-            if col not in m.null_rate:
-                continue
-            stats, shares = m.numeric_stats.get(col), m.categorical_dist.get(col)
-            seen = f"median={stats.p50:.6g}, " if stats else ""
+            stats, shares, empty = m.numeric_stats.get(col), m.categorical_dist.get(col), m.null_rate.get(col)
+            seen = [f"median={stats.p50:.6g}"] if stats else []
             if shares:
                 top = sorted(shares.items(), key=lambda kv: -kv[1])[:3]
-                seen = "top " + ", ".join(f"{value} {share:.0%}" for value, share in top) + ", "
-            stages.append(f"{stage}: {seen}empty={100 * m.null_rate[col]:.3g}%")
+                seen = ["top " + ", ".join(f"{str(value)[:40]} {share:.0%}" for value, share in top)]
+            if empty is not None:
+                seen.append(f"empty={100 * empty:.3g}%")
+            if seen:
+                stages.append(f"{stage}: {', '.join(seen)}")
         if len(stages) > 1 and len(out) < _MAX_COLUMNS:
             out[col] = " → ".join(stages)
     return out

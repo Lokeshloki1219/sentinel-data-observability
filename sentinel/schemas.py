@@ -333,6 +333,22 @@ class RunMetrics(_Model):
 
 # ── 7.3  OperationalSignals ───────────────────────────────────────────────
 
+# shortcut: the usual ways to write a password, not all of them; a secret scanner if one slips through.
+_SECRETS = [re.compile(p, re.IGNORECASE) for p in (
+    r"""(://[^:/@\s"']*:)(?!\d+/)[^\s"'/]*(?=@)""",  # in a URL; not a port
+    r"\b(bearer\s+)[\w.~+/=-]{8,}",
+    # password=x, "password": "x y", Pwd={x}, x-api-key: x. A bare "token: ..." is a parser's message.
+    r"""((?:password|passwd|pwd|secret|token|(?:api|access|account)[_-]?key|authorization)[\w-]{0,30}"""
+    r"""(?:["']?\s*(?:=|%3d)|["']\s*:|(?<!token):)\s*(?:(?:bearer|basic)\s+)?)"""
+    r"""(?!\*\*\*)(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s&;,)]+)""",
+)]
+
+
+def _ends(text: str, size: int) -> str:
+    """*text*, or its two ends when it is longer than *size*."""
+    return text if len(text) <= size else f"{text[:size // 2]} … {text[-size // 2:]}"
+
+
 class OperationalSignals(_Model):
     run_id: str = ""  # observe_run sets it
     job_name: str
@@ -345,13 +361,17 @@ class OperationalSignals(_Model):
     upstream_jobs: List[str] = Field(default_factory=list)
     error_message: str = ""  # why it failed; stored and sent to the AI, so kept short and without passwords
 
-    @field_validator("error_message")
+    @field_validator("error_message", mode="before")
     @classmethod
-    def _short_and_without_passwords(cls, text: str) -> str:
-        # Hidden before the cut: half a password would no longer look like one.
-        text = re.sub(r"(://[^:/@\s]*:)[^@\s]*@", r"\1***@", text)
-        text = re.sub(r"(?i)((?:password|passwd|pwd|secret|token|api_?key)\s*=\s*)[^\s&;,)]+", r"\1***", text)
-        return text if len(text) <= 500 else f"{text[:250]} … {text[-250:]}"
+    def _short_and_without_passwords(cls, text: object) -> str:
+        # The database takes neither NUL nor half a character (a file name that isn't UTF-8).
+        text = str(text or "").replace("\x00", "").encode("utf-8", "replace").decode()
+        # Hidden before the cut to 500: half a password would no longer look like one. The first cut
+        # only bounds the work.
+        text = _ends(text, 10_000)
+        for secret in _SECRETS:
+            text = secret.sub(r"\1***", text)
+        return _ends(text, 500)
 
 
 class ExternalCheck(_Model):

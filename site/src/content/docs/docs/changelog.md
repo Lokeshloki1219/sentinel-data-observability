@@ -9,7 +9,7 @@ description: What changed in each Sentinel release.
 
 - A contract file with a setting Sentinel doesn't know, such as `expected_range` for `expected_ranges`, is refused, and the error names it. Before, it was ignored without a word, and its check never ran.
 - `observe_run` posts high and critical incidents to Slack when `SLACK_WEBHOOK_URL` is set, as the settings page says. Before, it needed `slack_webhook=`. Pass `slack_webhook=""` to post nothing.
-- When a dbt model fails, dbt's error message is stored with the run and sent to your AI provider for the report. It can quote a value from your data. Passwords in it are hidden, and it is cut to 500 characters.
+- When a dbt model fails, dbt's error message is stored with the run and sent to your AI provider for the report. It can quote a value from your data. Passwords written in the usual ways are hidden in it, and it is cut to 500 characters.
 
 **New**
 
@@ -18,8 +18,8 @@ description: What changed in each Sentinel release.
 
 **Fixes**
 
-- When only one stage is measured, the AI is no longer told that the data arrived broken. A column that changes at a transform is no longer described to it as a transform bug.
-- A report that blames a code bug or a changed column no longer suggests a re-run, which would repeat the problem. It suggests a fix by hand. You can still choose a re-run yourself.
+- When nothing before a stage was measured, or that stage's own job failed, the AI is no longer told that the data arrived broken. A column that changes at a transform is no longer described to it as a transform bug.
+- A report that blames a code bug or a changed column no longer suggests a re-run, which would repeat the problem. It suggests a fix by hand, unless a job failed without an error text: then the code bug is only a guess. You can still choose a re-run yourself. The web app lists a re-run that the report didn't suggest last.
 - An infinite value in a watched column is recorded and raises an alert. Before, the whole run failed and nothing was saved.
 - When the AI report can't be saved, for example because the database connection dropped, the Slack alert is still sent.
 - Row rules work on dbt columns with an empty value. Before, one empty value stopped the rule.

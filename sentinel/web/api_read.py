@@ -215,6 +215,8 @@ def _options(incident: Incident, store) -> list[dict]:
     suggested = incident.report.suggested_action if incident.report else None
     real = [t for t in ActionType if t not in (ActionType.none, ActionType.manual)]
     pairs = [(suggested.type, suggested.target, True)] if suggested is not None and suggested.type in real else []
+    if suggested is not None:  # the page shows the first option: not a re-run the report didn't suggest
+        real.sort(key=lambda t: t == ActionType.rerun_job)
     pairs += [(t, incident.stage, False) for t in real if pairs[:1] != [(t, incident.stage, True)]]
     out = []
     for action, target, is_suggested in pairs:
