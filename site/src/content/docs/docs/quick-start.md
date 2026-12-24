@@ -11,7 +11,7 @@ Install it from PyPI:
 pip install "sentinel-observability[all]"
 ```
 
-The `all` extra adds incident memory, Claude reports, the dashboard and the web app. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
+The `all` extra adds incident memory, Claude reports and the web app. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
 
 ## Try it on a public sample
 
@@ -19,7 +19,7 @@ The `all` extra adds incident memory, Claude reports, the dashboard and the web 
 
 ```bash
 sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
-sentinel dashboard
+sentinel web
 ```
 
 Sentinel keeps its database in `data/` in the current folder. See [the command line](/sentinel-data-observability/docs/reference/cli/) for the other options, such as `wiki_rc` and `--fault`.
@@ -30,7 +30,7 @@ Write one data contract per dataset and send Sentinel each run. The [plain Pytho
 
 ## From a clone
 
-To work on Sentinel itself, or to see the dashboard on seeded demo data:
+To work on Sentinel itself, or to see the web app on seeded demo data:
 
 ```bash
 # 1. Create the environment and install (Python 3.11 or newer)
@@ -41,11 +41,17 @@ pip install -e ".[dev]"     # add ",viz" to regenerate the charts
 # 2. (optional) configure — only needed for LLM reports / Slack
 copy .env.example .env      # macOS/Linux: cp; set ANTHROPIC_API_KEY and/or SLACK_WEBHOOK_URL
 
-# 3. Seed the live dashboard DB (no API key needed)
+# 3. Build the web app's screens (Node 22 or newer; a pip install from PyPI has them already)
+cd web
+npm ci
+npm run build
+cd ..
+
+# 4. Seed the live DB (no API key needed)
 python scripts/seed_demo.py --fresh
 
-# 4. Launch the dashboard
-sentinel dashboard
+# 5. Launch the web app
+sentinel web
 ```
 
 ## Tried it?

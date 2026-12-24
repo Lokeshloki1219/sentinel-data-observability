@@ -146,7 +146,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
         if run.tables:
             # shortcut: each built model's whole table is loaded into pandas, up to the caps in
             # read_tables; compute metrics in SQL in the warehouse for bigger tables.
-            with store.released(wait_seconds=300):  # a long read must not keep the dashboard out
+            with store.released(wait_seconds=300):  # a long read must not keep the web app out
                 stages, too_large = read_tables(str(warehouse), run.tables)
         signals = [OperationalSignals(job_name=DBT_JOB, status=JobStatus.success, exit_code=dbt_exit,
                                       started_at=min((s.started_at for s in run.signals), default=run.generated_at),

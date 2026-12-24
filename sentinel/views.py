@@ -1,4 +1,4 @@
-"""What the screens show, worked out once for both dashboards (Streamlit and the web app).
+"""What the screens show, worked out from the store.
 
 Reads only: nothing here writes to the store.
 """
@@ -30,14 +30,8 @@ CONFIRMING = {IncidentStatus.acted, IncidentStatus.acknowledged_manual}
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 REPORT_WAIT = timedelta(minutes=5)  # no report this long after detection, with a provider set: it failed
 
-# Pipeline lineage of the PaySim demo, and the short names the dashboard's flow graph has room for.
+# Pipeline lineage of the PaySim demo.
 STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
-STAGE_LABELS = {
-    "raw_transactions": "raw",
-    "cleaned_typed": "cleaned",
-    "enriched": "enriched",
-    "fraud_scoring_features": "fraud_features",
-}
 DATA_CHECKS = {"freshness", "volume", "null_rate", "schema", "distribution", "validity", "uniqueness"}
 NOT_OK = {"failed", "skipped", "upstream_failed"}
 # Handled incidents no longer show as a live error on the flow graph.

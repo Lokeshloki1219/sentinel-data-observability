@@ -492,7 +492,7 @@ def test_12_old_demo_rerun_becomes_attempt_two_and_can_be_rerun(tmp_path, monkey
     parent, _ = day(s, 1)
     clean_days(s, [0, 2])
     m = run_pipeline(1, num_rows=2000)
-    m["reference_now"] += timedelta(minutes=1)  # how the old dashboard stored a re-run
+    m["reference_now"] += timedelta(minutes=1)  # how the first dashboard stored a re-run
     process_run(m, s, PAYSIM, reporter=None)
     s.con.close()
     old_db.downgrade(path)
@@ -972,37 +972,19 @@ def test_registry_an_incident_from_before_the_upgrade_keeps_the_contract_it_was_
     obs(s, contract(p, "a", criticality="low"), 1)
     assert load_contract(s, "a", inc.run_id).criticality.value == "high"
 
-def test_registry_the_dashboard_gate_follows_the_incidents_contract_not_the_latest(tmp_path, monkeypatch):
-    pytest.importorskip("chromadb")
-    testing = pytest.importorskip("streamlit.testing.v1")
-    from pathlib import Path
+def test_registry_the_approval_gate_follows_the_incidents_contract_not_the_latest(tmp_path):
+    from sentinel.action.executor import ActionExecutor
+    from sentinel.governance.decisions import check_approval
+    from sentinel.schemas import ActionType
 
-    from sentinel.config import config
-    from sentinel.schemas import ActionType, CausedBy, ReasoningOutput, SuggestedAction
-
-    class Rerun:
-        def generate_report(self, ctx):
-            return ReasoningOutput(severity=SeverityLevel.high, likely_root_cause="x",
-                                   caused_by=CausedBy.data_source, confidence=0.7,
-                                   suggested_action=SuggestedAction(type=ActionType.rerun_job, target="load")), True
-
-    path = str(tmp_path / "s.duckdb")
-    s = SentinelStore(path)
-    demo = {"kind": "demo", "day": 0}  # a run the dashboard can re-run, so the gate is shown
+    s = SentinelStore(":memory:")
     (inc,) = obs(s, contract(tmp_path, "a", criticality="critical"), 0, signals=[sig("load", "failed")],
-                 source=demo, reporter=Rerun())
-    assert inc.status == IncidentStatus.awaiting_approval
+                 source={"kind": "demo", "day": 0})  # a run Sentinel can re-run
     p = tmp_path / "later"
     p.mkdir()
     obs(s, contract(p, "a", criticality="low"), 1)  # a later, weaker contract
-    s.con.close()
-    monkeypatch.setattr(config, "DB_URL", path)
-    monkeypatch.setattr(config, "CHROMA_DIR", tmp_path / "chroma")
-    at = testing.AppTest.from_file(str(Path(rs.__file__).parents[1] / "dashboard" / "app.py"),
-                                   default_timeout=60).run()
-    assert not at.exception
     # critical asks the operator to type the incident's phrase; low would be one click
-    assert any(t.key and t.key.endswith("_sug_confirm") for t in at.text_input)
+    assert check_approval(inc, ActionType.rerun_job, "load", store=s, executor=ActionExecutor(s)).phrase
 
 def test_25b_a_jobs_own_limit_overrides_the_dataset_limit(tmp_path):
     s = SentinelStore(":memory:")

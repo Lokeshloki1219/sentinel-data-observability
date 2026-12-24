@@ -7,7 +7,7 @@ Sentinel watches the data a pipeline produces and the jobs that produce it. When
 
 Start here:
 
-- [Quick start](/sentinel-data-observability/docs/quick-start/): install Sentinel and open the dashboard.
+- [Quick start](/sentinel-data-observability/docs/quick-start/): install Sentinel and open the web app.
 - [Guides](/sentinel-data-observability/docs/guides/plain-python/): plug Sentinel into plain Python, dbt or Airflow, keep results in Postgres, pick an LLM provider.
 - [Concepts](/sentinel-data-observability/docs/concepts/six-layers/): the six layers, what Sentinel detects, contracts, approval and the audit log.
 - [Reference](/sentinel-data-observability/docs/reference/settings/): every setting, every command, every contract field.

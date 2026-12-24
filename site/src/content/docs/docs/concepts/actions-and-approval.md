@@ -38,6 +38,6 @@ A symptom that continues on the next run is added to its open incident, with no 
 
 Marking an incident "Not a problem" creates a 30-day rule. The rule limits the metric's actual value, not its score. Dismissing a +25% surge (12,500 rows on a 10,000 baseline) silences surges up to 13,750 rows, never a bigger surge and never a drop.
 
-## The dashboard
+## The web app
 
-The dashboard shows the health timeline, an incident feed with the report and Approve, Reject (reason-coded), Modify, Snooze and Undo controls, an action preview (a real dry run: how many rows would move), and the audit log.
+The [web app](/sentinel-data-observability/docs/guides/web-app/) shows the health timeline, an incident feed with the report and Approve, Reject (reason-coded), Modify, Snooze and Undo controls, an action preview (a real dry run: how many rows would move), and the audit log.

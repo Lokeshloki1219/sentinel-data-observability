@@ -192,6 +192,9 @@ def incidents(request: Request, dataset: Optional[str] = None,
                 seen = {i.incident_id for i in shown}
                 shown += [i for i in store.list_incidents(CLOSED_LIMIT, dataset=dataset, statuses=statuses,
                                                           id_prefix=q) if i.incident_id not in seen]
+            if view == "all":  # an old incident nobody closed is never left out
+                seen = {i.incident_id for i in shown}
+                shown += [i for i in mine if i.incident_id not in seen]
         else:
             shown = mine
         back = {i.incident_id: max(_resurfaced(i, store), default=None) for i in shown}
@@ -211,14 +214,15 @@ def incidents(request: Request, dataset: Optional[str] = None,
                 "truncated": truncated, "kept": kept})
 
 
-def _options(incident: Incident, store) -> list[dict]:
-    """The suggested action and each alternative on the incident's stage: what approving would do
-    and need, or why it can't be approved. Reads only (a preview never executes)."""
+def _options(incident: Incident, store, stage: Optional[str] = None) -> list[dict]:
+    """The suggested action and each alternative on *stage* (default: the incident's): what approving
+    would do and need, or why it can't be approved. Reads only (a preview never executes)."""
+    stage = stage or incident.stage
     executor = ActionExecutor(store)  # no rerun hook: check_approval only previews
     suggested = incident.report.suggested_action if incident.report else None
     real = [t for t in ActionType if t not in (ActionType.none, ActionType.manual)]
     pairs = [(suggested.type, suggested.target, True)] if suggested is not None and suggested.type in real else []
-    pairs += [(t, incident.stage, False) for t in real if pairs[:1] != [(t, incident.stage, True)]]
+    pairs += [(t, stage, False) for t in real if pairs[:1] != [(t, stage, True)]]
     out = []
     for action, target, is_suggested in pairs:
         base = {"action": action.value, "target": target, "suggested": is_suggested}
@@ -277,6 +281,17 @@ def incident_detail(incident_id: str, request: Request):
                       "mute_days": config.SUPPRESSION_TTL_DAYS, "mute_margin": config.SUPPRESSION_MARGIN},
         }
     return utc(detail)
+
+
+@router.get("/incidents/{incident_id}/options")
+def incident_options(incident_id: str, target: str, request: Request):
+    """The fixes on another stage or job of the incident's run, as ``options`` lists them for its own."""
+    with read_store(request.app) as store:
+        inc = store.get_incident(incident_id)
+        if inc is None:
+            raise HTTPException(404, "No such incident.")
+        found = _options(inc, store, target) if inc.status in DECIDABLE else []
+    return utc([o for o in found if o["target"] == target])
 
 
 @router.get("/contract")

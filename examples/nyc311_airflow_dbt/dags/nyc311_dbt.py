@@ -4,7 +4,7 @@ pick_day → wait_for_day → fetch_311_day → dbt_build → sentinel_check
 
 sentinel_check runs whatever happened before it (``trigger_rule="all_done"``) and records the
 DAG run, and the dbt build when it ran, as one Sentinel run. Approving a re-run in Sentinel's
-dashboard clears the failed task (or dbt_build) in that DAG run, so Airflow runs it again.
+web app clears the failed task (or dbt_build) in that DAG run, so Airflow runs it again.
 """
 
 from __future__ import annotations

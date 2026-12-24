@@ -147,6 +147,21 @@ describe("Incidents list", () => {
     await waitFor(() => expect(calls.some((c) => c.includes("view=confirming"))).toBe(true));
     await user.click(screen.getByRole("button", { name: "Snoozed" }));
     await waitFor(() => expect(calls.some((c) => c.includes("view=snoozed"))).toBe(true));
+    await user.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(calls.some((c) => c.includes("view=all"))).toBe(true));
+  });
+
+  it("filters by severity, keeps it in the URL, and says when none match", async () => {
+    const user = userEvent.setup();
+    incidents = (p) => reply(p.get("severity") === "critical" ? [row("cccc3333", { severity: "critical" })] : p.get("severity") ? [] : [row("aaaa1111")]);
+    renderAt("/?view=all");
+    await screen.findByRole("link", { name: /aaaa1111/ });
+    await user.selectOptions(screen.getByLabelText("Severity"), "Critical");
+    expect(await screen.findByRole("link", { name: /cccc3333/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /aaaa1111/ })).toBeNull();
+    expect(screen.getByTestId("where")).toHaveTextContent("/?view=all&severity=critical");
+    await user.selectOptions(screen.getByLabelText("Severity"), "Low");
+    expect(await screen.findByText("No incidents of low severity in this view.")).toBeInTheDocument();
   });
 
   it("searches and keeps the search in the URL", async () => {

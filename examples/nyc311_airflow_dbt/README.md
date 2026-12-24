@@ -2,7 +2,7 @@
 
 A daily Airflow DAG fetches one day of NYC 311 service requests, builds two dbt models from
 it, and lets Sentinel watch each DAG run. Everything runs in Docker: Airflow 3.4
-(LocalExecutor, Postgres), dbt-duckdb, and Sentinel's dashboard.
+(LocalExecutor, Postgres), dbt-duckdb, and Sentinel's web app.
 
 ```
 pick_day → wait_for_day → fetch_311_day → dbt_build → sentinel_check
@@ -42,7 +42,27 @@ The copy prints the rows per table and whether the audit chain is intact. The fi
 it was; delete it once you're happy.
 
 - Airflow: http://localhost:8080 (user `airflow`, password `airflow`)
-- Sentinel's dashboard: http://localhost:8501
+- Sentinel's web app: http://localhost:8600, opened with its private link (next section)
+
+**If you ran a copy that served the old dashboard on port 8501**, start with
+`docker compose up -d --build --remove-orphans` once, so its container goes away.
+
+### Open the web app
+
+The app prints a private link each time it starts. Show the newest one and open it:
+
+```bash
+docker compose logs sentinel-web | grep Open     # PowerShell: ... | Select-String Open
+```
+
+It looks like `http://localhost:8600/?key=...`. Anyone with it can approve actions, so treat it like
+a password. A restart makes a new link. The app asks for your name before your first decision.
+
+To sign in with a name and password instead, add an account. The link then stops working for good:
+
+```bash
+docker compose exec sentinel-web sentinel web add-user ana     # asks for a password, 12 characters or more
+```
 
 Unpause the DAG. It catches up on the last 30 days, one run at a time, so Sentinel learns each
 model's normal volume and mix (it compares weekdays with weekdays and weekends with weekends),
@@ -71,11 +91,10 @@ Each run fetches one day from NYC Open Data. A free app token
 2. **Sentinel opens an incident** on `stg_requests`: `borough` is null in every row against a
    contract that allows 2%, and `requests_by_borough` collapses to one row. The incident shows
    the run's Airflow tasks and dbt tests, with buttons that open the DAG run and `dbt_build` in
-   Airflow. The dashboard can stay open the whole time: it reads Sentinel's file only while a
-   page loads.
-3. **Approve the re-run** in the dashboard: enter your name under *Operator*, open the
-   incident, and under *Modify action* pick `rerun_job` (with an LLM key, the report suggests
-   it), then *Approve & execute*. Sentinel clears `dbt_build` in that DAG run, and with it
+   Airflow. The web app can stay open the whole time.
+3. **Approve the re-run** in the web app: open the incident, and under *Decision* pick
+   *Rerun stg_requests* as the fix (with an LLM key, the report suggests it), check the preview,
+   then press the *Rerun stg_requests* button. Sentinel clears `dbt_build` in that DAG run, and with it
    `sentinel_check`. Airflow runs them again; on its second try `dbt_build` builds the column
    normally, and Sentinel records it as the day's next attempt.
 4. **Watch it heal.** The incident closes after three clean runs: the re-run, then two runs of
@@ -94,7 +113,7 @@ run and Sentinel doesn't read the old dbt results; approving the re-run clears
 | `dbt/` | the dbt project (DuckDB warehouse in Sentinel's volume) |
 | `contracts/nyc311_dbt.yaml` | Sentinel's contract for the two models, with time limits for the two Airflow jobs |
 | `Dockerfile` | Airflow 3.4 + Sentinel (under Airflow's version pins) + dbt in its own venv |
-| `docker-compose.yaml` | Airflow (LocalExecutor) + Postgres + Sentinel's dashboard |
+| `docker-compose.yaml` | Airflow (LocalExecutor) + Postgres + Sentinel's web app |
 
 Sentinel's results live in Postgres (the `postgres-db-volume` volume); the dbt warehouse, the
 311 cache and incident memory live in the `sentinel-home` volume. `docker compose down -v`
@@ -106,8 +125,7 @@ README's dbt section).
 
 - Sentinel's writes take turns: one run's results are saved at a time, across all DAGs. A
   run holds that turn while it writes its report, so a slow LLM call delays the next run's
-  save by that long, and any decision made in the dashboard meanwhile (other page loads of
-  the dashboard wait while that decision does).
+  save by that long, and any decision made in the web app meanwhile.
 - For the sensor, Airflow's API reports only the last poke's duration, so a time limit on
   `wait_for_day` wouldn't measure the whole wait. It has none.
 - Clearing a task raises its try number, so a task Sentinel re-ran counts one retry.
