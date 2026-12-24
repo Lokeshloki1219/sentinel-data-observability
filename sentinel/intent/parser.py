@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set
 
 import pandas as pd
 import yaml
@@ -100,14 +101,9 @@ def load_intent(dataset: str) -> IntentConfig:
     )
 
 
-def unknown_columns(intent: IntentConfig, known: Set[str]) -> List[str]:
-    """Contract entries that name a column the dataset doesn't have (likely typos).
-
-    *known* is every column seen in this run or the stored history, so a column
-    removed by a schema change is the schema check's finding, not a typo.
-    """
-    problems: List[str] = []
-    named = {
+def _named_columns(intent: IntentConfig) -> Dict[str, List[str]]:
+    """Contract section -> the columns it names (row rules apart: theirs are inside expressions)."""
+    return {
         "key_columns": intent.key_columns,
         "accepted_null_pct": list(intent.accepted_null_pct),
         "expected_ranges": list(intent.expected_ranges),
@@ -116,7 +112,33 @@ def unknown_columns(intent: IntentConfig, known: Set[str]) -> List[str]:
         "unique_key": intent.unique_key,
         "event_time_column": [intent.event_time_column] if intent.event_time_column else [],
     }
-    for section, cols in named.items():
+
+
+def other_case(intent: IntentConfig, columns: Iterable[str]) -> Dict[str, str]:
+    """Contract name -> the one column of *columns* that differs from it only in case.
+
+    Snowflake names every column in capitals, so a contract in lowercase would check nothing.
+    A name that two columns could match is left out, so :func:`unknown_columns` reports it.
+    """
+    rules = " ".join(filter(None, (part for r in intent.row_rules for part in (r.expr, r.where))))
+    words = [a or b for a, b in re.findall(r"`([^`]+)`|([^\W\d]\w*)", rules)]
+    by_case: Dict[str, List[str]] = {}
+    for c in columns:
+        by_case.setdefault(str(c).casefold(), []).append(c)
+    names = {n for cols in _named_columns(intent).values() for n in cols} | set(words)
+    found = {n: by_case.get(n.casefold(), []) for n in names}
+    return {n: cols[0] for n, cols in found.items() if len(cols) == 1 and cols[0] != n}
+
+
+def unknown_columns(intent: IntentConfig, known: Set[str]) -> List[str]:
+    """Contract entries that name a column the dataset doesn't have (likely typos).
+
+    *known* is every column seen in this run or the stored history, so a column
+    removed by a schema change is the schema check's finding, not a typo.
+    """
+    problems: List[str] = []
+    known = known | set(other_case(intent, known))
+    for section, cols in _named_columns(intent).items():
         problems += [f"{section}: unknown column '{c}'" for c in cols if c not in known]
     empty = pd.DataFrame(columns=sorted(known))
     for rule in intent.row_rules:

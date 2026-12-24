@@ -780,16 +780,27 @@ _DECIDABLE = {
 }
 
 
-def _decide(incident, store, memory_store, decision, reason=ReasonCode.none, note=None) -> Incident:
+def _decisions_shown(incident, store, key_prefix: str) -> int:
+    """How many decisions the page showed when it was last drawn: a click redraws first, so the
+    store's count alone would hide what another person decided in the meantime."""
+    key = f"{key_prefix}_decisions"
+    now = len(store.get_resolutions(incident.incident_id))
+    shown = st.session_state.get(key, now)
+    st.session_state[key] = now
+    return shown
+
+
+def _decide(incident, store, memory_store, shown, decision, reason=ReasonCode.none, note=None) -> Incident:
     try:
         return decide(incident.incident_id, decision, reason, operator=_operator(),
-                      expected_status=incident.status.value, note=note, store=store, memory_store=memory_store)
+                      expected_status=incident.status.value, expected_decisions=shown, note=note, store=store,
+                      memory_store=memory_store)
     except (StaleIncident, DecisionRefused) as exc:  # e.g. another session changed it since this page was drawn
         st.warning(str(exc))
         st.stop()
 
 
-def _render_approval(incident, action_type, target, store, memory_store, executor, key, modified=False):
+def _render_approval(incident, action_type, target, store, memory_store, executor, key, shown, modified=False):
     """Preview + gate + approve button for one concrete (action, target)."""
     try:
         check = check_approval(incident, action_type, target, store=store, executor=executor)
@@ -814,7 +825,8 @@ def _render_approval(incident, action_type, target, store, memory_store, executo
     if st.button("✅ Approve & execute", key=f"{key}_approve", disabled=not approve_ok):
         try:
             result = approve(incident.incident_id, action_type, target, operator=_operator(),
-                             expected_status=incident.status.value, typed=typed, modified=modified,
+                             expected_status=incident.status.value, expected_decisions=shown,
+                             typed=typed, modified=modified,
                              store=store, memory_store=memory_store, executor=executor)
         except (StaleIncident, DecisionRefused) as exc:
             st.warning(str(exc))
@@ -839,6 +851,7 @@ def _render_resolution_controls(
     # shown in multiple tabs, and Streamlit executes every tab each run.
     key_prefix = f"{ns}_{incident.incident_id[:8]}"
     op_missing = not _operator()
+    shown = _decisions_shown(incident, store, key_prefix)
 
     if incident.status == IncidentStatus.acted and incident.executed_action is not None:
         ea = incident.executed_action
@@ -848,7 +861,8 @@ def _render_resolution_controls(
             if st.button("↩️ Undo", key=f"{key_prefix}_undo", disabled=op_missing):
                 try:
                     res = undo(incident.incident_id, operator=_operator(),
-                               expected_status=incident.status.value, store=store, executor=executor)
+                               expected_status=incident.status.value, expected_decisions=shown,
+                               store=store, executor=executor)
                 except (StaleIncident, DecisionRefused) as exc:
                     st.warning(str(exc))
                     st.stop()
@@ -860,7 +874,7 @@ def _render_resolution_controls(
     suggested = incident.report.suggested_action if incident.report else None
     if suggested is not None and suggested.type not in {ActionType.none, ActionType.manual}:
         _render_approval(incident, suggested.type, suggested.target, store, memory_store,
-                         executor, key=f"{key_prefix}_sug")
+                         executor, key=f"{key_prefix}_sug", shown=shown)
     else:
         st.caption("No automated action suggested.")
 
@@ -872,29 +886,29 @@ def _render_resolution_controls(
                                 index=stages.index(incident.stage) if incident.stage in stages else 0,
                                 key=f"{key_prefix}_mtarget")
         _render_approval(incident, m_type, m_target, store, memory_store, executor,
-                         key=f"{key_prefix}_mod", modified=True)
+                         key=f"{key_prefix}_mod", shown=shown, modified=True)
 
     if op_missing:
         st.caption("Enter your name under **Operator** (top right) to make a decision.")
     col1, col2, col3, col4 = st.columns(4)
     if col1.button("🔇 Not a Problem", key=f"{key_prefix}_not_problem", disabled=op_missing):
-        _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.not_a_problem)
+        _decide(incident, store, memory_store, shown, DecisionType.rejected, ReasonCode.not_a_problem)
         st.success("Marked not a problem — narrow, expiring suppression rule(s) created.")
         st.rerun()
     if col2.button("🔧 Fix Manually", key=f"{key_prefix}_fix_manual", disabled=op_missing):
         st.session_state[f"{key_prefix}_show_manual"] = True
     if col3.button("💤 Snooze", key=f"{key_prefix}_snooze", disabled=op_missing):
-        _decide(incident, store, memory_store, DecisionType.snoozed, ReasonCode.defer)
+        _decide(incident, store, memory_store, shown, DecisionType.snoozed, ReasonCode.defer)
         st.rerun()
     if col4.button("❌ Wrong Diagnosis", key=f"{key_prefix}_wrong", disabled=op_missing):
-        _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.wrong_diagnosis)
+        _decide(incident, store, memory_store, shown, DecisionType.rejected, ReasonCode.wrong_diagnosis)
         st.warning("Marked as wrong diagnosis. Negative signal recorded.")
         st.rerun()
 
     if st.session_state.get(f"{key_prefix}_show_manual"):
         note = st.text_area("Describe how you'll fix this:", key=f"{key_prefix}_note")
         if st.button("Submit Fix Note", key=f"{key_prefix}_submit_note", disabled=op_missing):
-            _decide(incident, store, memory_store, DecisionType.rejected, ReasonCode.will_fix_manually,
+            _decide(incident, store, memory_store, shown, DecisionType.rejected, ReasonCode.will_fix_manually,
                     note=note[:2000])
             st.session_state.pop(f"{key_prefix}_show_manual", None)
             st.rerun()
@@ -923,7 +937,7 @@ def _render_audit_log(store: SentinelStore):
 
     intact, broken_at = verify_audit_chain(store)
     if intact:
-        st.success("Hash chain intact: no chained entry has been edited or removed.", icon="🔒")
+        st.success("Hash chain intact: no entry has been edited, and none is missing before the newest.", icon="🔒")
     else:
         st.error(f"Hash chain BROKEN at entry #{broken_at}: the log was modified.", icon="🚨")
     if unchained := store.count_unchained_audit_rows():

@@ -244,10 +244,7 @@ def _route_rejection(
 
     elif reason == ReasonCode.will_fix_manually:
         incident.status = IncidentStatus.acknowledged_manual
-        summary = build_summary_text(incident)
-        if resolution.manual_fix_note:
-            summary += f"\n\nManual fix note: {resolution.manual_fix_note}"
-        _remember(memory_store, incident, summary)
+        _remember(memory_store, incident, build_summary_text(incident))  # includes the note
 
     elif reason == ReasonCode.wrong_diagnosis:
         incident.status = IncidentStatus.open  # keep open; a new decision can follow

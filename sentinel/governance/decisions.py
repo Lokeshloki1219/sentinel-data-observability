@@ -63,7 +63,8 @@ def check_approval(incident: Incident, action_type: ActionType, target: str, *, 
             raise DecisionRefused(unavailable)
     preview = preview_action(action_type, target, incident.dataset, run_id=incident.run_id, store=store)
     if preview.rows_affected == 0:
-        raise DecisionRefused("This action would move no rows, so there is nothing to approve.")
+        raise DecisionRefused(f"Sentinel holds no rows of `{target}` from this run (it kept none, or they did not fit "
+                              "the table), so it can't quarantine them. Fix them where the data is stored.")
     readable = True
     try:
         gate = evaluate_gate(action_def, load_contract(store, incident.dataset, incident.run_id).criticality)
@@ -77,8 +78,11 @@ def check_approval(incident: Incident, action_type: ActionType, target: str, *, 
     return ApprovalCheck(gate=gate, preview=preview, phrase=phrase, contract_readable=readable)
 
 
-def _load(incident_id: str, operator: str, expected_status: str, store) -> Incident:
-    """The stored incident, or a refusal / :class:`StaleIncident`. Call with the lock held."""
+def _load(incident_id: str, operator: str, expected_status: str, expected_decisions: Optional[int], store) -> Incident:
+    """The stored incident, or a refusal / :class:`StaleIncident`. Call with the lock held.
+
+    *expected_decisions*: how many decisions the caller's page showed. The status alone can read
+    the same again after someone approved and undid; None skips the check."""
     if not (operator or "").strip():
         raise DecisionRefused("Enter your name before deciding.")
     stored = store.get_incident(incident_id)
@@ -86,6 +90,8 @@ def _load(incident_id: str, operator: str, expected_status: str, store) -> Incid
         raise DecisionRefused("No such incident.")
     if stored.status.value != expected_status:  # another session changed it since the caller read it
         raise StaleIncident(f"Incident {incident_id} is now `{stored.status.value}`; reload it before deciding.")
+    if expected_decisions is not None and len(store.get_resolutions(incident_id)) != expected_decisions:
+        raise StaleIncident(f"Someone decided on incident {incident_id} in the meantime; reload it before deciding.")
     return stored
 
 
@@ -96,6 +102,7 @@ def approve(
     *,
     operator: str,
     expected_status: str,
+    expected_decisions: Optional[int] = None,
     typed: str = "",
     modified: bool = False,
     store,
@@ -104,7 +111,7 @@ def approve(
 ) -> Dict[str, Any]:
     """Record the approval and run the action; returns the executor's result dict."""
     with DECISION_LOCK:
-        incident = _load(incident_id, operator, expected_status, store)
+        incident = _load(incident_id, operator, expected_status, expected_decisions, store)
         if incident.status not in REJECTABLE:  # an acted or closed incident gets no second fix
             raise DecisionRefused("This incident is already decided or its fix already ran, so it can't be approved.")
         check = check_approval(incident, action_type, target, store=store, executor=executor)
@@ -130,6 +137,7 @@ def decide(
     *,
     operator: str,
     expected_status: str,
+    expected_decisions: Optional[int] = None,
     note: Optional[str] = None,
     store,
     memory_store,
@@ -138,7 +146,7 @@ def decide(
     if decision in (DecisionType.approved, DecisionType.modified):  # approvals need approve()'s checks
         raise DecisionRefused("Use approve to apply a fix.")
     with DECISION_LOCK:
-        incident = _load(incident_id, operator, expected_status, store)
+        incident = _load(incident_id, operator, expected_status, expected_decisions, store)
         if incident.status == IncidentStatus.acted and incident.executed_action is not None:
             raise DecisionRefused("A fix already ran on this incident, so it can't be rejected or snoozed. "
                                   "Undo the fix first.")
@@ -149,10 +157,11 @@ def decide(
         return process_resolution(resolution, incident, store, memory_store)
 
 
-def undo(incident_id: str, *, operator: str, expected_status: str, store, executor) -> Dict[str, Any]:
+def undo(incident_id: str, *, operator: str, expected_status: str, expected_decisions: Optional[int] = None,
+         store, executor) -> Dict[str, Any]:
     """Reverse the action the incident executed."""
     with DECISION_LOCK:
-        incident = _load(incident_id, operator, expected_status, store)
+        incident = _load(incident_id, operator, expected_status, expected_decisions, store)
         done = incident.executed_action
         if done is None:
             raise DecisionRefused("Nothing was executed on this incident, so there is nothing to undo.")

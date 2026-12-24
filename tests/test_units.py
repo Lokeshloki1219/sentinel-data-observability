@@ -6,6 +6,8 @@ suite stays quick and deterministic.  Run with:  pytest tests/test_units.py
 
 import sys
 
+import pytest
+
 from sentinel.action.registry import BACKFILL_DEFINITION, get_action, is_blocked
 from sentinel.governance.policy import evaluate_gate
 from sentinel.observability.detection.rules import _severity_from_deviation
@@ -400,7 +402,7 @@ def test_median_drift_on_a_short_history_waits_for_a_second_run():
     assert loud.severity_hint == SeverityLevel.critical
 
 
-def test_an_incidents_severity_is_its_reports_else_its_worst_problem():
+def test_the_ai_can_raise_an_incidents_severity_but_never_lower_it():
     from sentinel.schemas import Incident
     now = datetime.now(timezone.utc)
     problems = [Anomaly(anomaly_id=s, run_id="r1", dataset="d", stage="raw", metric="row_count",
@@ -408,8 +410,10 @@ def test_an_incidents_severity_is_its_reports_else_its_worst_problem():
                         severity_hint=getattr(_SV, s), detected_at=now) for s in ("medium", "high", "low")]
     inc = Incident(incident_id="i1", created_at=now, dataset="d", stage="raw", run_id="r1", anomalies=problems)
     assert inc.severity == _SV.high
-    inc.report = SimpleNamespace(severity=_SV.low)  # the AI report's verdict wins, as on the screens
-    assert inc.severity == _SV.low
+    inc.report = SimpleNamespace(severity=_SV.low)  # e.g. hidden text in the data told the AI so
+    assert inc.severity == _SV.high
+    inc.report = SimpleNamespace(severity=_SV.critical)
+    assert inc.severity == _SV.critical
 
 
 def test_the_alerts_csv_sums_up_a_distribution_in_one_short_cell():
@@ -418,3 +422,34 @@ def test_the_alerts_csv_sums_up_a_distribution_in_one_short_cell():
     assert _csv_value(shares) == "Noise 30%, Heat 20%, Parking 10% (+60 more)"
     assert _csv_value({"min": 1.0, "max": 2.0}) == {"min": 1.0, "max": 2.0}  # a short dict stays as it is
     assert _csv_value(42) == 42
+
+
+def _origin_line(first, jobs, rows):
+    from sentinel.reasoning.prompts import _origin
+    from sentinel.schemas import OperationalSignals, ReasoningContext
+    now = datetime.now(timezone.utc)
+    return _origin(ReasoningContext(
+        anomaly=Anomaly(anomaly_id="a", run_id="r", dataset="d", stage=first, metric="row_count", check_type=_CT.volume,
+                        observed=1, expected=2, deviation=-4.0, severity_hint=_SV.high, detected_at=now),
+        intent=IntentConfig(dataset="d", owner="x", criticality="high"), stage_rows=dict.fromkeys(rows, 5),
+        operational=[OperationalSignals(job_name=j, status="success", started_at=now, upstream_jobs=ups)
+                     for j, ups in jobs.items()]))
+
+
+@pytest.mark.parametrize("first, jobs, rows, says", [
+    # a sibling that only sorts first is not upstream
+    ("stg_payments", {"stg_orders": [], "stg_payments": [], "fct": ["stg_orders", "stg_payments"]},
+     ["stg_orders", "stg_payments", "fct"], "arrived"),
+    # jobs before it whose data was never measured can't be called clean, and are named
+    ("stg_inv", {"extract": [], "load": ["extract"], "stg_inv": ["load"]}, ["stg_inv"], "extract, load"),
+    # a real, measured, clean ancestor: the transform did it
+    ("fct", {"extract": [], "stg": ["extract"], "other": [], "fct": ["stg"]}, ["stg", "other", "fct"],
+     "upstream stages stg show no anomaly: introduced by the fct transform"),
+    # no declared job order: stages are given in pipeline order
+    ("clean", {}, ["raw", "clean"], "upstream stages raw show no anomaly: introduced by the clean transform"),
+    ("clean", {"raw": [], "clean": []}, ["raw", "clean"], "introduced by the clean transform"),
+])
+def test_only_a_measured_ancestor_makes_the_ai_blame_a_transform(first, jobs, rows, says):
+    line = _origin_line(first, jobs, rows)
+    assert says in line
+    assert ("introduced by" in line) is ("transform" in says)

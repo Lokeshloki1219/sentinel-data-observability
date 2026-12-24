@@ -108,6 +108,15 @@ def test_approve_then_undo(named, seeded, store_url):
     r = named.post(f"/api/incidents/{inc.incident_id}/undo", json={"expected_status": "acted"})
     assert r.status_code == 200, r.text
     assert r.json()["status"] != "acted"
+    # another tab, drawn before that approval: its status reads the same again, its count doesn't
+    assert named.get(f"/api/incidents/{inc.incident_id}").json()["decisions"] == 1
+    again = _approve(named, inc, expected_status="awaiting_approval", expected_decisions=0)
+    assert again.status_code == 409 and again.json()["stale"] is True
+    assert len(_resolutions(store_url, inc.incident_id)) == 1
+    for path, body in (("snooze", {}), ("reject", {"reason": "wrong_diagnosis"})):
+        r = named.post(f"/api/incidents/{inc.incident_id}/{path}",
+                       json={"expected_status": "awaiting_approval", "expected_decisions": 0, **body})
+        assert r.status_code == 409 and r.json()["stale"] is True
 
 
 def test_spoofed_decided_by_is_ignored(app_client, seeded, store_url):

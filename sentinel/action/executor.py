@@ -127,10 +127,10 @@ class ActionExecutor:
         if rows_not_kept(self._store, run_id):
             raise RuntimeError(f"Run '{run_id}' stored no rows (keep_rows off, empty, or not insertable); "
                                "nothing to quarantine")
+        if not self._store.count_batch_rows(target, run_id):  # later stages alone were not what was approved
+            raise RuntimeError(f"No rows of run '{run_id}' found in '{target}' — nothing quarantined")
         stages = self._cascade(target, run_id)
         moved = self._store.quarantine_rows(stages, run_id)
-        if moved == 0:
-            raise RuntimeError(f"No rows of run '{run_id}' found in '{target}' — nothing quarantined")
         return {
             "description": f"Quarantined {moved} rows from {', '.join(stages)}",
             "stages": stages,

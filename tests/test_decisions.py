@@ -204,3 +204,71 @@ def test_undo_restores_and_needs_an_executed_action(seeded):
     assert _approve(seeded)["success"]
     assert undo(incident.incident_id, operator="alice", expected_status="acted", store=store,
                 executor=executor)["success"]
+
+
+def test_a_page_from_before_someone_elses_decision_is_refused_though_the_status_is_the_same_again(seeded):
+    store, memory, incident, run_id, executor = seeded
+    iid = incident.incident_id
+    store.update_incident(incident.model_copy(update={"status": IncidentStatus.awaiting_approval}))
+    drawn = dict(expected_status="awaiting_approval", expected_decisions=0)  # what B's page shows
+    assert _approve(seeded, **drawn)["success"]
+    assert undo(iid, operator="alice", expected_status="acted", expected_decisions=1, store=store,
+                executor=executor)["success"]
+    with pytest.raises(StaleIncident, match="reload"):
+        _approve(seeded, operator="bob", **drawn)
+    with pytest.raises(StaleIncident, match="reload"):
+        decide(iid, DecisionType.snoozed, ReasonCode.defer, operator="bob", store=store, memory_store=memory, **drawn)
+    assert store.count_batch_rows(TARGET, run_id, quarantined=True) == 0
+    assert _approve(seeded, operator="bob", expected_decisions=1)["success"]  # a reloaded page works
+
+
+def test_quarantine_is_refused_when_the_targets_own_rows_were_not_kept():
+    # A new column doesn't fit the kept table: that stage's rows are skipped, a later stage's are kept.
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+    store = SentinelStore(":memory:")
+    contract = IntentConfig(dataset="d", owner="x", criticality="medium")
+    raw, summary = pd.DataFrame({"id": range(50)}), pd.DataFrame({"n": range(5)})
+    for day in range(3):
+        new = raw.assign(battery=1) if day == 2 else raw
+        incidents = observe_run(store, contract, stages={"raw": new, "summary": summary}, keep_rows=True,
+                                period_end=datetime(2026, 12, 1, tzinfo=timezone.utc) + timedelta(days=day))
+    (inc,), executor = incidents, ActionExecutor(store)
+    with pytest.raises(DecisionRefused, match="no rows of `raw`"):
+        check_approval(inc, ActionType.quarantine_batch, "raw", store=store, executor=executor)
+    assert not executor.execute(ActionType.quarantine_batch, "raw", inc.run_id)["success"]
+    assert store.count_batch_rows("summary", inc.run_id) == 5
+    assert check_approval(inc, ActionType.quarantine_batch, "summary", store=store, executor=executor)
+
+
+def test_a_suggested_rerun_that_is_always_refused_does_not_wait_for_approval():
+    from datetime import datetime, timezone
+
+    from sentinel import IntentConfig, OperationalSignals, observe_run
+    from sentinel.schemas import CausedBy, ReasoningOutput, SuggestedAction
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    class Reporter:
+        def generate_report(self, ctx):
+            return ReasoningOutput(severity="high", likely_root_cause="x", caused_by=CausedBy.upstream_job,
+                                   confidence=0.9, suggested_action=SuggestedAction(
+                                       type=ActionType.rerun_job, target="load")), True
+
+    store = SentinelStore(":memory:")
+    (inc,) = observe_run(store, IntentConfig(dataset="d", owner="x", criticality="high"), period_end=now,
+                         signals=[OperationalSignals(job_name="load", status="failed", started_at=now)],
+                         source={"kind": "dbt"}, reporter=Reporter())
+    assert inc.report.suggested_action.type == ActionType.rerun_job  # the advice stays
+    assert inc.status == IncidentStatus.open
+
+
+def test_a_note_for_a_fix_by_hand_is_remembered_once(seeded, monkeypatch):
+    store, memory, incident, _, _ = seeded
+    kept = []
+    monkeypatch.setattr(memory, "add_record", lambda record, **kw: kept.append(record.summary_text))
+    decide(incident.incident_id, DecisionType.rejected, ReasonCode.will_fix_manually, operator="alice",
+           expected_status=incident.status.value, note="PATCH-THE-EXPORT", store=store, memory_store=memory)
+    assert kept[0].count("PATCH-THE-EXPORT") == 1
