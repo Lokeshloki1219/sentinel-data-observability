@@ -76,8 +76,10 @@ def load_dbt_run(target_dir) -> DbtRun:
                                         stage=stage, message=r.get("message") or ""))
             continue
         timing = [t for t in r.get("timing") or [] if t.get("started_at")]  # empty for a skipped node
+        job_status = _JOB.get(status, JobStatus.failed)
         signals.append(OperationalSignals(
-            job_name=names[uid], status=_JOB.get(status, JobStatus.failed),
+            job_name=names[uid], status=job_status,
+            error_message=(r.get("message") or "") if job_status == JobStatus.failed else "",
             started_at=to_utc(datetime.fromisoformat(timing[0]["started_at"])) if timing else generated_at,
             ended_at=to_utc(datetime.fromisoformat(timing[-1]["completed_at"])) if timing else None,
             duration_seconds=r.get("execution_time"),

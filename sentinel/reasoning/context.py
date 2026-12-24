@@ -20,6 +20,29 @@ from sentinel.schemas import (
     RunMetrics,
 )
 
+_MAX_COLUMNS = 5
+
+
+def columns_by_stage(anomalies: List[Anomaly], metrics: Dict[str, RunMetrics]) -> Dict[str, str]:
+    """The affected columns' summaries at each stage of *metrics* (in pipeline order), so the AI sees
+    where a value changed even when the row counts didn't. Empty for a column only one stage has."""
+    columns = dict.fromkeys(a.metric.partition(".")[2].removeprefix("accepted_values.") for a in anomalies)
+    out: Dict[str, str] = {}
+    for col in columns:
+        stages = []
+        for stage, m in metrics.items():
+            if col not in m.null_rate:
+                continue
+            stats, shares = m.numeric_stats.get(col), m.categorical_dist.get(col)
+            seen = f"median={stats.p50:.6g}, " if stats else ""
+            if shares:
+                top = sorted(shares.items(), key=lambda kv: -kv[1])[:3]
+                seen = "top " + ", ".join(f"{value} {share:.0%}" for value, share in top) + ", "
+            stages.append(f"{stage}: {seen}empty={100 * m.null_rate[col]:.3g}%")
+        if len(stages) > 1 and len(out) < _MAX_COLUMNS:
+            out[col] = " → ".join(stages)
+    return out
+
 
 def assemble_context(
     anomalies: List[Anomaly],
@@ -31,6 +54,7 @@ def assemble_context(
     operational_history: Optional[List[OperationalSignals]] = None,
     code_version: str = "",
     stage_rows: Optional[Dict[str, int]] = None,
+    columns: Optional[Dict[str, str]] = None,
 ) -> ReasoningContext:
     """Build a :class:`ReasoningContext` from all available signals.
 
@@ -70,6 +94,7 @@ def assemble_context(
         code_version=code_version,
         similar_incidents=similar_incidents,
         stage_rows=stage_rows or {},
+        columns_by_stage=columns or {},
         related_anomalies=list(anomalies[1:]),
         operational_history=operational_history or [],
     )

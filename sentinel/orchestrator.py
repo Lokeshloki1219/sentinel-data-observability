@@ -42,7 +42,7 @@ from sentinel.observability.detection.engine import (
 )
 from sentinel.observability.metrics import compute_metrics
 from sentinel.observability.store import to_utc
-from sentinel.reasoning.context import assemble_context
+from sentinel.reasoning.context import assemble_context, columns_by_stage
 from sentinel.reasoning.reporter import Reporter
 from sentinel.routing.slack import send_incident_to_slack
 from sentinel.schemas import (
@@ -543,6 +543,7 @@ def _build_incident(
         operational_history=ops_history,
         code_version=pipeline_version,
         stage_rows=stage_rows,
+        columns=columns_by_stage(group, {s: current[s] for s in stage_rows or {}}),
     )
 
     incident = Incident(

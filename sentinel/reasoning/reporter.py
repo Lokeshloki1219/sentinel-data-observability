@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from sentinel.config import config
 from sentinel.reasoning.prompts import RETRY_INSTRUCTION, SYSTEM_PROMPT, build_user_message
-from sentinel.schemas import ActionType, ReasoningContext, ReasoningOutput
+from sentinel.schemas import ActionType, CausedBy, ReasoningContext, ReasoningOutput
 
 try:
     import anthropic
@@ -66,6 +66,15 @@ def _parse_response(raw_text: str) -> ReasoningOutput:
     return ReasoningOutput.model_validate(data)
 
 
+def _no_pointless_rerun(report: ReasoningOutput) -> ReasoningOutput:
+    """Running the same code on a code bug or a changed column gives the same result: fix it by hand first.
+    Checked here, not asked for in the prompt: there it also stopped good re-runs."""
+    act = report.suggested_action
+    if act.type == ActionType.rerun_job and report.caused_by in (CausedBy.pipeline_logic, CausedBy.schema_change):
+        act.type, act.target = ActionType.manual, ""
+    return report
+
+
 class Reporter:
     """LLM-backed incident report generator.
 
@@ -105,14 +114,14 @@ class Reporter:
 
         report = self._try_call(user_message)
         if report is not None:
-            return report, True
+            return _no_pointless_rerun(report), True
         if self.last_error:  # the API refused (bad key, quota): a stricter prompt won't change that
             return None, False
 
         logger.warning("First LLM attempt produced no valid report; retrying once.")
         report = self._try_call(user_message + RETRY_INSTRUCTION)
         if report is not None:
-            return report, True
+            return _no_pointless_rerun(report), True
 
         logger.error("LLM failed to produce valid ReasoningOutput after retry.")
         return None, False

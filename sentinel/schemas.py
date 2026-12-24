@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, model_serializer, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 
 class _Model(BaseModel):
@@ -342,6 +343,15 @@ class OperationalSignals(_Model):
     retries: int = 0
     exit_code: Optional[int] = None
     upstream_jobs: List[str] = Field(default_factory=list)
+    error_message: str = ""  # why it failed; stored and sent to the AI, so kept short and without passwords
+
+    @field_validator("error_message")
+    @classmethod
+    def _short_and_without_passwords(cls, text: str) -> str:
+        # Hidden before the cut: half a password would no longer look like one.
+        text = re.sub(r"(://[^:/@\s]*:)[^@\s]*@", r"\1***@", text)
+        text = re.sub(r"(?i)((?:password|passwd|pwd|secret|token|api_?key)\s*=\s*)[^\s&;,)]+", r"\1***", text)
+        return text if len(text) <= 500 else f"{text[:250]} … {text[-250:]}"
 
 
 class ExternalCheck(_Model):
@@ -396,6 +406,8 @@ class ReasoningContext(_Model):
     operational_history: List[OperationalSignals] = Field(default_factory=list)
     # This run's row count at every stage, upstream first (where a problem starts, without job order).
     stage_rows: Dict[str, int] = Field(default_factory=dict)
+    # Each affected column's summary at every stage that has it, upstream first ("raw: … → mart: …").
+    columns_by_stage: Dict[str, str] = Field(default_factory=dict)
 
 
 # ── 7.6  ReasoningOutput ─────────────────────────────────────────────────
