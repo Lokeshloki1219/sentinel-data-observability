@@ -29,7 +29,7 @@ An approved incident moves to **Confirming** and is resolved when later runs are
 
 **Pipeline** draws your jobs and tables with the links between them. It marks the step where the problem started and the steps it feeds. Airflow and dbt send those links. From plain Python, name them in [`upstream_jobs`](/sentinel-data-observability/docs/guides/plain-python/#the-pipeline-map).
 
-**Audit** lists every alert, decision and fix by day, and checks that nobody changed the record.
+**Audit** lists every alert, decision and fix by day, and checks that no entry was changed.
 
 ## The private link
 
