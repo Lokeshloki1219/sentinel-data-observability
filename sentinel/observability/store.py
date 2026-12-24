@@ -1239,6 +1239,11 @@ class SentinelStore:
         rows = self._fetchall("SELECT stages FROM runs WHERE run_id = ?", [run_id])
         return json.loads(rows[0][0]) if rows and rows[0][0] else None
 
+    def run_row_counts(self, run_id: str) -> Dict[str, int]:
+        """Rows in each data stage of *run_id*."""
+        return {m.stage: m.row_count for (d,) in self._fetchall(
+            "SELECT data FROM run_metrics WHERE run_id = ?", [run_id]) for m in [RunMetrics.model_validate_json(d)]}
+
     def previous_run(self, run_id: str) -> Optional[str]:
         """The run whose open incidents a recurring symptom of *run_id* joins.
 

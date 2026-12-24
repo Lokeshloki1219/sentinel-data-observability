@@ -27,6 +27,8 @@ test.beforeEach(async ({ page }, info) => {
   if (!info.title.startsWith("sign-out")) await page.goto(privateLink());
 });
 
+const DATA_PAGES = ["/health", "/flow", "/health?dataset=transactions", "/flow?dataset=transactions&step=raw_transactions"];
+
 test("link signs in, approve a fix end to end", async ({ page }) => {
   await page.goto(privateLink());
   await expect(page).toHaveURL(/^[^?]*$/); // no key= left in the address
@@ -47,22 +49,43 @@ test("link signs in, approve a fix end to end", async ({ page }) => {
   await expect(result).toBeVisible();
   await expect(result).toBeFocused();
   await expect(page.getByRole("list", { name: "Timeline" })).toContainText("e2e");
+  await page.goto("/?view=confirming"); // approved: now waiting for clean runs
+  await expect(page.locator(`.rows a[href^="${incidentPath()}"]`)).toBeVisible();
 });
 
-test("every page passes axe", async ({ page }) => {
-  const pages = ["/", incidentPath(), "/health", "/flow", "/audit", "/settings/ai"];
-  for (const path of pages) {
-    await page.goto(path);
-    await expect(page.locator("main")).toBeVisible();
-    await expect(page.locator('[data-state="loading"]')).toHaveCount(0);
-    const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-    expect(violations.map((v) => `${path}: ${v.id} (${v.nodes.length}) ${v.nodes[0]?.target}`), path).toEqual([]);
-  }
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`every page passes axe, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme }); // the theme is picked when a page loads
+    for (const path of ["/", incidentPath(), ...DATA_PAGES, "/audit", "/settings/ai"]) {
+      await page.goto(path);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+      await expect(page.locator("main")).toBeVisible();
+      await expect(page.locator('[data-state="loading"]')).toHaveCount(0);
+      const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+      expect(violations.map((v) => `${path}: ${v.id} (${v.nodes.length}) ${v.nodes[0]?.target}`), path).toEqual([]);
+    }
+  });
+}
+
+test("from an incident to its data and its place on the pipeline, and back", async ({ page }) => {
+  await page.goto(incidentPath());
+  await page.getByRole("link", { name: "See it on the pipeline" }).click();
+  const map = page.getByRole("group", { name: "Pipeline map" });
+  const step = map.getByRole("button", { name: /^raw_transactions/ });
+  await expect(step).toHaveAttribute("aria-pressed", "true");
+  await expect(step).toContainText("Started here");
+  await expect(map.locator(".edge-hot")).not.toHaveCount(0); // the demo records what feeds what
+  await page.getByRole("link", { name: "Check this step's data" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Data in transactions" })).toBeVisible();
+  await page.getByRole("region", { name: /Row count, outside/ }).getByRole("link", { name: "Open incident" }).click();
+  // the first test's re-run broke the same way, so the newest run may have an incident of its own
+  await expect(page).toHaveURL(/\/incidents\/[^/]+\?dataset=transactions$/);
+  await expect(page.getByRole("link", { name: "See it on the pipeline" })).toBeVisible();
 });
 
 test("400% zoom reflows", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  for (const path of ["/", incidentPath(), "/audit", "/health", "/flow"]) {
+  for (const path of ["/", incidentPath(), "/audit", "/settings/ai", ...DATA_PAGES]) {
     await page.goto(path);
     await expect(page.locator("main")).toBeVisible();
     await expect(page.locator('[data-state="loading"]')).toHaveCount(0);

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SeverityMark } from "./Incidents";
 
 // ok is the check mark; warn is the Medium diamond and bad the Critical octagon, the same silhouettes as the severity marks
 const SHAPE = {
@@ -19,5 +20,27 @@ export function Mark({ kind, children }: { kind: keyof typeof SHAPE; children: R
       <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">{SHAPE[kind]}</svg>
       {children}
     </span>
+  );
+}
+
+/** How a step or a run did: its worst problem, or OK. */
+export function StepState({ severity, handled = false }: { severity: string | null; handled?: boolean }) {
+  if (!severity) return <Mark kind="ok">OK</Mark>;
+  return <><SeverityMark severity={severity} />{handled && <span className="hint"> handled</span>}</>;
+}
+
+/** A cell of a table that turns into stacked cards on a phone, where *label* stands in for the hidden header. */
+export function Cell({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+  return <td data-label={label} className={className}><span>{children}</span></td>;
+}
+
+/** What to do before anything has been recorded. */
+export function ConnectFirst() {
+  return (
+    <div className="connect">
+      <p>Sentinel has not seen a run yet. Add one call at the end of your pipeline:</p>
+      <pre><code>{`observe_run(store, contract, period_end=run_end,\n            stages={"orders": orders_df})`}</code></pre>
+      <p>With dbt, run <code>sentinel observe-dbt</code> after the build. With Airflow, add Sentinel's task at the end of the DAG.</p>
+    </div>
   );
 }

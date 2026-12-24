@@ -34,23 +34,42 @@ export function AiSettings() {
   }
   const said = result === null ? null : WORDS[result] ?? WORDS.error;
 
+  const button = <button type="button" className="button" disabled={testing || !data} onClick={test}>{testing ? "Testing…" : "Test connection"}</button>;
   return (
     <div className="page" data-state={problem ? "error" : data ? "ready" : "loading"}>
       <h1>AI settings</h1>
-      <p>These settings belong to this machine. They are changed in its environment or config, not on this page.</p>
+      <p className="hint">These settings belong to this machine. They are changed in its environment or config, not on this page.</p>
       {problem && <p className="problem" role="alert">{problem}</p>}
       {!data && !problem && <p className="hint">Loading the settings…</p>}
       {data && (
-        <dl className="figures settings">
+        <div className="settings-cols">
+        <dl className="settings">
           <div><dt>Provider</dt><dd>{data.provider}</dd></div>
           <div><dt>Model</dt><dd>{data.model || "Not set"}</dd></div>
           <div><dt>Address</dt><dd>{data.base_url || "The provider's own"}</dd></div>
-          <div><dt>Key</dt><dd><Mark kind={data.key_set ? "ok" : "warn"}>{`Key set: ${data.key_set ? "yes" : "no"}`}</Mark></dd></div>
+          <div><dt>API key</dt><dd><Mark kind={data.key_set ? "ok" : "warn"}>{data.key_set ? "Set" : "Not set"}</Mark></dd></div>
         </dl>
+        <section aria-labelledby="ai-h">
+          {data.key_set ? (
+            <>
+              <h2 id="ai-h">How reports are written</h2>
+              <p>For each incident, the provider gets the problem's numbers and each job's signals, and writes the likely cause, the evidence and what to check. It never approves anything.</p>
+              <p>To change the provider or the key, edit the <code>.env</code> file in Sentinel's folder and restart <code>sentinel web</code>.</p>
+            </>
+          ) : (
+            <>
+              <h2 id="ai-h">Turn on written reports</h2>
+              <p>Put this line in the <code>.env</code> file in Sentinel's folder, then restart <code>sentinel web</code>.</p>
+              <pre className="snippet"><code>SENTINEL_LLM_API_KEY=your-key</code></pre>
+              <p>Without a key, Sentinel still finds incidents, asks for your decision and keeps the audit log.</p>
+            </>
+          )}
+          {button}
+          <p role="status">{said && <Mark kind={said[0]}>{said[1]}</Mark>}</p>
+          {failed && <p className="problem" role="alert">{failed}</p>}
+        </section>
+        </div>
       )}
-      <p><button type="button" className="button" disabled={testing || !data} onClick={test}>{testing ? "Testing…" : "Test connection"}</button></p>
-      <p role="status">{said && <Mark kind={said[0]}>{said[1]}</Mark>}</p>
-      {failed && <p className="problem" role="alert">{failed}</p>}
     </div>
   );
 }

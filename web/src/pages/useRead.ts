@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
-import type { Dataset, ShellContext } from "../shell/Shell";
+import type { ShellContext } from "../shell/Shell";
 
 /** GET *path* now, and again whenever the store changes or reload() is called. null waits.
  *  A newer answer is never overwritten by an older one; data belongs to the path it came from. */
@@ -26,16 +26,15 @@ export function useRead<T>(path: string | null, changes: number) {
   };
 }
 
-/** The dataset a page is about: the one in the address, else the newest-run one. */
+/** The dataset a page is about: the one in the address, or none, and then the page shows them all. */
 export function usePageDataset() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const { changes } = useOutletContext<ShellContext>();
-  const chosen = params.get("dataset") ?? "";
-  const [first, setFirst] = useState<{ name: string } | null>(null);
-  useEffect(() => {
-    if (chosen) return;
-    api<Dataset[]>("/api/datasets").then((d) => setFirst({ name: d[0]?.dataset ?? "" }), () => setFirst({ name: "" }));
-  }, [chosen, changes]);
-  const dataset = chosen || first?.name || "";
-  return { dataset, chosen: !!chosen, known: !!chosen || first !== null, changes, params };
+  /** Choose a step in the address, so a link and the Back button keep it. "" clears it. */
+  const goStep = (step: string) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (step) next.set("step", step); else next.delete("step");
+    return next;
+  }, { replace: true });
+  return { dataset: params.get("dataset") ?? "", changes, params, setParams, goStep };
 }
