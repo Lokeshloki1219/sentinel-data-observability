@@ -118,10 +118,10 @@ describe("Incident page", () => {
   });
 
   it("shows the three largest shares of a long list of categories, not all of them", async () => {
-    const shares = { Parking: 0.14, Heating: 0.257, Noise: 0.07, Plumbing: 0.02, Sewer: 0.01 };
+    const shares = { Parking: 0.14, Heating: 0.257, __other__: 0.07, Plumbing: 0.02, Sewer: 0.01 };
     renderAt(detail({ anomalies: [{ anomaly_id: "a", metric: "distribution.complaint_type", check_type: "distribution", stage: "load", observed: shares, expected: 0.2, metric_series: null }] }));
     const said = await within(pane()).findAllByText(/Heating/);
-    for (const el of said) expect(el).toHaveTextContent("Heating 25.7%, Parking 14%, Noise 7% (+2 more)");
+    for (const el of said) expect(el).toHaveTextContent("Heating 25.7%, Parking 14%, all others 7% (+2 more)");
     expect(pane()).not.toHaveTextContent("Plumbing");
   });
 

@@ -220,7 +220,7 @@ function show(v: unknown): string {
   if (typeof v === "object") {
     const all = Object.entries(v);
     if (all.length > 3 && all.every(([, x]) => typeof x === "number" && x >= 0 && x <= 1)) // shares of categories: a page of them says nothing
-      return `${all.sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => `${k} ${amount("null_rate", x)}`).join(", ")} (+${all.length - 3} more)`;
+      return `${all.sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => `${k === "__other__" ? "all others" : k} ${amount("null_rate", x)}`).join(", ")} (+${all.length - 3} more)`;
     return all.map(([k, x]) => `${k}: ${show(x)}`).join(", ");
   }
   return String(v);
