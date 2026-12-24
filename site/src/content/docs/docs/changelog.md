@@ -3,7 +3,7 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
-## Unreleased
+## v0.1.4
 
 **Changes to know before you upgrade**
 
@@ -15,6 +15,7 @@ description: What changed in each Sentinel release.
 
 **New**
 
+- The web app has new Data, Pipeline, Audit and AI settings pages. Data shows what is outside its range first. Pipeline draws each run and marks where it broke. Audit checks its own chain. AI settings says how to turn reports on.
 - `OperationalSignals` takes an `error_message`, so the AI report can say why a job failed instead of guessing from its exit code.
 - For a problem in a column, the AI sees that column's median, empty share and top values at every measured stage.
 - The web app's incident page shows the run: its period and attempt, links to Airflow, its jobs, and the dbt tests that did not pass.
@@ -24,6 +25,17 @@ description: What changed in each Sentinel release.
 
 **Fixes**
 
+- The README's links and pictures work on PyPI. Before, they pointed at pages that don't exist there.
+- An AI report can raise an incident's severity but no longer lower it below what the rules say. Before, a "low" from the AI could stop the Slack alert of a critical incident.
+- A failed Slack post no longer writes the webhook's address to the log.
+- Contracts match column names in any case, so they work with Snowflake, which names columns in capitals.
+- A page opened before someone else's decision can no longer approve a fix. It asks you to look again.
+- The web app still offers Undo after a reload.
+- A suggested re-run that Sentinel can't start no longer leaves the incident waiting for approval, and quarantine is refused when none of the rows were kept.
+- The audit check also notices a changed time or id. It still can't notice that the newest entries were removed.
+- The web app's incident list updates right after a decision, not up to 10 seconds later.
+- `sentinel try wiki_rc --window` scales the contract's row limits to the window, so a short window no longer raises a false alarm.
+- In the web app's pipeline, a job that was skipped or never ran no longer shows as OK.
 - When nothing before a stage was measured, or that stage's own job failed, the AI is no longer told that the data arrived broken. A column that changes at a transform is no longer described to it as a transform bug.
 - A report that blames a code bug or a changed column no longer suggests a re-run, which would repeat the problem. It suggests a fix by hand, unless a job failed without an error text: then the code bug is only a guess. You can still choose a re-run yourself. The web app lists a re-run that the report didn't suggest last.
 - An infinite value in a watched column is recorded and raises an alert. Before, the whole run failed and nothing was saved.

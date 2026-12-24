@@ -72,6 +72,8 @@ then runs daily:
 docker compose exec airflow-scheduler airflow dags unpause nyc311_dbt
 ```
 
+If it says "No paused DAGs were found", Airflow hasn't read the DAG yet: wait a minute and run it again.
+
 Runs never overlap (`max_active_runs=1`): they share the warehouse's tables. For the same
 reason, don't use `airflow backfill create` here: a backfill's runs don't count toward that
 limit and would run beside the daily one.

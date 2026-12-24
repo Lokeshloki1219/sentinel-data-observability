@@ -47,6 +47,14 @@ def test_the_readme_example_runs_as_written(tmp_path):
     assert (tmp_path / "data" / "sentinel.duckdb").exists()
 
 
+def test_the_readme_links_work_on_pypi():
+    """PyPI shows the README too, and a relative link or picture leads nowhere there."""
+    import re
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    targets = re.findall(r"\]\(([^)\s]+)", readme)
+    assert targets and [t for t in targets if not t.startswith("https://")] == []
+
+
 def test_try_runs_without_the_memory_extra_and_names_the_llm_extra(monkeypatch, capsys):
     import sentinel.memory.store as memory
     import sentinel.reasoning.reporter as reporter
