@@ -24,6 +24,10 @@ and the [design write-up](docs/writeup.md).
 
 ## Demo
 
+![The Sentinel web app on sample data: customer_id is empty in every row of cleaned_orders. It shows the likely cause, the decision to quarantine the rows or answer another way, and a chart of the null rate jumping from 0% to 100%.](site/src/assets/app/incident-light.webp)
+
+> _The web app (`sentinel web`) on sample data: what broke, the likely cause, and your decision._
+
 ![Sentinel demo: every job in a run succeeds but raw_transactions gets 4,000 rows instead of about 9,900; Sentinel groups the symptoms into one incident, the LLM traces it to a partial batch from the source, a person approves quarantining it, and the incident closes after three clean runs. It ends with Sentinel flagging Hurricane Ida in real NYC 311 data.](docs/demo.gif)
 
 > _One detection, followed round the loop. Every job in a `transactions` run exits 0, but

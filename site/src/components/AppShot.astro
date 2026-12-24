@@ -1,0 +1,64 @@
+---
+// A picture of the real web app on sample data (scripts/app-shots.mjs), in the page's theme.
+// `phone` names a second picture, taken at phone width, that small screens get instead of a shrunken one.
+// Only the shown picture loads: the others are display:none, and lazy images that are not displayed never do.
+import type { ImageMetadata } from "astro";
+import { Image } from "astro:assets";
+
+interface Props {
+  name: string;
+  alt: string;
+  phone?: string;
+  sizes?: string;
+}
+const { name, alt, phone, sizes = "(max-width: 78rem) 95vw, 1200px" } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>("../assets/app/*.webp", { eager: true });
+const shots = (["light", "dark"] as const).flatMap((theme) =>
+  (phone ? [[name, "wide"], [phone, "narrow"]] : [[name, ""]]).map(([file, size]) => {
+    const found = files[`../assets/app/${file}-${theme}.webp`];
+    if (!found) throw new Error(`No picture ${file}-${theme}.webp: run scripts/app-shots.mjs`);
+    return { src: found.default, theme, size, widths: size === "narrow" ? [390, 780] : [720, 1200, 1800, found.default.width] };
+  }),
+);
+---
+
+<div class="shot">
+  {
+    shots.map((s) => (
+      <Image
+        src={s.src}
+        alt={alt}
+        widths={s.widths.filter((w, i, all) => w <= s.src.width && all.indexOf(w) === i)}
+        sizes={s.size === "narrow" ? "95vw" : sizes}
+        quality={82}
+        class:list={[s.theme, s.size]}
+      />
+    ))
+  }
+</div>
+
+<style>
+  .shot {
+    overflow: hidden;
+    border: 1px solid var(--sn-border);
+    border-radius: 0.75rem;
+    background: var(--sn-bg);
+  }
+  img {
+    width: 100%;
+  }
+  :global([data-theme="dark"]) .light,
+  :global(:root:not([data-theme="dark"])) .dark {
+    display: none;
+  }
+  @media (max-width: 40rem) {
+    .wide {
+      display: none;
+    }
+  }
+  @media (min-width: 40.01rem) {
+    .narrow {
+      display: none;
+    }
+  }
+</style>

@@ -22,12 +22,15 @@ the craft of Polars, Pydantic and dlt, played straight. (Chosen by the project o
 - **Scene.** An on-call data engineer reads this at a desk in daylight most of the time, in a dark
   room at 3 a.m. some of the time. Light is the default (`:root`); dark follows the system setting
   or the docs' toggle. Both themes are checked.
-- **Pages.** Home, How it works, What it catches, Integrations, Real data, then the docs. Each page
-  answers one question asked before installing; the home page answers each briefly and links on.
-  Home: hero (headline, pitch, `pip install`, Get started, code tabs for Python, dbt and Airflow),
-  the sample incident, six reasons, three faults it catches, the NYC 311 replay, what it works
-  with, getting started, questions. How it works leads with one diagram of an incident traced from
-  the pipeline to your decision, then the six parts as a table.
+- **Pages.** Home, How it works, What it catches, Integrations, Web app, Get started, then the docs.
+  Each page answers one question and ends with a link to the next. Home: headline, one sentence and
+  `pip install`; the incident screen; one row each for what it finds, how it asks and what it fits.
+  No customer or public data set stands in for the product: NYC 311 appears only in the docs' quick
+  start. (Six pages approved by the owner on 2026-12-24.)
+- **Pictures.** Real screenshots of the web app on sample data, taken by `site/scripts/app-shots.mjs`
+  in both themes and at phone width, never drawn by hand. Take them again when the app changes.
+- **Signature.** One line falls out of its expected range, and a square marks where it broke. The
+  website's chart and the app's charts draw it the same way.
 - **Bands.** Sections sit on white; some sit on a full-bleed band of `--sn-surface` (the grey of
   code blocks) between hairlines. No dark bands inside a light page, no glows.
 - **Copy.** Plain statements with their facts. No slogan pairs ("X, not Y" as a headline), no
@@ -167,7 +170,8 @@ which matters when the text is a column name or a run id read at 3 a.m.
   SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace`.
   `--sn-font-display` points at the body stack; headings differ by size and weight, not face.
 - **Scale.** rem, ratio 1.2: 0.833, 1, 1.2, 1.44, 1.728, 2.074rem. The app and docs stay on this
-  fixed scale. Page headlines (h1) use `clamp(2rem, 1.5rem + 2vw, 2.75rem)`; nothing goes larger.
+  fixed scale. The site's own pages are
+  larger: h1 `clamp(2.25rem, 1.5rem + 3.2vw, 3.625rem)`, h2 `clamp(1.625rem, 1.3rem + 1.2vw, 2.125rem)`.
 - **Weights.** 400 body, 600 headings, buttons and labels. Nothing heavier.
   No italics for emphasis in headings; no single accented word in a headline.
 - **Setting.** Body 1rem / 1.6, measure 65–72ch. Headings line-height 1.2, tracking
@@ -183,7 +187,8 @@ which matters when the text is a column name or a run id read at 3 a.m.
 
 - **Space.** 4px base: `--sn-space-1` 0.25rem, 2 0.5rem, 3 0.75rem, 4 1rem, 5 1.5rem, 6 2rem,
   7 3rem, 8 4rem. Tight inside a group (1–3), clear between groups (5–6), sections apart (7–8).
-- **Radius.** One radius, `--sn-radius` 0.5rem, on controls, code blocks and panels. No pills.
+- **Radius.** `--sn-radius` 0.5rem on controls, code blocks and panels; 0.75rem on the site's app
+  pictures and the frames that sit beside them. No pills.
 - **Depth.** Flat by default: a surface sits on the ground by colour and a hairline, not a shadow.
   The one raised thing is an overlay (menu, the sample incident card):
   `0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12)` in light, a hairline only in dark.
@@ -208,9 +213,8 @@ Motion explains a change of state; it never decorates (spec, "Rules for motion a
 - **Length.** Anything that runs longer than five seconds has a visible, keyboard-operable pause
   control from the start (WCAG 2.2.2), plays only while on screen, and stops when the tab is
   hidden.
-- **One moment per page.** The home hero rises into place once on load (transform and opacity,
-  off under reduced motion), and the sample incident changes state after your choice. Buttons step
-  down 1px when pressed. The How it works drawing is still; the docs have none;
+- **Moments.** The sample incident on How it works changes state after your choice. Buttons step
+  down 1px when pressed. Every other page and the docs are still;
   the app moves only in answer to the user.
 
 ## Components (shared basics)
@@ -244,13 +248,13 @@ two mixes named above, as `--hairline` and `--tint`.
 | Dataset picker | `.bar-picker` | A labelled native `select`, filled from `/api/datasets`; "All datasets" clears `?dataset=`. Changing it keeps the page and drops `?run=`. |
 | Status | `.bar-status` | "Updated HH:MM" (UTC in the title) from `usePoll`. A busy store says "Store busy, trying again shortly" in a `role="status"` region and is never an error page. |
 | Theme toggle | `.button[aria-pressed]` | A real button labelled "Dark theme", pressed when dark; sets `data-theme` on `<html>` and remembers it in `localStorage`. `web/public/theme.js`, a classic same-origin script in `<head>`, applies it before the first paint (the CSP allows no inline script). |
-| Buttons | `.button`, `.button-primary` | Secondary by default; one primary per decision. 2.25rem high, weight 700, a verb for a label. Hover: accent tint (primary moves toward `--sn-text`). Pressed toggle: tint and accent edge. Disabled: muted text, hairline edge, no fill. 160ms transitions only. |
+| Buttons | `.button`, `.button-primary` | Secondary by default; one primary per decision. 2.25rem high, weight 700, a verb for a label. Hover: accent tint (primary moves toward `--sn-text`). A long label wraps and keeps its space above and below. Pressed toggle: tint and accent edge. Disabled: muted text, hairline edge, no fill. 160ms transitions only. |
 | Fields | `.field`, `.input`, `.hint`, `.form-error` | Label above, optional hint (linked with `aria-describedby`), then the control. Server error sentences show as-is in an `aria-live="polite"` `.form-error`, in `--sn-text` bold, never colour alone. Submit buttons disable while a request is pending. |
 | Panel | `.panel` | `--sn-surface`, hairline edge, `--sn-radius`; no shadow. Used for forms (sign-in, name prompt). |
 | Inbox split | `shell/Split.tsx` | `/` and `/incidents/:id`. From 64rem: a 21.25rem (340px) list pane on `--sn-surface` and the incident on `--sn-bg`, each scrolling on its own, split by a hairline. Below 64rem: the list is the page; a chosen incident takes the full width with "Back to incidents" (keeps the query string). Both panes are named regions. |
 | Sign-in | `shell/SignIn.tsx` | Name (`autocomplete="username"`) and password (`current-password`). After success it goes to `next` only when that is a path on this site and not sign-in itself. |
 | Name prompt | `shell/NamePrompt.tsx` | Shown on a private-link session with no name; says decisions are recorded under it and posts to `/api/me/name`. |
 | Placeholder | `pages/Placeholder.tsx` | A heading and one plain sentence for a page not built yet. No sample data. |
-| Incident list | `pages/Incidents.tsx` | The inbox's left pane. View buttons (Needs attention, Confirming, Closed; `aria-pressed`) and search live in the URL (`view`, `q`, with `dataset`), so Back restores them and the scroll place. Five figures as a `dl` (Audit says Intact or Broken). Each row is one link: severity mark (shape and word), age, headline, mono stage, status, and "New" or "Came back" text marks. The chosen row has the tint, a 2px accent outline and `aria-current="true"`. Polling updates shown rows in place; new rows wait behind "N new: show" in a fixed-height row, and a polite live region announces only count changes. |
-| Contract panel | `pages/ContractPanel.tsx` | A disclosure in the list pane when a dataset is chosen: the written contract, then "Anything not written here is not checked."; a missing one says "No readable contract". |
+| Incident list | `pages/Incidents.tsx` | The inbox's left pane. View buttons (Attention, Confirming, Snoozed, Closed, All; `aria-pressed`), severity and search live in the URL, so Back restores them and the scroll place. One sentence sums up what needs attention and says whether the audit chain is intact. Each row is one link: severity mark (shape and word), age, headline, mono stage, status, and "New" or "Came back" text marks. The chosen row has the tint, a 2px accent outline and `aria-current="true"`. Polling updates shown rows in place; new rows wait behind "N new: show" in a fixed-height row, and a polite live region announces only count changes. |
+| Contract panel | `pages/ContractPanel.tsx` | On Data, beside the measures: what the written contract expects, in words. |
 | Page title | `useTitle()` in `shell/Shell.tsx` | Every route sets the tab to "<page> · Sentinel". One h1 per route at every width: on `/incidents/:id` the incident's heading is the h1 and the list's is an h2. |

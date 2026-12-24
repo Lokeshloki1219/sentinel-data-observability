@@ -1,0 +1,55 @@
+---
+// Get started: four steps, then the questions people ask before installing.
+import Front from "../layouts/Front.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import Command from "../components/Command.astro";
+import Faq from "../components/Faq.astro";
+import InstallTabs from "../components/InstallTabs.astro";
+import Step from "../components/Step.astro";
+import { pipInstall } from "../data/install";
+import { contract, integrations } from "../data/integrations";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+---
+
+<Front title="Get started with Sentinel" description="Install Sentinel, describe one dataset, add one call to your pipeline and open the web app.">
+  <section class="wrap opening" aria-labelledby="page-heading">
+    <h1 id="page-heading">Get started</h1>
+    <p>You need Python 3.11 or newer, and one dataset you care about.</p>
+  </section>
+
+  <section aria-label="Four steps">
+    <ol class="wrap steps">
+      <Step n={1} title="Install it">
+        <p>MIT licensed. The <code>all</code> extra adds the web app and written reports.</p>
+        <Command slot="visual" id="step-install" code={pipInstall("all")} />
+      </Step>
+      <Step n={2} title="Say what the dataset should look like">
+        <p>One short file per dataset. These rules work from the first run.</p>
+        <CodeBlock slot="visual" id="step-contract" code={contract} label="contracts/orders.yaml" />
+      </Step>
+      <Step n={3} title="Add one call at the end of your run">
+        <p>Pick the way your pipeline runs. Each guide has the full example.</p>
+        <InstallTabs slot="visual" panels={integrations} label="Where your pipeline runs" />
+      </Step>
+      <Step n={4} title="Open the web app">
+        <p>If something broke, the incident is waiting for your decision. Normal ranges are learned after five runs.</p>
+        <Command slot="visual" id="step-web" code="sentinel web" />
+      </Step>
+    </ol>
+    <p class="wrap try">No pipeline at hand? <a href={`${base}docs/quick-start/`}>The quick start</a> runs Sentinel on public data.</p>
+  </section>
+
+  <Faq />
+</Front>
+
+<style>
+  .steps {
+    margin-block: 0;
+    padding: 0;
+  }
+  .try {
+    padding: var(--sn-space-5) 0 var(--section);
+    border-top: 1px solid var(--hairline);
+  }
+</style>

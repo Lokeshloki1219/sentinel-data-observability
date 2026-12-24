@@ -1,14 +1,35 @@
 ---
 title: Web app
-description: Run sentinel web, give your team accounts, serve it over HTTPS, and know what an approval can do.
+description: Handle incidents, check your data and see your pipeline in the web app. Then give your team accounts and serve it over HTTPS.
 ---
 
-`sentinel web` serves the incidents, approvals and audit log in a browser. It needs one extra:
+The web app is where you look over incidents, decide on them, and check the data and the pipeline behind them. It needs one extra:
 
 ```bash
 pip install 'sentinel-observability[web]'
 sentinel web
 ```
+
+## Handle an incident
+
+**Incidents** lists what needs attention, the most serious first. Open one to see what broke, the likely cause if an [LLM is set up](/sentinel-data-observability/docs/guides/ai-providers/), and the decision:
+
+- **Preview** the suggested fix, then approve it. The preview counts the rows that would move, or names the task that would run again. A critical dataset asks you to type the incident's id.
+- **Not a problem** closes it and adds a 30-day rule for that metric.
+- **Wrong diagnosis** rejects the cause. **Fix by hand** marks it as yours to fix.
+- **Snooze** brings it back in 24 hours.
+
+An approved incident moves to **Confirming** and is resolved when later runs are clean. See [actions and approval](/sentinel-data-observability/docs/concepts/actions-and-approval/).
+
+## Check the data
+
+**Data** shows each step of the last run: the measure that broke against its expected range, then the rest in a table, beside what your contract expects. A new dataset says "Learning" until it has 5 runs to compare with.
+
+## See the pipeline
+
+**Pipeline** draws your jobs and tables with the links between them. It marks the step where the problem started and the steps it feeds. Airflow and dbt send those links. From plain Python, name them in [`upstream_jobs`](/sentinel-data-observability/docs/guides/plain-python/#the-pipeline-map).
+
+**Audit** lists every alert, decision and fix by day, and checks that nobody changed the record.
 
 ## The private link
 
@@ -45,4 +66,4 @@ Run one `sentinel web` process against one store. It uses one worker on purpose:
 
 ## What an approval can do
 
-Some suggested fixes move or delete rows in your warehouse. Every account, and anyone who holds the private link, can approve them. There are no roles. Give an account only to people you would trust to run those fixes yourself, and keep the link and the address private. The audit log records who approved what.
+Quarantine moves rows only in Sentinel's own store. A re-run starts your own Airflow task again, and that task may write to your warehouse. Every account, and anyone who holds the private link, can approve both. There are no roles. Give an account only to people you would trust to run those fixes yourself, and keep the link and the address private. The audit log records who approved what.

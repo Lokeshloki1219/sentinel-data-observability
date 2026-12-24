@@ -1,0 +1,55 @@
+---
+// One numbered step: number, words, and the thing itself in the "visual" slot. Use inside <ol class="wrap">.
+interface Props {
+  n: number;
+  title: string;
+}
+const { n, title } = Astro.props;
+---
+
+<li>
+  <span class="n" aria-hidden="true">{n}</span>
+  <div class="words">
+    <h2>{title}</h2>
+    <slot />
+  </div>
+  <div class="visual"><slot name="visual" /></div>
+</li>
+
+<style>
+  li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sn-space-4);
+    padding: var(--sn-space-7) 0;
+    border-top: 1px solid var(--hairline);
+    list-style: none;
+  }
+  .n {
+    color: var(--sn-accent);
+    font-size: 2.125rem;
+    font-weight: 600;
+    line-height: 1.15;
+  }
+  h2 {
+    font-size: clamp(1.4rem, 1.2rem + 0.8vw, 1.75rem);
+  }
+  .words :global(p) {
+    margin-top: var(--sn-space-3);
+    max-width: 44ch;
+    color: var(--sn-text-muted);
+  }
+  .visual {
+    min-width: 0;
+  }
+  @media (min-width: 60rem) {
+    li {
+      grid-template-columns: 3rem minmax(0, 23rem) minmax(0, 42rem);
+      justify-content: space-between;
+      padding: var(--sn-space-8) 0;
+    }
+    .visual {
+      align-self: center;
+    }
+  }
+</style>

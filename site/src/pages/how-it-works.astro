@@ -1,248 +1,261 @@
 ---
-// How it works: the Blueprint drawing, then the loop in detail. Every claim is from the docs:
-// concepts/six-layers, actions-and-approval, audit-log, what-it-detects, security and limitations.
+// How it works: one bad run in five steps, the decision to try, then what each answer and each fix does.
+// Facts: concepts/six-layers, actions-and-approval, audit-log; limitations. The sample is the one in the app pictures.
 import Front from "../layouts/Front.astro";
-import Blueprint from "../components/Blueprint.astro";
-import Inside from "../components/Inside.astro";
+import AppShot from "../components/AppShot.astro";
+import Facts from "../components/Facts.astro";
+import IncidentCard from "../components/IncidentCard.tsx";
+import Next from "../components/Next.astro";
+import Step from "../components/Step.astro";
+import { SHAPES } from "../components/severity";
+import incident from "../data/sample-incident.json";
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
-const description =
-  "How Sentinel turns one bad pipeline run into an incident with a likely cause and a fix that waits for your approval.";
-
-const choices = [
-  {
-    name: "Approve",
-    does: "Runs the proposed fix, after a typed confirmation if the gate asks for one. The incident moves to acted, and is marked resolved only when later runs show every symptom has cleared.",
-  },
-  {
-    name: "Snooze",
-    does: "Puts the incident back on your list in 24 hours. Nothing changes in the meantime.",
-  },
-  {
-    name: "Not a problem",
-    does: "Closes it and creates a 30-day rule for that metric. The rule caps the value, not the score: dismissing a surge of 12,500 rows on a 10,000 baseline silences surges up to 13,750, never a bigger one and never a drop.",
-  },
+const checks = [
+  ["critical", "Null rate, customer_id", "100%, limit 1%"],
+  ["ok", "Row count", "12,653, in its usual range"],
+  ["ok", "Freshness", "22 min, limit 60 min"],
+  ["ok", "Retries", "0, limit 3"],
 ];
+const answers = [
+  ["Approve", "Runs the fix. The incident stays open until later runs are clean."],
+  ["Not a problem", "Closes it and adds a 30-day rule for that metric. A bigger change still alerts."],
+  ["Wrong diagnosis", "Rejects the cause and records your reason in the audit log."],
+  ["Fix by hand", "Closes it as yours to fix. Sentinel changes nothing."],
+  ["Snooze", "Puts it back on your list in 24 hours. Nothing changes in the meantime."],
+];
+const fixes = [
+  ["Quarantine", "Moves a run’s rows aside in Sentinel’s own store, in that stage and every stage built from it. Needs <code>keep_rows=True</code> in your call, so Sentinel has the rows.", "Yes"],
+  ["Re-run", "Clears a task in an Airflow DAG run, so Airflow runs it again", "No"],
+];
+const log = [["09:22", "Incident opened", "Sentinel"], ["09:23", "Report written", "Sentinel"], ["09:30", "Fix approved", "ana"], ["09:31", "Fix carried out", "ana"]];
+const OK = "M2.5 8.5l3.5 3.5 7.5-7.5";
 ---
 
-<Front title="How Sentinel works" {description}>
-  <section class="intro" aria-labelledby="page-heading">
+<Front title="How Sentinel works" description="How Sentinel turns one bad pipeline run into one incident with a likely cause, and a fix that waits for your approval.">
+  <section class="wrap opening" aria-labelledby="page-heading">
     <h1 id="page-heading">How Sentinel works</h1>
-    <p class="lead">
-      The diagram follows one bad run from your pipeline to the decision Sentinel asks you to make. Every step before
-      that decision is automatic; nothing after it happens without one.
-    </p>
-    <Blueprint />
+    <p>One bad run, from the first check to the confirmed fix. Everything up to your decision is automatic. Nothing after it happens without you.</p>
   </section>
 
-  <Inside />
+  <section aria-label="One incident in five steps">
+    <ol class="wrap steps">
+      <Step n={1} title="Your run ends and Sentinel checks it">
+        <p>Every stage’s output and every job is compared with its own history and your contract.</p>
+        <ul class="checks" slot="visual">
+          {
+            checks.map(([state, name, value]) => (
+              <li>
+                <svg class:list={["sev", state]} viewBox="0 0 16 16" role="img" aria-label={state === "ok" ? "OK" : "Critical"}>
+                  <path d={state === "ok" ? OK : SHAPES[state]} />
+                </svg>
+                <strong>{name}</strong>
+                <span class="muted">{value}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </Step>
+      <Step n={2} title="Related symptoms become one incident">
+        <p>Two tables are wrong, but there is one cause. You get one alert, starting at the stage furthest upstream.</p>
+        <div class="pair" slot="visual">
+          <div class="node bad"><code>cleaned_orders</code><span class="muted">customer_id is empty</span></div>
+          <svg viewBox="0 0 56 16" aria-hidden="true"><path d="M2 8h50M46 2l6 6-6 6" /></svg>
+          <div class="node"><code>daily_revenue</code><span class="muted">Built from cleaned_orders</span></div>
+        </div>
+      </Step>
+      <Step n={3} title="It names the likely cause">
+        <p>An LLM ranks the causes and says what points to each one. Without one, you still get the incident and its evidence.</p>
+        <blockquote slot="visual">
+          <p class="muted">Likely cause, 82% confident</p>
+          <p>The source most likely renamed <code>customer_id</code>, so the cleaning step had nothing to copy.</p>
+        </blockquote>
+      </Step>
+      <Step n={4} title="You decide">
+        <p>The preview is a dry run: it counts the rows that would move. Critical datasets ask you to type a confirmation.</p>
+        <AppShot
+          slot="visual"
+          name="decision"
+          phone="decision-phone"
+          sizes="(max-width: 60rem) 95vw, 672px"
+          alt="The Decision panel in the web app: a preview of the quarantine, a box to type the incident's id, and the button that runs it."
+        />
+      </Step>
+      <Step n={5} title="Sentinel watches the next runs">
+        <p>An incident is resolved only when three later runs are clean. If the fault comes back, so does the incident.</p>
+        <ol class="watch" slot="visual">
+          {
+            [["Dec 15", "Clean"], ["Dec 16", "Clean"], ["Dec 17", "Waiting"]].map(([day, state]) => (
+              <li class={state === "Clean" ? "clean" : undefined}>
+                <svg class="sev ok" viewBox="0 0 16 16" aria-hidden="true"><path d={OK} /></svg>
+                <strong>{state}</strong>
+                <span class="muted">{day}</span>
+              </li>
+            ))
+          }
+        </ol>
+      </Step>
+    </ol>
+  </section>
 
-  <section aria-labelledby="decide-heading">
-    <h2 id="decide-heading">What each choice does</h2>
-    <p class="lead">Every incident waits for one of three answers. Each decision needs your name and goes in the audit log.</p>
-    <dl class="choices">
+  <section class="section band" aria-labelledby="try-heading">
+    <div class="wrap duo try">
+      <div>
+        <h2 id="try-heading">Try the decision</h2>
+        <p>An incident like this one, in miniature. Choose an answer to see what Sentinel would do. Nothing is sent.</p>
+      </div>
+      <IncidentCard client:onscreen incident={incident} />
+    </div>
+  </section>
+
+  <section class="section wrap" aria-labelledby="answers-heading">
+    <div class="intro"><h2 id="answers-heading">What each answer does</h2></div>
+    <Facts label="What each answer does" head={["Your answer", "What happens"]} rows={answers} />
+  </section>
+
+  <section class="section band" aria-labelledby="fixes-heading">
+    <div class="wrap duo">
+      <div>
+        <h2 id="fixes-heading">The two fixes it can run</h2>
+        <p>Only these can be proposed. An LLM’s suggestion is checked against this list, and anything else is replaced.</p>
+        <p><a href={`${base}docs/concepts/actions-and-approval/`}>Actions and approval</a></p>
+      </div>
+      <Facts label="Fixes Sentinel can run" head={["Fix", "What it does", "Undo"]} rows={fixes} />
+    </div>
+  </section>
+
+  <section class="section wrap duo" aria-labelledby="audit-heading">
+    <div>
+      <h2 id="audit-heading">Every decision is on record</h2>
+      <p>Each audit entry holds a hash of the one before it, so an edited or deleted entry breaks the chain.</p>
+      <p><a href={`${base}docs/concepts/audit-log/`}>About the audit log</a></p>
+    </div>
+    <ol class="log">
       {
-        choices.map((c) => (
-          <div>
-            <dt>{c.name}</dt>
-            <dd>{c.does}</dd>
-          </div>
+        log.map(([time, what, who]) => (
+          <li>
+            <span class="muted">{time}</span>
+            <strong>{what}</strong>
+            <span class="muted">{who}</span>
+          </li>
         ))
       }
-    </dl>
+    </ol>
   </section>
 
-  <section class="sn-band sn-surface" aria-labelledby="actions-heading">
-    <div class="two">
-      <div>
-        <h2 id="actions-heading">The fixes it can run</h2>
-        <p class="lead">
-          Sentinel can run two fixes. Only actions in the registry can be proposed, and a target may only name a pipeline stage. An
-          LLM's suggestion is treated as untrusted: anything else is replaced and logged.
-        </p>
-        <h3>When it asks you to type a confirmation</h3>
-        <ul class="rules">
-          <li>A medium-risk action on a <code>high</code> or <code>critical</code> dataset.</li>
-          <li>Even a safe action on a <code>critical</code> dataset.</li>
-          <li>A blocked action is never run, whatever you type.</li>
-        </ul>
-      </div>
-      <table>
-        <caption>Actions Sentinel can run, from the action registry</caption>
-        <thead>
-          <tr><th scope="col">Action</th><th scope="col">What it does</th><th scope="col">Undo</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row"><code>quarantine_batch</code></th>
-            <td data-label="What it does">Moves a run’s rows aside in Sentinel’s own store, in the stage and every stage built from it</td>
-            <td data-label="Undo">Yes</td>
-          </tr>
-          <tr>
-            <th scope="row"><code>rerun_job</code></th>
-            <td data-label="What it does">Re-runs the day in the demo pipeline, or clears a task in an Airflow DAG run</td>
-            <td data-label="Undo">No</td>
-          </tr>
-          <tr>
-            <th scope="row"><code>backfill</code></th>
-            <td data-label="What it does">Defined, but blocked until it has an executor</td>
-            <td data-label="Undo">—</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <section aria-labelledby="after-heading">
-    <h2 id="after-heading">After you decide</h2>
-    <div class="three">
-      <div>
-        <h3>Sentinel keeps watching</h3>
-        <p> A symptom that continues on the next run joins its open incident, with no new alert.
-          If it gets materially worse (twice the size, or a higher severity) it opens a new incident with a fresh
-          diagnosis, linked to the old one.
-        </p>
-      </div>
-      <div>
-        <h3>What the LLM sees</h3>
-        <p>
-          The incident’s symptoms, each against its baseline, and the jobs’ signals: duration, retries, exit codes. It
-          returns ranked causes, each with the signal that tells it apart and a fix aimed at it. No LLM? The core runs
-          the whole loop with rules.
-        </p>
-      </div>
-      <div>
-        <h3>The audit log</h3>
-        <p>
-          Every incident, decision and outcome, each entry holding the SHA-256 of the one before. The web app verifies
-          the chain. It detects edits and deletions inside the log, not a cut-off tail.
-        </p>
-      </div>
-    </div>
-    <p class="more">
-      Read the <a href={`${base}docs/concepts/six-layers/`}>six layers</a>,{" "}
-      <a href={`${base}docs/concepts/actions-and-approval/`}>actions and approval</a>,{" "}
-      <a href={`${base}docs/security/`}>security</a> and the <a href={`${base}docs/limitations/`}>limitations</a>.
-    </p>
-  </section>
+  <div class="ruled"><Next href="what-it-catches/" title="What it catches" text="Every check, with examples of faults that leave a pipeline green." /></div>
 </Front>
 
 <style>
-  .intro {
-    padding-top: var(--sn-space-7);
+  .steps {
+    margin-block: 0;
+    padding: 0 0 var(--sn-space-6);
   }
-  .intro .lead {
-    margin-bottom: var(--sn-space-6);
+  .checks,
+  .log,
+  .watch {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
-  .choices {
-    margin: var(--sn-space-6) 0 0;
+  .checks,
+  .log {
+    border: 1px solid var(--sn-border);
+    border-radius: 0.75rem;
   }
-  /* Rows divided by hairlines: the choice on the left, what it does on the right. */
-  .choices div {
+  .checks li,
+  .log li {
     display: grid;
-    gap: var(--sn-space-1) var(--sn-space-6);
-    padding: var(--sn-space-4) 0;
-    border-top: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    gap: var(--sn-space-1) var(--sn-space-3);
+    align-items: center;
+    padding: var(--sn-space-3) var(--sn-space-5);
   }
-  .choices div:last-child {
-    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 30%, var(--sn-bg));
+  .log li {
+    grid-template-columns: 3.5rem minmax(0, 1fr) auto;
   }
-  @media (min-width: 48rem) {
-    .choices div {
-      grid-template-columns: 12rem minmax(0, 1fr);
-    }
+  .checks li + li,
+  .log li + li {
+    border-top: 1px solid var(--hairline);
   }
-  dt {
+  strong {
     font-weight: 600;
   }
-  dd {
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 3.5rem minmax(0, 1fr);
+    gap: var(--sn-space-4);
+    align-items: center;
+  }
+  .pair svg {
+    fill: none;
+    stroke: var(--sn-border);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .node {
+    display: grid;
+    gap: var(--sn-space-1);
+    padding: var(--sn-space-4) var(--sn-space-5);
+    border: 1px dashed var(--sn-border);
+    border-radius: var(--sn-radius);
+  }
+  .node.bad {
+    border: 2px solid var(--sn-sev-critical);
+  }
+  .node code {
+    font-weight: 600;
+  }
+  blockquote {
     margin: 0;
-    max-width: 65ch;
-    color: var(--sn-text-muted);
+    padding: var(--sn-space-5) var(--sn-space-6);
+    border-radius: 0.75rem;
+    background: var(--sn-surface);
   }
-  .two,
-  .three {
+  blockquote p + p {
+    margin-top: var(--sn-space-2);
+    font-size: 1.375rem;
+    line-height: 1.4;
+  }
+  .watch {
     display: grid;
-    gap: var(--sn-space-6) var(--sn-space-8);
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sn-space-3);
   }
-  /* Phones: each action becomes a short block, every value under its column's name. */
+  .watch li {
+    display: grid;
+    gap: var(--sn-space-1);
+    padding: var(--sn-space-4);
+    border: 1px dashed var(--sn-border);
+    border-radius: var(--sn-radius);
+  }
+  .watch .sev {
+    visibility: hidden;
+  }
+  .watch .clean {
+    border-style: solid;
+  }
+  .watch .clean .sev {
+    visibility: visible;
+  }
+  .ruled {
+    border-top: 1px solid var(--hairline);
+  }
   @media (max-width: 40rem) {
-    thead {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
+    .checks li {
+      grid-template-columns: 1rem minmax(0, 1fr);
     }
-    tr,
-    th,
-    td {
-      display: block;
+    .checks .muted {
+      grid-column: 2;
     }
-    tbody tr {
-      border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
-      padding: var(--sn-space-3) 0;
+    .pair {
+      grid-template-columns: minmax(0, 1fr);
     }
-    tbody th,
-    tbody td {
-      border: 0;
-      padding: var(--sn-space-1) 0;
+    .pair svg {
+      width: 3.5rem;
+      margin: var(--sn-space-3) auto;
+      transform: rotate(90deg);
     }
-    td::before {
-      content: attr(data-label);
-      display: block;
-      font-size: 0.8125rem;
-      color: var(--sn-text-muted);
-    }
-  }
-  @media (min-width: 64rem) {
-    .two {
-      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-    }
-    .three {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-  .three p {
-    color: var(--sn-text-muted);
-    margin: var(--sn-space-3) 0 0;
-  }
-  .three {
-    margin-top: var(--sn-space-5);
-  }
-  table {
-    border-collapse: collapse;
-    width: 100%;
-  }
-  caption {
-    text-align: left;
-    color: var(--sn-text-muted);
-    font-size: 0.875rem;
-    padding-bottom: var(--sn-space-2);
-  }
-  th,
-  td {
-    text-align: left;
-    vertical-align: top;
-    padding: var(--sn-space-3) var(--sn-space-3) var(--sn-space-3) 0;
-    border-bottom: 1px solid color-mix(in srgb, var(--sn-border) 35%, var(--sn-bg));
-  }
-  thead th {
-    font-size: 0.875rem;
-    color: var(--sn-text-muted);
-  }
-  .sn-surface h3 {
-    margin-top: var(--sn-space-6);
-  }
-  .rules {
-    margin: var(--sn-space-3) 0 0;
-    padding-left: var(--sn-space-5);
-    display: grid;
-    gap: var(--sn-space-2);
-  }
-  .more {
-    margin: var(--sn-space-6) 0 0;
-    color: var(--sn-text-muted);
   }
 </style>

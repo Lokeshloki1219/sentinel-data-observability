@@ -1,0 +1,122 @@
+---
+// Row counts of a sample dataset: 13 normal days, then half a day. The square marks where it broke, as in the web app.
+// Lines are an SVG that stretches; the words are HTML on top, so they keep their size at every width.
+interface Props {
+  height?: string;
+}
+const { height = "15rem" } = Astro.props;
+const rows = [12310, 12544, 12401, 12690, 12275, 12120, 12460, 12588, 12350, 12702, 12415, 12390, 12480, 6204];
+const [low, high] = [11900, 12850]; // the expected range
+const [min, max] = [4000, 14000];
+const x = (i: number) => (i / (rows.length - 1)) * 100;
+const y = (v: number) => ((max - v) / (max - min)) * 100;
+const n = (v: number) => v.toLocaleString("en-US");
+const days = [[0, "Dec 1"], [3, "Dec 4"], [6, "Dec 7"], [9, "Dec 10"], [13, "Dec 14"]] as const;
+---
+
+<figure>
+  <p class="key"><i></i>Expected range, learned from earlier runs</p>
+  <div
+    class="plot"
+    style={`height: ${height}`}
+    role="img"
+    aria-label={`Rows per day, sample data. Dec 1 to Dec 13 stay between ${n(low)} and ${n(high)}. Dec 14 has ${n(rows.at(-1)!)}.`}
+  >
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <rect class="range" x="0" width="100" y={y(high)} height={y(low) - y(high)}></rect>
+      {[4000, 8000, 12000].map((t) => <line x1="0" x2="100" y1={y(t)} y2={y(t)} />)}
+      <polyline points={rows.map((v, i) => `${x(i)},${y(v)}`).join(" ")}></polyline>
+    </svg>
+    {[4000, 8000, 12000].map((t) => <span class="tick" style={`top: ${y(t)}%`}>{n(t)}</span>)}
+    {days.map(([i, d]) => <span class:list={["day", { some: i > 0 && i < 13, last: i === 13 }]} style={`left: ${x(i)}%`}>{d}</span>)}
+    <i class="mark" style={`top: ${y(rows.at(-1)!)}%`}></i>
+    <strong style={`top: ${y(rows.at(-1)!)}%`}>{n(rows.at(-1)!)} rows</strong>
+  </div>
+</figure>
+
+<style>
+  figure {
+    margin: 0;
+  }
+  .key {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sn-space-2);
+    margin-bottom: var(--sn-space-2);
+    font-size: 0.9375rem;
+    color: var(--sn-text-muted);
+  }
+  .key i {
+    width: 1.25rem;
+    height: 0.75rem;
+    background: var(--tint);
+    border: 1px solid color-mix(in srgb, var(--sn-chart-1) 45%, var(--sn-bg));
+  }
+  .plot {
+    position: relative;
+    margin: 0 0.5rem 2rem 3.75rem;
+  }
+  svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .range {
+    fill: var(--tint);
+  }
+  line {
+    stroke: var(--hairline);
+    stroke-width: 1px;
+    vector-effect: non-scaling-stroke;
+  }
+  polyline {
+    fill: none;
+    stroke: var(--sn-chart-1);
+    stroke-width: 2.5px;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  span {
+    position: absolute;
+    font-size: 0.875rem;
+    line-height: 1;
+    color: var(--sn-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .tick {
+    right: calc(100% + 0.75rem);
+    transform: translateY(-50%);
+  }
+  .day {
+    top: calc(100% + 0.875rem);
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  .day.last {
+    transform: translateX(calc(-100% + 0.5rem));
+  }
+  .mark {
+    position: absolute;
+    left: 100%;
+    width: 0.875rem;
+    height: 0.875rem;
+    transform: translate(-50%, -50%);
+    background: var(--sn-sev-critical);
+    outline: 2px solid var(--sn-bg);
+  }
+  strong {
+    position: absolute;
+    right: 1.5rem;
+    transform: translateY(-50%);
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 40rem) {
+    .some {
+      display: none;
+    }
+  }
+</style>

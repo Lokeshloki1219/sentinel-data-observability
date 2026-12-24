@@ -1,0 +1,88 @@
+---
+// Web app: a tour in pictures of the real app (scripts/app-shots.mjs), then team accounts (guides/web-app).
+import Front from "../layouts/Front.astro";
+import AppShot from "../components/AppShot.astro";
+import CodeBlock from "../components/CodeBlock.astro";
+import Command from "../components/Command.astro";
+import Next from "../components/Next.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const team = `sentinel web add-user ana    # asks for the password twice
+sentinel web list-users
+sentinel web --host 0.0.0.0 \\
+  --public-url https://sentinel.example.com`;
+const tour = [
+  {
+    name: "data",
+    title: "Check the data",
+    text: "The measure that broke, against its expected range. The healthy ones stay in a table below, beside what your contract expects.",
+    alt: "The Data page for the orders dataset: a chart of the null rate of customer_id jumping to 100%, a table of the other measures, and what the contract expects.",
+  },
+  {
+    name: "pipeline",
+    title: "See where it broke",
+    text: "Your jobs and tables, linked as they feed each other. The red path shows what the broken step feeds.",
+    alt: "The Pipeline page: load_orders feeds cleaned_orders, marked critical, which feeds customer_orders and daily_revenue, then publish_report. A table lists earlier runs.",
+  },
+  {
+    name: "audit",
+    title: "Look up who did what",
+    text: "Every alert, decision and fix, with a check that nobody edited the record.",
+    alt: "The Audit page: the chain is intact, and a list by day shows the incident opened, the report written, the fix approved and carried out.",
+  },
+];
+---
+
+<Front title="The Sentinel web app" description="A tour of Sentinel's web app: read an incident, decide on the fix, check the data, see where the pipeline broke, and look up who decided.">
+  <section class="wrap opening" aria-labelledby="page-heading">
+    <h1 id="page-heading">Handle incidents in the web app</h1>
+    <p>It runs on your machine and opens with one command. All screens here show sample data.</p>
+    <div class="open"><Command id="open-web" code="sentinel web" /></div>
+  </section>
+
+  <section class="stage" aria-label="An incident">
+    <div class="wrap">
+      <AppShot
+        name="incident"
+        phone="incident-phone"
+        alt="An incident in the web app: what broke, the likely cause with its confidence, the decision, and the chart that shows it."
+      />
+      <p class="caption">The cause and the decision come first. The evidence is underneath.</p>
+    </div>
+  </section>
+
+  {
+    tour.map((t, i) => (
+      <section class:list={["section", { band: i === 1 }]} aria-labelledby={`t-${t.name}`}>
+        <div class="wrap">
+          <div class="intro">
+            <h2 id={`t-${t.name}`}>{t.title}</h2>
+            <p>{t.text}</p>
+          </div>
+          <AppShot name={t.name} phone={`${t.name}-phone`} alt={t.alt} />
+        </div>
+      </section>
+    ))
+  }
+
+  <section class="section band" aria-labelledby="team-heading">
+    <div class="wrap duo">
+      <div>
+        <h2 id="team-heading">Give your team accounts</h2>
+        <p>Alone, you open a private link. Add an account and everyone signs in with a name, so the audit log shows who decided.</p>
+        <p>There are no roles: anyone with an account can approve a fix.</p>
+        <p><a href={`${base}docs/guides/web-app/`}>Read the web app guide</a></p>
+      </div>
+      <CodeBlock id="team" code={team} label="Shell" />
+    </div>
+  </section>
+
+  <Next href="get-started/" title="Get started" text="Install it and send your first run." />
+</Front>
+
+<style>
+  .open {
+    max-width: 22rem;
+    margin-top: var(--sn-space-5);
+  }
+</style>

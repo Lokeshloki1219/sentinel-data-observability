@@ -13,7 +13,7 @@ Sentinel needs Python 3.11 or newer.
 pip install "sentinel-observability[all]"
 ```
 
-Add the extra for your warehouse if you use dbt on one: `[postgres]`, `[snowflake]` or `[bigquery]`. Snowflake and BigQuery have only been tested against fake drivers, so a report from a real account helps the most.
+Add the extra for your warehouse if you use dbt on one: `[postgres]`, `[snowflake]` or `[bigquery]`. Snowflake and BigQuery have been tested on one live account each, so a report from a real account helps the most.
 
 ## 2. Pick one dataset
 
