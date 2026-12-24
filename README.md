@@ -5,38 +5,34 @@
 [![python: 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://pypi.org/project/sentinel-observability/)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/LICENSE)
 
-**Every job in your pipeline passed. Is the data right?**
+**Open-source data observability for batch pipelines, with a person approving every fix.**
 
-Sentinel checks the data each pipeline run produces, along with the jobs that produced it. When
-something looks wrong, it groups the symptoms into one incident, suggests the likely cause and offers
-a fix. Nothing changes until a person approves.
+A pipeline can finish without an error and still deliver wrong data. Sentinel checks the data each run
+produces, along with the jobs that produced it. When something looks wrong, it groups the symptoms into
+one incident, suggests the likely cause and proposes a fix. Nothing changes until someone approves it.
 
 ![The Sentinel web app on sample data: customer_id is empty in every row of cleaned_orders. It shows the likely cause, the decision to quarantine the rows or answer another way, and a chart of the null rate jumping from 0% to 100%.](https://raw.githubusercontent.com/Lokeshloki1219/sentinel-data-observability/main/site/src/assets/app/incident-light.webp)
 
-_The web app on sample data: what broke, the likely cause, and your decision._
+**[Documentation](https://lokeshloki1219.github.io/sentinel-data-observability/docs/)** · [Changelog](https://lokeshloki1219.github.io/sentinel-data-observability/docs/changelog/) · [Limitations](https://lokeshloki1219.github.io/sentinel-data-observability/docs/limitations/) · [Issues](https://github.com/Lokeshloki1219/sentinel-data-observability/issues)
 
-[Documentation](https://lokeshloki1219.github.io/sentinel-data-observability/docs/) ·
-[Changelog](https://lokeshloki1219.github.io/sentinel-data-observability/docs/changelog/) ·
-[Limitations](https://lokeshloki1219.github.io/sentinel-data-observability/docs/limitations/) ·
-[Report a problem](https://github.com/Lokeshloki1219/sentinel-data-observability/issues)
+## Features
 
-## What it does
+- **Data checks:** freshness, row counts, nulls, schema changes, shifted values, invalid values and
+  duplicates.
+- **Job checks:** failures, skips, timeouts, out-of-memory kills, slow runs and repeated retries.
+- **Your rules and your history:** each dataset has a short YAML contract, and each run is also compared
+  with the runs before it.
+- **Root-cause reports (optional):** an AI model explains the incident and suggests a fix. The checks,
+  incidents and approvals all work without one.
+- **Approved fixes only:** quarantine a bad batch, which you can undo, or re-run a job. Each decision goes
+  into a tamper-evident audit log.
+- **Fits your stack:** plain Python, dbt and Airflow, with alerts in Slack.
 
-- **Checks the data.** Late data, missing or extra rows, empty values, changed columns, shifted
-  values, impossible values and duplicates.
-- **Checks the jobs.** Failed, skipped, slow, timed out, out of memory, or retried too often.
-- **Uses your rules and your history.** You write a short contract for each dataset. Sentinel also
-  compares each run with the runs before it.
-- **Suggests a cause.** Turn on written reports and an AI explains each incident. Everything else works
-  without one.
-- **Asks before it acts.** It can set a bad batch aside or re-run a job, and only when you approve.
-  Every decision goes into an audit log that shows if an entry was changed.
+[See everything Sentinel detects](https://lokeshloki1219.github.io/sentinel-data-observability/docs/concepts/what-it-detects/).
 
-It works with plain Python, dbt and Airflow.
+## Quick start
 
-## Try it
-
-You need Python 3.11 or newer and internet access. You don't need an API key.
+You need Python 3.11 or newer and internet access. No API key is required.
 
 ```bash
 pip install "sentinel-observability[all]"
@@ -44,13 +40,16 @@ sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
 sentinel web
 ```
 
-The second command checks two weeks of real New York City service requests, one run per day. The third
-opens the web app in your browser with a private link. Sentinel keeps its results in `data/`, in the
-folder you run it from.
+`sentinel try` checks two weeks of real New York City service requests, one run per day, and prints a line
+for each day. In our run it opened one incident, on 13 November, when the mix of complaint types shifted.
+`sentinel web` opens the web app in your browser, where you can look into it.
+
+Sentinel keeps its results in a `data/` folder where you run it. The `all` extra adds the web app, incident
+memory, Claude and Postgres; `pip install sentinel-observability` installs the core without them.
 
 ## Use Sentinel in your own pipeline
 
-**1. Write a contract.** Sentinel looks for it in `contracts/`, in the folder you run it from:
+**1. Write a contract.** Save it in a `contracts/` folder where your pipeline runs:
 
 ```yaml
 # contracts/orders.yaml
@@ -61,7 +60,7 @@ accepted_null_pct: {customer_id: 0.01}
 expected_ranges: {amount: {min: 0, max: 100000}}
 ```
 
-**2. Report each run.** Call `observe_run` at the end of your pipeline:
+**2. Report each run.** Call `observe_run` at the end of the pipeline:
 
 ```python
 from datetime import datetime, timezone
@@ -84,84 +83,85 @@ for incident in incidents:
     print(incident.stage, [a.metric for a in incident.anomalies])
 ```
 
-This example has an empty `customer_id` and a negative `amount`, so it reports an incident on `orders`.
+The empty `customer_id` and the negative `amount` break the contract, so this example opens an incident
+on `orders`.
 
-**3. Decide.** Run `sentinel web` in the same folder to see the incident and answer it.
+**3. Review it.** Run `sentinel web` in the same folder, look at the incident and choose what to do.
 
-Your contract's limits apply from the first run. Checks against history start after 5 runs. Sentinel
-keeps no copy of your rows unless you pass `keep_rows=True`, which setting a batch aside needs.
+Contract limits apply from the first run. Comparisons with past runs start once a dataset has five of them.
+Sentinel doesn't store your rows unless you pass `keep_rows=True`, which quarantine needs.
 
-| You use | Do this |
+## Integrations
+
+| Tool | How to connect it |
 |---|---|
-| Python | Call `observe_run`: [Python guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/plain-python/) |
-| dbt | Run `sentinel observe-dbt` after `dbt build`: [dbt guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/dbt/) |
-| Airflow 3 | Add one last task to your DAG: [Airflow guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/airflow/), or the [Docker example](https://github.com/Lokeshloki1219/sentinel-data-observability/tree/main/examples/nyc311_airflow_dbt) |
-| Several machines | Keep the results in Postgres: [Postgres guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/postgres-store/) |
-| A team | Give each person an account: [web app guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/web-app/) |
+| Python | Call `observe_run` after each run ([guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/plain-python/)) |
+| dbt | Run `sentinel observe-dbt` after `dbt build`, on DuckDB, Postgres, Snowflake or BigQuery ([guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/dbt/)) |
+| Airflow 3 | Add one task to the end of your DAG ([guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/airflow/), [Docker example](https://github.com/Lokeshloki1219/sentinel-data-observability/tree/main/examples/nyc311_airflow_dbt)) |
+| Slack | Set `SLACK_WEBHOOK_URL` to get high and critical incidents ([settings](https://lokeshloki1219.github.io/sentinel-data-observability/docs/reference/settings/)) |
+| Postgres | Keep Sentinel's results there when several machines write ([guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/postgres-store/)) |
 
-Not sure yet? [Try it on one dataset for a week](https://lokeshloki1219.github.io/sentinel-data-observability/docs/try-on-your-pipeline/).
+The web app runs on your own computer by default. To share it with a team, add an account for each person
+and serve it over HTTPS ([guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/web-app/)).
 
-## Written reports (optional)
+## AI reports
 
-1. Put a key in a `.env` file in the folder you run Sentinel from. Claude is the default:
+Reports are off until you ask for them. Put a key in a `.env` file where you run Sentinel:
 
-   ```bash
-   SENTINEL_LLM_API_KEY=your-key
-   ```
+```bash
+SENTINEL_LLM_API_KEY=your-key   # Claude is the default provider
+```
 
-2. Ask for reports. In Python, pass a reporter to `observe_run`:
+Then pass a reporter to `observe_run`, or add `--llm` to `sentinel try` and `sentinel observe-dbt`:
 
-   ```python
-   from sentinel.reasoning.reporter import make_reporter
+```python
+from sentinel.reasoning.reporter import make_reporter
 
-   observe_run(..., reporter=make_reporter())
-   ```
+observe_run(..., reporter=make_reporter())
+```
 
-   On the command line, add `--llm` to `sentinel try` or `sentinel observe-dbt`.
-
-Each new incident then usually costs one AI call. Gemini, OpenAI, Azure, Groq, OpenRouter, Ollama and vLLM work
-too, with one more install. The AI gets summaries of the data, never your tables' rows, but a few single
-values can be in those summaries. The
-[AI guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/ai-providers/) has the
-setup for each provider and lists exactly what is sent.
+Each new incident usually costs one AI call. You can also use Gemini, OpenAI, Azure, Groq, OpenRouter, Ollama
+or vLLM. The model receives summaries, not your tables' rows, though a summary can include a few single
+values. The [AI guide](https://lokeshloki1219.github.io/sentinel-data-observability/docs/guides/ai-providers/) covers setup and lists exactly what is sent.
 
 ## How it works
 
 ![The operating loop: observe, reason, propose, approve, act, remember, then watch the next runs](https://raw.githubusercontent.com/Lokeshloki1219/sentinel-data-observability/main/docs/operating-loop.gif)
 
-Each run goes round this loop once, and it stops at a person before anything changes. After a fix,
-Sentinel watches the next runs and closes the incident once they are clean.
+Every run goes through this loop once and stops for a person before anything changes. After a fix, Sentinel
+watches the next runs and closes the incident once they are clean.
 
-[See one incident followed all the way round (video)](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/demo.mp4),
-or read the [architecture](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/architecture.md)
-and the [design write-up](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/writeup.md).
+For more, watch [one incident from start to finish](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/demo.mp4), or read the
+[architecture](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/architecture.md) and the [design write-up](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/writeup.md).
 
-## How well it works
+## Evaluation
 
-| Tested on | Result |
+| Test | Result |
 |---|---|
-| 11 obvious faults put into sample data | All found, no false alarms |
-| The same kinds of fault, made smaller and smaller | Found 67% of row-count, 83% of empty-value and 71% of shifted-value faults |
-| 10 quiet faults, such as two columns swapped or labels lost | 10 found with steady row counts, 8 when they vary by 20% a day |
-| Real NYC data around Hurricane Ida, 2021 | Flagged on both days it hit |
-| Likely cause named by Claude | Right in 27 of 33 reports |
+| 11 obvious faults injected into synthetic data | All detected, no false positives |
+| The same data with smaller and smaller faults | Detected 67% of row-count, 83% of null and 71% of shifted-value faults |
+| 10 quiet faults, such as swapped columns or lost labels | 10 detected with steady row counts, 8 when they vary by 20% a day |
+| Real NYC data around Hurricane Ida (2021) | Both days of the storm flagged |
+| Root cause named by Claude Sonnet 4.6 | Correct in 27 of 33 reports |
 
-Read these with care. The faults were made for the test, the set is small, and the Claude result is from
-before later changes to what the AI is told. Memory of past incidents has not improved the reports yet.
-The [full results](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/evaluation.md)
-show what it missed and how to run the tests yourself.
+These are small tests, mostly on synthetic data. The Claude result is older than the current prompt, and
+memory of past incidents has not improved the reports so far. The
+[full evaluation](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/docs/evaluation.md) covers the method, what was missed and how to run it.
 
-## Good to know
+## Limitations
 
-- Sentinel checks what your contract says, plus changes from past runs. A small loss of rows inside
-  your normal ups and downs still passes.
-- Sentinel never deletes or moves rows in your warehouse. Setting a batch aside works on its own copy of
-  the rows. Re-runs work for Airflow and the built-in demo.
-- Snowflake and BigQuery are tested with stand-ins, not live accounts.
+- Sentinel is an early release. It has run on public data and test pipelines, but not yet in another
+  team's production.
+- It finds what your contract describes and what differs from past runs. A small loss of rows within normal
+  variation can pass unnoticed.
+- Quarantine works on Sentinel's own copy of the rows and never touches your warehouse. Re-runs work only
+  for Airflow and the built-in demo.
+- Snowflake and BigQuery have each been tested on one live account.
 
-The [limitations page](https://lokeshloki1219.github.io/sentinel-data-observability/docs/limitations/) has the rest.
+The [limitations page](https://lokeshloki1219.github.io/sentinel-data-observability/docs/limitations/) has the full list. If you'd like to help, try Sentinel on
+[one dataset for a week](https://lokeshloki1219.github.io/sentinel-data-observability/docs/try-on-your-pipeline/) and tell us what it missed.
 
-## Work on Sentinel
+## Development
 
 You need Python 3.11 or newer and Node 22 or newer.
 
@@ -171,14 +171,14 @@ cd sentinel-data-observability
 python -m venv .venv
 .venv\Scripts\activate            # macOS and Linux: source .venv/bin/activate
 pip install -e ".[dev]"
-npm --prefix web ci               # the web app's screens
+npm --prefix web ci               # build the web app's screens
 npm --prefix web run build
 python scripts/seed_demo.py --fresh
-sentinel web                      # the app, with demo incidents
+sentinel web                      # opens with demo incidents
 ```
 
 Run `pytest -q` and `ruff check .` before you open a pull request.
 
 ## License
 
-[MIT](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/LICENSE)
+Sentinel is released under the [MIT License](https://github.com/Lokeshloki1219/sentinel-data-observability/blob/main/LICENSE).

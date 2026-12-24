@@ -7,16 +7,20 @@ Run these from a clone (`pip install -e ".[dev,viz]"`):
 
 ```bash
 python -m evaluation.run_experiments   # labelled faults: matched P/R/F1 + FP trend (no key)
-python -m evaluation.graduated         # honest degradation: threshold sweep + suppression loop
+python -m evaluation.graduated         # smaller faults: threshold sweep + suppression loop
 python -m evaluation.run_experiments --use-llm   # + attribution, report quality, memory ablation
 ```
 
-**Labelled faults** (`run_experiments`, no-LLM): on the 11 injected faults, detection scores
+## Labelled faults
+
+`run_experiments`, no LLM. On the 11 injected faults, detection scores
 **1.00 / 1.00 / 1.00** with **0** false positives — but these are *deliberately obvious*
 (50% row-drops, 10× shifts), and a run only counts as a true positive when the **matching
-check-type** fires (not just any anomaly). So the honest picture is the graduated study:
+check-type** fires (not just any anomaly). The graduated study below is the more useful measure.
 
-**Graduated degradation** (`evaluation.graduated` → `evaluation.plots`) — same detector, faults
+## Smaller and smaller faults
+
+`evaluation.graduated`, drawn by `evaluation.plots`. The same detector, with faults
 injected at a range of magnitudes against a baseline with realistic ~2% volume variance.
 Detection **degrades gracefully** as faults get subtler (green = detected, red = missed);
 per-family recall: volume **0.67**, null **0.83**, distribution **0.71**:
@@ -32,11 +36,15 @@ The precision/recall/F1 **vs. z-threshold** curve makes the operating point a vi
 > **alert fatigue**, consistent with the suggest-first philosophy. Lowering to z = 1.5 buys recall
 > (0.89) but would start surfacing marginal blips.
 
-**Learning loop** (real, no-LLM): a recurring benign +25% volume surge trips the volume check
+## Learning from dismissed alerts
+
+No LLM. A recurring benign +25% volume surge trips the volume check
 every run; after one `not_a_problem` creates a `SuppressionRule` via the governance path, the
 false-positive rate for that pattern drops **1.0 → 0.0** (`fp_trend = [1,0,0,0,0,0]`).
 
-**LLM reasoning** (`run_experiments --use-llm`, `claude-sonnet-4-6`; a run writes `data/eval_results_llm.json` on your machine).
+## AI reports
+
+`run_experiments --use-llm` with `claude-sonnet-4-6`. A run writes `data/eval_results_llm.json` on your machine.
 11 fault scenarios × 3 samples = 33 reports; 95% Wilson intervals; rubric scores are mean ± std
 over the 3 samples:
 
@@ -81,7 +89,7 @@ credit. The lineage change altered the system prompt, which is part of the cache
 Claude re-run starts fresh. Answers are cached in `data/llm_cache`, so an interrupted run
 resumes without paying again. Until it completes, the 0.82 above may be tuned to these scenarios.
 
-### Silent bad data: what reaches the client
+## Silent bad data
 
 The faults above all break something visible: schema, volume, freshness or a declared rule.
 The harder case is data that passes all of that and is still wrong.
