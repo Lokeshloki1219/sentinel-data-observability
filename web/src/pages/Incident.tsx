@@ -24,7 +24,7 @@ type Detail = {
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
   timeline: { at: string; event: string; by: string; note?: string }[];
-  decidable: boolean; can_undo: boolean; options: Option[]; terms: Terms; probe?: boolean;
+  decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; terms: Terms; probe?: boolean;
 };
 
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");

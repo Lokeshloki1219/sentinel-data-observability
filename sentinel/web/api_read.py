@@ -263,6 +263,7 @@ def incident_detail(incident_id: str, request: Request):
                 key=lambda e: to_utc(e["at"])),
             "resurfaced_at": max(came_back, default=None),
             "decidable": decidable,
+            "decisions": len(store.get_resolutions(incident_id)),  # sent back with a decision, to notice another's
             "can_undo": inc.status == IncidentStatus.acted and inc.executed_action is not None
             and bool((done := get_action(inc.executed_action.type)) and done.reversible),
             "options": _options(inc, store) if decidable else [],

@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
-from sentinel.observability.store import AUDIT_GENESIS_HASH, audit_entry_hash
+from sentinel.observability.store import AUDIT_GENESIS_HASH, audit_entry_hash, to_utc
 from sentinel.schemas import (
     ActorType,
     AuditEntry,
@@ -81,8 +81,9 @@ def verify_audit_chain(store) -> Tuple[bool, Optional[int]]:
             row["seq"] != expected_seq
             or row["prev_hash"] != prev
             or row["hash"] != audit_entry_hash(prev, row["detail"])
-            or (row["event"], row["actor"], row["incident_id"])
-            != (signed.get("event"), signed.get("actor"), signed.get("incident_id"))
+            or (row["entry_id"], row["event"], row["actor"], row["incident_id"])
+            != (signed.get("entry_id"), signed.get("event"), signed.get("actor"), signed.get("incident_id"))
+            or to_utc(row["ts"]) != to_utc(datetime.fromisoformat(signed["ts"]))
         ):
             return False, row["seq"]
         prev = row["hash"]

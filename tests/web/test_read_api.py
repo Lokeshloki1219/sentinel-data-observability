@@ -92,10 +92,13 @@ def test_incident_list_order_and_header(app_client, seeded, store_url):
         "done": (IncidentStatus.resolved, "critical", t0),
     }
     with _Store(store_url) as store:
-        store.update_incident(base.model_copy(update={"status": IncidentStatus.resolved, "report": _report("low")}))
+        def rated(sev):
+            return {"anomalies": [a.model_copy(update={"severity_hint": SeverityLevel(sev)}) for a in base.anomalies],
+                    "report": _report(sev)}
+        store.update_incident(base.model_copy(update={"status": IncidentStatus.resolved, **rated("low")}))
         for iid, (status, sev, at) in made.items():
             store.save_incident(base.model_copy(update={"incident_id": iid, "status": status, "created_at": at,
-                                                        "report": _report(sev)}))
+                                                        **rated(sev)}))
     body = app_client.get("/api/incidents", params={"dataset": "transactions"}).json()
     assert [r["id"] for r in body["rows"]] == ["crit_new", "crit_old", "low_new"]
     assert body["header"] == {"needs_attention": 3, "critical": 2, "confirming": 2, "runs": 7,
@@ -153,7 +156,8 @@ def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     assert first["gate"] in ("one_click", "typed_confirmation") and "preview" in first
     backfill = next(o for o in body["options"] if o["action"] == "backfill")
     assert "blocked" in backfill["refused"] and "gate" not in backfill
-    assert body["report_state"] == "present" and body["severity"] == "high"
+    assert body["report_state"] == "present"
+    assert body["severity"] == "critical"  # the rules': the report says only "high"
     assert body["decidable"] is True and body["can_undo"] is False and inc.stage in body["targets"]
     assert "incident_created" in [t["event"] for t in body["timeline"]]
     assert all("metric_series" in a for a in body["anomalies"])

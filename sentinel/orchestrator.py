@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
 from sentinel.action.registry import get_action, is_blocked
+from sentinel.action.rerun import rerun_unavailable
 from sentinel.config import config
 from sentinel.governance.audit import log_event
 from sentinel.governance.policy import evaluate_gate
@@ -608,7 +609,9 @@ def _apply_report(
         # The target's rows weren't stored (none kept, empty, or not insertable): a quarantine
         # has nothing to act on, so it stays a diagnosis.
         no_rows = action.type == ActionType.quarantine_batch and action.target not in kept_stages
-        if action.type not in _NON_ACTIONABLE and not is_blocked(action.type) and not no_rows:
+        # A re-run Sentinel can't start (dbt, plain Python): the advice stays, but nobody can approve it.
+        no_rerun = action.type == ActionType.rerun_job and rerun_unavailable(store.get_run(incident.run_id))
+        if action.type not in _NON_ACTIONABLE and not is_blocked(action.type) and not no_rows and not no_rerun:
             action_def = get_action(action.type)
             if action_def is not None:
                 gate = evaluate_gate(action_def, intent.criticality)

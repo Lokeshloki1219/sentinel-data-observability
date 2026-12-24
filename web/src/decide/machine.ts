@@ -2,7 +2,7 @@
  *
  *  idle --choose--> preview --type(exact phrase)--> ready --submit--> executing --succeeded--> done
  *  any but executing or a final failure --choose--> preview (typed cleared)   --pick--> confirm --submit--> executing
- *  executing --failed--> failed (keeps the snapshot; submit again unless final)   done|failed --undo--> executing
+ *  executing --failed--> failed (keeps the snapshot; submit again unless final)   idle|done|failed --undo--> executing
  *  failed(final) takes only reset or cancel: the outcome is partial or unknown, so the way on is Reload.
  *  A one-click fix needs no phrase, so it is submitted straight from preview.
  *  choose, pick and undo snapshot the fix and the status they were made on; only the snapshot is ever posted. */
@@ -77,7 +77,7 @@ export function reduce(m: Machine, e: Event): Machine {
       if (m.pending !== null) return { ...m, phase: "executing", running: m.pending, error: "", needName: false };
       return approvable(m) ? { ...m, phase: "executing", running: "approve", error: "", needName: false } : m;
     case "undo":
-      return m.phase === "done" || m.phase === "failed" ? { ...start, phase: "executing", running: "undo", expected: e.expected } : m;
+      return ["idle", "done", "failed"].includes(m.phase) ? { ...start, phase: "executing", running: "undo", expected: e.expected } : m;
     case "named":
       return m.phase === "failed" && m.needName
         ? { ...m, needName: false, error: "Name saved. Press the button again to record your decision." }

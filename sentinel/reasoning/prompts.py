@@ -148,6 +148,8 @@ def _origin(ctx: ReasoningContext) -> str:
 
     Stage order comes from each job's declared ``upstream_jobs`` (lineage
     depth), not from storage order. Operational-only symptoms are ignored.
+    A transform is blamed only when a stage it reads from was measured and is clean: a sibling,
+    or a job whose data nobody measured (a fetch, dbt itself), says nothing about where it went wrong.
     """
     ups = {o.job_name: o.upstream_jobs for o in ctx.operational}
 
@@ -158,15 +160,25 @@ def _origin(ctx: ReasoningContext) -> str:
     order = sorted(ups, key=lambda j: (depth(j), j))
     data_stages = {x.stage for x in [ctx.anomaly, *ctx.related_anomalies]
                    if x.check_type.value != "operational"}
-    if not any(st in data_stages for st in order):
+    linked = any(ups.values()) and any(st in data_stages for st in order)
+    if not linked:
         order = list(ctx.stage_rows)  # no job order (plain observe_run): the run's stages, upstream first
-    seen = [st for st in order if st in data_stages]
-    if not order or not seen:
+    first = next((st for st in order if st in data_stages), None)
+    if first is None:
         return ""
-    first = seen[0]
-    clean = order[:order.index(first)]
+    before = order[:order.index(first)]
+    if linked:
+        reads, todo = set(), list(ups[first])
+        while todo:
+            job = todo.pop()
+            if job not in reads:
+                reads.add(job)
+                todo += ups.get(job, [])
+        before = [st for st in before if st in reads]
+    clean = [st for st in before if st in ctx.stage_rows]
     if not clean:
-        return f"present from the first stage ({first}): the data arrived this way"
+        jobs = f"; the data of the jobs before it ({', '.join(before)}) was not measured" if before else ""
+        return f"present from the first stage ({first}): the data arrived this way{jobs}"
     # Said only here: as a rule in the system prompt it also stopped re-runs of jobs that failed.
     again = "" if any(o.status != JobStatus.success for o in ctx.operational) else (
         "; no job failed, so a re-run would repeat it")

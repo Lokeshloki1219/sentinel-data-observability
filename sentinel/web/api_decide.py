@@ -32,6 +32,7 @@ PARTIAL = {"error": "The store got busy partway. Your decision was saved, but th
 class _Body(BaseModel):
     model_config = ConfigDict(extra="ignore")  # decided_by / operator in a body are not read
     expected_status: str
+    expected_decisions: Optional[int] = None
 
     @field_validator("*", mode="after")
     @classmethod
@@ -112,7 +113,8 @@ def approve(incident_id: str, body: ApproveBody, request: Request, session: Sess
     def work(store, operator):
         executor = ActionExecutor(store, rerun_fn=make_rerun_fn(store, memory := _memory(request.app)))
         return decisions.approve(incident_id, body.action, body.target, operator=operator,
-                                 expected_status=body.expected_status, typed=body.typed,
+                                 expected_status=body.expected_status,
+                                 expected_decisions=body.expected_decisions, typed=body.typed,
                                  modified=body.modified, store=store, memory_store=memory, executor=executor)
     return _run(request, session, incident_id, body.expected_status, work, partial_aware=True)
 
@@ -120,7 +122,8 @@ def approve(incident_id: str, body: ApproveBody, request: Request, session: Sess
 def _decide(request, session, incident_id, body, decision, reason, note=None):
     def work(store, operator):
         decisions.decide(incident_id, decision, reason, operator=operator, expected_status=body.expected_status,
-                         note=note, store=store, memory_store=_memory(request.app))
+                         expected_decisions=body.expected_decisions, note=note, store=store,
+                         memory_store=_memory(request.app))
     return _run(request, session, incident_id, body.expected_status, work)
 
 
@@ -140,5 +143,5 @@ def undo(incident_id: str, body: _Body, request: Request, session: Session = Dep
     def work(store, operator):
         executor = ActionExecutor(store, rerun_fn=make_rerun_fn(store, _memory(request.app)))
         return decisions.undo(incident_id, operator=operator, expected_status=body.expected_status,
-                              store=store, executor=executor)
+                              expected_decisions=body.expected_decisions, store=store, executor=executor)
     return _run(request, session, incident_id, body.expected_status, work, partial_aware=True)

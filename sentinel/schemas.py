@@ -435,10 +435,10 @@ class Incident(BaseModel):
 
     @property
     def severity(self) -> SeverityLevel:
-        """The AI report's severity, else the worst ``severity_hint`` of its problems."""
-        if self.report:
-            return self.report.severity
-        return max((a.severity_hint for a in self.anomalies), key=list(SeverityLevel).index, default=SeverityLevel.low)
+        """The worst ``severity_hint`` of its problems, or the AI report's severity if that is higher:
+        the AI reads values from the data, so it may raise an alert but never silence one."""
+        found = [a.severity_hint for a in self.anomalies] + ([self.report.severity] if self.report else [])
+        return max(found, key=list(SeverityLevel).index, default=SeverityLevel.low)
 
 
 # ── 7.8  ActionDefinition ────────────────────────────────────────────────

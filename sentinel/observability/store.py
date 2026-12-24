@@ -1055,11 +1055,11 @@ class SentinelStore:
     def get_audit_chain(self) -> List[Dict[str, Any]]:
         """All hash-chained audit rows in sequence order (for verification)."""
         rows = self._fetchall(
-            "SELECT seq, detail, prev_hash, hash, event, actor, incident_id FROM audit_log "
+            "SELECT seq, detail, prev_hash, hash, event, actor, incident_id, entry_id, ts FROM audit_log "
             "WHERE seq IS NOT NULL ORDER BY seq"
         )
-        return [{"seq": s, "detail": d, "prev_hash": p, "hash": h, "event": ev, "actor": ac, "incident_id": i}
-                for s, d, p, h, ev, ac, i in rows]
+        return [{"seq": s, "detail": d, "prev_hash": p, "hash": h, "event": ev, "actor": ac, "incident_id": i,
+                 "entry_id": e, "ts": ts} for s, d, p, h, ev, ac, i, e, ts in rows]
 
     def count_unchained_audit_rows(self) -> int:
         """Rows written before the hash chain existed (seq NULL): the chain can't vouch for them."""

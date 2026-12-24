@@ -179,6 +179,10 @@ def preview_action(
             return result
         try:
             stages = run_cascade(store, target, run_id)
+            if not store.count_batch_rows(target, run_id):  # later stages alone would not be what was approved
+                result.rows_affected = 0
+                result.description += f" This run stored no rows of '{target}': nothing to quarantine."
+                return result
             result.rows_affected = sum(store.count_batch_rows(s, run_id) for s in stages)
             result.later_stages = stages[1:]
             if len(stages) > 1:

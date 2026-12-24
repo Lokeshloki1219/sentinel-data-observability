@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 import pytest
@@ -123,3 +124,28 @@ def test_llm_text_is_never_rendered_as_markdown(monkeypatch, tmp_path):
     assert len(shown) == 3  # root cause, rationale, evidence
     for value in shown:  # inside an HTML block that no blank line can end, so Markdown never parses it
         assert value.startswith("<div") and "\n" not in value
+
+
+def test_a_click_on_a_page_from_before_someone_elses_decision_changes_nothing(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+
+    from sentinel.governance.decisions import decide
+    from sentinel.schemas import DecisionType, Incident, ReasonCode
+    from tests.test_audit_fixes import _anom
+
+    path = str(tmp_path / "s.duckdb")
+    with contextlib.closing(SentinelStore(path)) as store:
+        store.record_run("t1", "transactions", DAY_END, source={"kind": "demo", "day": 0})
+        store.save_incident(Incident(incident_id="i1", created_at=datetime.now(timezone.utc), dataset="transactions",
+                                     stage="raw_transactions", run_id="t1", anomalies=[_anom(4.0)]))
+    at = _render(path, monkeypatch, tmp_path)
+    at.text_input(key="operator_name").set_value("bob").run()
+    snooze = next(b.key for b in at.button if b.key.endswith("_snooze"))
+    with contextlib.closing(SentinelStore(path)) as store:  # the incident stays open, as bob's page shows it
+        decide("i1", DecisionType.rejected, ReasonCode.wrong_diagnosis, operator="ana", expected_status="open",
+               store=store, memory_store=None)
+    at.button(key=snooze).click().run()
+    assert any("in the meantime" in w.value for w in at.warning)
+    at.button(key=snooze).click().run()  # now drawn with ana's decision: bob's goes ahead
+    with contextlib.closing(SentinelStore(path)) as store:
+        assert [r.decided_by for r in store.get_resolutions("i1")] == ["ana", "bob"]
