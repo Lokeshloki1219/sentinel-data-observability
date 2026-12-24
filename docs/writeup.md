@@ -71,7 +71,7 @@ See [architecture.md](architecture.md) for the diagram.
    duration, retries, exit-code, schema-changed) so the model produces a ranked **differential
    diagnosis** — candidate causes each with a discriminating signal and a *targeted* fix —
    rather than a generic remedy; "increase resources" is demoted to a last resort unless the
-   evidence shows genuine under-provisioning. (Example in the README.)
+   evidence shows genuine under-provisioning.
 6. **Persist + Audit** — create the `Incident`, write `incident_created` /
    `report_generated` audit entries.
 7. **Gate + Route** — `evaluate_gate` maps risk tier × criticality to a gate; high/critical
