@@ -43,10 +43,10 @@ The AI gets an incident's symptoms, column summaries (such as medians, empty sha
 
 - the most common values of a watched text column
 - the lowest and highest value of a watched number column
-- a failed job's `error_message` (dbt's own message for a dbt model)
+- a failed job's `error_message` (dbt's own message for a dbt model; the error in the log for an Airflow task)
 - the message of a failed check
 
-An `error_message` is cut to 500 characters, and passwords written in the usual ways are hidden in it. Leave it out if your errors can hold secrets.
+An `error_message` is cut to 500 characters, and passwords written in the usual ways are hidden in it. If your errors can hold secrets, leave it out of your own signals; for Airflow, use a user that can't read task logs.
 
 ## Other LLM providers
 

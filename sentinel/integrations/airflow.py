@@ -11,16 +11,25 @@ Credentials come only from ``AIRFLOW_API_URL``, ``AIRFLOW_USERNAME`` and ``AIRFL
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
+from collections import deque
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import requests
 
 from sentinel.observability.store import to_utc
 from sentinel.schemas import Incident, JobStatus, OperationalSignals
+
+logger = logging.getLogger(__name__)
+
+# shortcut: the logs of at most this many failed tasks are read per DAG run (a mapped task can fail
+# hundreds of times, for one reason); raise it if tasks fail for more different reasons at once.
+_MAX_LOGS = 5
 
 # Airflow task-instance state -> Sentinel job status; any other state (queued, running, deferred,
 # up_for_reschedule, None) is a task that hasn't finished.
@@ -29,7 +38,7 @@ _STATES = {"success": JobStatus.success, "failed": JobStatus.failed, "upstream_f
 
 
 class AirflowClient:
-    """The three calls Sentinel needs from Airflow 3's REST API."""
+    """The calls Sentinel needs from Airflow 3's REST API."""
 
     def __init__(self, url: Optional[str] = None, username: Optional[str] = None,
                  password: Optional[str] = None, session=None, timeout: float = 30.0) -> None:
@@ -53,15 +62,18 @@ class AirflowClient:
         return r.json()["access_token"]
 
     def _call(self, method: str, path: str, **kw) -> dict:
+        return self._request(method, path, **kw).json()
+
+    def _request(self, method: str, path: str, headers: Optional[dict] = None, **kw) -> requests.Response:
         for attempt in (1, 2):  # a token that expired is fetched again once
             self._token = self._token or self._login()
             r = self._http.request(method, f"{self.url}/api/v2/{path}", timeout=self._timeout,
-                                   headers={"Authorization": f"Bearer {self._token}"}, **kw)
+                                   headers={**(headers or {}), "Authorization": f"Bearer {self._token}"}, **kw)
             if r.status_code == 401 and attempt == 1:
                 self._token = None
                 continue
             r.raise_for_status()
-            return r.json()
+            return r
 
     def task_instances(self, dag_id: str, dag_run_id: str) -> List[dict]:
         """Every task instance of one DAG run."""
@@ -72,6 +84,36 @@ class AirflowClient:
             out += page["task_instances"]
             if not page["task_instances"] or len(out) >= page.get("total_entries", len(out)):
                 return out
+
+    def error(self, dag_id: str, dag_run_id: str, ti: dict) -> str:
+        """Why the task instance *ti* failed, from the log of its last try. Empty when the log doesn't
+        say or can't be read: a missing reason must not stop the run from being recorded."""
+        path = (f"dags/{quote(dag_id, safe='')}/dagRuns/{quote(dag_run_id, safe='')}/taskInstances/"
+                f"{quote(ti['task_id'], safe='')}/logs/{ti['try_number']}")
+        said, printed = "", deque(maxlen=3)
+        try:
+            with self._request("GET", path, headers={"Accept": "application/x-ndjson"}, stream=True,
+                               params={"map_index": ti.get("map_index", -1)}) as r:
+                for line in r.iter_lines():  # one entry per line, so a long log never sits in memory
+                    entry = json.loads(line) if line else None
+                    if not isinstance(entry, dict):
+                        continue
+                    event = str(entry.get("event", ""))
+                    if str(entry.get("logger", "")).endswith("SubprocessHook"):  # what a Bash command printed
+                        if event == "Output:":
+                            printed.clear()
+                        elif not event.startswith("Command exited"):
+                            printed.append(event)
+                    if entry.get("error_detail"):
+                        said = ". Caused by ".join(f"{e.get('exc_type')}: {e.get('exc_value')}"
+                                                   for e in entry["error_detail"])
+                    elif entry.get("level") in ("error", "critical"):
+                        code = entry.get("exit_code")
+                        said = event if code is None else f"{event} (exit code {code})"
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Could not read why Airflow task %s failed: %s", ti["task_id"], exc)
+            return ""
+        return f"{said} It printed last: {' / '.join(printed)}" if said and printed else said
 
     def clear(self, dag_id: str, dag_run_id: str, task_id: str) -> List[dict]:
         """Clear *task_id* and what follows it in one DAG run, so Airflow runs them again.
@@ -86,10 +128,12 @@ def _when(value) -> Optional[datetime]:
 
 
 def task_signals(task_instances: List[dict], *, skip: str, upstream: Optional[dict] = None,
-                 now: Optional[datetime] = None) -> List[OperationalSignals]:
+                 now: Optional[datetime] = None,
+                 errors: Optional[Dict[Tuple[str, int], str]] = None) -> List[OperationalSignals]:
     """One job signal per task instance, except the task named *skip* (the one observing).
-    A mapped task's instances are named ``task[index]``."""
-    upstream = upstream or {}
+    A mapped task's instances are named ``task[index]``. *errors* says why a task instance failed,
+    by task id and map index."""
+    upstream, errors = upstream or {}, errors or {}
     out = []
     for ti in task_instances:
         if ti["task_id"] == skip:
@@ -101,7 +145,8 @@ def task_signals(task_instances: List[dict], *, skip: str, upstream: Optional[di
             ended_at=_when(ti.get("end_date")), duration_seconds=ti.get("duration"),
             # shortcut: a clear also raises try_number, so a task Sentinel re-ran counts one retry;
             # read the task's tries from its TaskReschedule/try history if that trips retry limits.
-            retries=max(int(ti.get("try_number") or 1) - 1, 0), upstream_jobs=upstream.get(ti["task_id"], [])))
+            retries=max(int(ti.get("try_number") or 1) - 1, 0), upstream_jobs=upstream.get(ti["task_id"], []),
+            error_message=errors.get((ti["task_id"], ti.get("map_index", -1)), "")))
     return out
 
 
@@ -139,7 +184,10 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     tis = client.task_instances(dag_run.dag_id, dag_run.run_id)
     dag = context.get("dag")
     upstream = {t: sorted(task.upstream_task_ids) for t, task in getattr(dag, "task_dict", {}).items()}
-    signals = task_signals(tis, skip=me, upstream=upstream)
+    failed = [ti for ti in tis if ti.get("state") == "failed" and ti["task_id"] != me][:_MAX_LOGS]
+    errors = {(ti["task_id"], ti.get("map_index", -1)): client.error(dag_run.dag_id, dag_run.run_id, ti)
+              for ti in failed}
+    signals = task_signals(tis, skip=me, upstream=upstream, errors=errors)
     others = [ti for ti in tis if ti["task_id"] != me]
     delivery_id = f"{dag_run.run_id}#{sum(int(ti.get('try_number') or 0) for ti in others)}"
     source = {"kind": "airflow", "dag_id": dag_run.dag_id, "dag_run_id": dag_run.run_id, "dbt_task_id": dbt_task_id,
