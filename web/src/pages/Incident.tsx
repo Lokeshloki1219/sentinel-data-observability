@@ -18,7 +18,7 @@ type Anomaly = {
 type Run = {
   period_end: string | null; attempt: number | null; superseded: boolean; source: string; dbt_invocation_id: string | null;
   links: { label: string; url: string }[];
-  jobs: { job: string; status: string; started_at: string; duration_seconds: number | null; retries: number }[];
+  jobs: { job: string; status: string; started_at: string; duration_seconds: number | null; retries: number; error: string }[];
   checks_total: number;
   checks_not_passing: { test: string; model: string | null; status: string; message: string | null }[];
 };
@@ -267,6 +267,7 @@ const SOURCE: Record<string, string> = { airflow: "Recorded from Airflow.", dbt:
 function RunDetails({ run }: { run: Run }) {
   const bad = run.checks_not_passing;
   const jobs = run.jobs.length, stopped = run.jobs.filter((j) => j.status !== "success").length;
+  const errors = run.jobs.some((j) => j.error);
   return (
     <section aria-labelledby="inc-run">
       <h2 id="inc-run">Run</h2>
@@ -285,13 +286,14 @@ function RunDetails({ run }: { run: Run }) {
         <details className="run-jobs" open={stopped > 0}>
           <summary>{stopped > 0 ? `${stopped} of ${jobs} ${jobs === 1 ? "job" : "jobs"} did not succeed` : jobs === 1 ? "The one job succeeded" : `All ${jobs} jobs succeeded`}</summary>
           <TableScroll label="Jobs in this run"><table className="stacked">
-            <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Time</th><th scope="col">Retries</th></tr></thead>
+            <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Time</th><th scope="col">Retries</th>{errors && <th scope="col">Error</th>}</tr></thead>
             <tbody>
               {run.jobs.map((j) => (
                 <tr key={j.job}>
                   <th scope="row"><code>{j.job}</code></th><Cell label="State"><Mark kind={jobKind(j.status)}>{said(j.status)}</Mark></Cell>
                   <Cell label="Started"><Time iso={j.started_at} /></Cell><Cell label="Time" className={j.duration_seconds === null ? "blank" : undefined}>{j.duration_seconds !== null && duration(j.duration_seconds)}</Cell>
                   <Cell label="Retries">{j.retries}</Cell>
+                  {errors && <Cell label="Error" className={j.error ? undefined : "blank"}>{j.error}</Cell>}
                 </tr>
               ))}
             </tbody>

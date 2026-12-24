@@ -129,13 +129,15 @@ describe("Incident page", () => {
     renderAt(detail({ run: {
       period_end: "2026-12-04T05:00:00+00:00", attempt: 2, superseded: true, source: "airflow", dbt_invocation_id: "inv-1",
       links: [{ label: "Open DAG run in Airflow", url: "http://localhost:8080/dags/d/runs/a%3Ab" }],
-      jobs: [{ job: "dbt_build", status: "upstream_failed", started_at: "2026-12-04T05:01:00+00:00", duration_seconds: null, retries: 1 }],
+      jobs: [{ job: "dbt_build", status: "upstream_failed", started_at: "2026-12-04T05:01:00+00:00", duration_seconds: null, retries: 1, error: "" },
+        { job: "fetch", status: "failed", started_at: "2026-12-04T05:00:00+00:00", duration_seconds: 2, retries: 0, error: "FileNotFoundError: the export is not there" }],
       checks_total: 5, checks_not_passing: [{ test: "unique_id", model: "orders", status: "fail", message: "3 rows" }],
     } }));
     const run = (await within(pane()).findByRole("heading", { name: "Run" })).closest("section")!;
     expect(run).toHaveTextContent(/Attempt 2, replaced by a later one\. Recorded from Airflow\. dbt build inv-1\./);
     expect(within(run).getByRole("link", { name: /Open DAG run in Airflow/ })).toHaveAttribute("href", "http://localhost:8080/dags/d/runs/a%3Ab");
     expect(within(run).getByRole("row", { name: /dbt_build/ })).toHaveTextContent(/Upstream failed.*1$/);
+    expect(within(run).getByRole("row", { name: /fetch/ })).toHaveTextContent("FileNotFoundError: the export is not there");
     expect(within(run).getByRole("heading", { name: "Tests not passing (1 of 5)" })).toBeInTheDocument();
     expect(within(run).getByRole("row", { name: /unique_id/ })).toHaveTextContent("orders");
   });

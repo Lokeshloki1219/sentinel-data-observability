@@ -215,6 +215,7 @@ def test_an_airflow_run_shows_its_jobs_failed_tests_and_links(app_client, store_
     assert [r["attempt"] for r in runs] == [2, 1]  # the failed fetch is listed
     run = app_client.get(f"/api/incidents/{first.incident_id}").json()["run"]
     assert run["source"] == "airflow" and {j["job"] for j in run["jobs"]} >= {"fetch_311_day", "dbt_build"}
+    assert {j["job"]: j["error"] for j in run["jobs"]}["dbt_build"] == "dbt_build[-1] broke"  # also with no AI report
     assert "unique_stg_requests_unique_key" in {c["test"] for c in run["checks_not_passing"]}
     assert run["links"][0]["url"].startswith("http://localhost:8080/dags/")
 

@@ -341,6 +341,10 @@ _SECRETS = [re.compile(p, re.IGNORECASE) for p in (
     r"""((?:password|passwd|pwd|secret|token|(?:api|access|account)[_-]?key|authorization)[\w-]{0,30}"""
     r"""(?:["']?\s*(?:=|%3d)|["']\s*:|(?<!token):)\s*(?:(?:bearer|basic)\s+)?)"""
     r"""(?!\*\*\*)(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s&;,)]+)""",
+    # As a command's option: --password x, or '--password', 'x' in a list; then curl's -u user:x.
+    r"""((?<![\w-])--?[\w-]{0,30}(?:password|passwd|pwd|secret|token|(?:api|access|account)[_-]?key)(?:["'],?)?\s+)"""
+    r"""(?!\*\*\*|--)(?:"[^"]*"|'[^']*'|[^\s"']+)""",
+    r"""((?<![\w-])(?:-u|--user)(?:["'],?)?\s+["']?[^\s:"']+:)(?!//|\*\*\*)[^\s"']+""",
 )]
 
 

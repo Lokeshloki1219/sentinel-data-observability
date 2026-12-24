@@ -24,7 +24,7 @@ def sentinel_check():
 
 Every other task of the DAG run becomes a job (failed, `upstream_failed`, retries, duration).
 
-For a failed task, Sentinel also reads why from the task's log: the error, and the last three lines a Bash command printed. It keeps at most 500 characters, hides passwords written in the usual ways, and reads the logs of up to five failed tasks per DAG run. The AI report gets this text, if you use one ([what the AI gets](/sentinel-data-observability/docs/guides/ai-providers/#what-the-ai-gets)). The Airflow user needs access to task logs. Without it, the run is recorded with no reason.
+For a failed task, Sentinel also reads why from the task's log: the error, and the last three lines a Bash command printed. It keeps at most 500 characters, hides passwords written in the usual ways, and reads the logs of up to five failed tasks per DAG run. The incident page shows it under Run. The AI report gets this text too, if you use one ([what the AI gets](/sentinel-data-observability/docs/guides/ai-providers/#what-the-ai-gets)). The Airflow user needs access to task logs. Without it, the run is recorded with no reason.
 
 The dbt build is read only if `dbt_task_id` finished in this try of the DAG run. A run whose dbt task never started doesn't report the previous build.
 

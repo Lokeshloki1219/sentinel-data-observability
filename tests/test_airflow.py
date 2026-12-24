@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -123,6 +124,14 @@ def _out(text):
      "AirflowException: Bash command failed. The command returned a non-zero exit code 7. It printed last: "
      "2 / 3 / disk full on /data"),
     ([_START, "a line Airflow could not parse"], ""),  # the log doesn't say
+    # Airflow calls failure callbacks and sends alert emails after the task failed: their errors are not the reason.
+    ([_raised(("FileNotFoundError", "the export is not there")),
+      {**_raised(("KeyError", "'SLACK_URL'")), "event": "Failed to run task callback"},
+      {"event": "Failed to send email", "level": "error"}], "FileNotFoundError: the export is not there"),
+    # A task can log any fields of its own.
+    ([{"event": "bad row", "level": "error", "error_detail": "boom"}], "bad row"),
+    ([{"event": "bad row", "level": "error", "error_detail": 5}], ""),
+    ([b"[" * 100_000], ""),
     ([b"{half a line"], ""),
 ])
 def test_a_failed_tasks_error_is_read_from_its_log(entries, said):
@@ -137,6 +146,14 @@ def test_a_log_that_cannot_be_read_never_stops_the_run():
     for status in (403, 404, 500):
         c = AirflowClient("http://af:8080", "u", "p", session=_Log(status=status))
         assert c.error("nyc311", "run1", _ti("load", "failed")) == ""
+    assert c.error("nyc311", "run1", {"task_id": "load", "state": "failed"}) == ""  # no try number
+
+
+def test_one_very_long_log_line_is_read_quickly():
+    c = AirflowClient("http://af:8080", "u", "p", session=_Log({"event": "x" * 4_000_000, "level": "error"}))
+    start = time.perf_counter()
+    assert c.error("nyc311", "run1", _ti("load", "failed")).startswith("xxx")
+    assert time.perf_counter() - start < 5
 
 
 # ── observe: one DAG run → one Sentinel run (scenarios 29 and 30) ──────────────────────────────
@@ -291,11 +308,13 @@ from sentinel.integrations.airflow import clear_target, rerun  # noqa: E402
 
 def test_only_failed_tasks_carry_their_error_into_the_run_and_only_five_logs_are_read():
     store = SentinelStore(":memory:")
-    tis = [_ti("fetch_311_day", "success"), *(_ti("load", "failed", map_index=i) for i in range(7))]
+    tis = [_ti("fetch_311_day", "success"), *(_ti("load", "failed", map_index=i) for i in range(7)),
+           _ti("transform", "failed")]
     _observe(store, _Airflow(*tis, _ti("sentinel_check", "running")), DBT / "pass", "unused.duckdb")
     ops = {json.loads(d)["job_name"]: json.loads(d)["error_message"]
            for (d,) in store.con.execute("SELECT data FROM ops_signals").fetchall()}
-    assert ops["fetch_311_day"] == "" and ops["load[4]"] == "load[4] broke" and ops["load[5]"] == ""
+    assert ops["fetch_311_day"] == "" and ops["load[3]"] == "load[3] broke" and ops["load[4]"] == ""
+    assert ops["transform"] == "transform[-1] broke"  # every failed task gets a turn before a mapped one's second
 
 
 _SOURCE = {"kind": "airflow", "dag_id": "nyc311", "dag_run_id": "run1", "dbt_task_id": "dbt_build"}

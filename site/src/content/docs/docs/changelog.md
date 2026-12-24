@@ -7,11 +7,13 @@ description: What changed in each Sentinel release.
 
 **Changes to know before you upgrade**
 
-- When an Airflow task fails, Sentinel reads why from the task's log, stores it with the run and sends it to your AI provider for the report. It can quote a value from your data. Passwords written in the usual ways are hidden in it, and it is cut to 500 characters. An Airflow user that can't read task logs keeps it out.
+- When an Airflow task fails, Sentinel reads why from the task's log, stores it with the run, shows it on the incident page and sends it to your AI provider for the report. It can quote a value from your data. Passwords written in the usual ways are hidden in it, and it is cut to 500 characters. An Airflow user that can't read task logs keeps it out.
 - A job counts as slow only when it takes at least 5 seconds more than usual, and at least twice as long. Before, one extra second was enough, so warehouse steps of a second or two raised false alarms. Set `max_duration_seconds` to catch smaller slowdowns.
 
 **Fixes**
 
+- The incident page shows why a job failed, also without AI reports: a dbt model's error, an Airflow task's, or the `error_message` you pass.
+- Passwords given as options of a command, such as `--password x` or `curl -u user:x`, are hidden in error messages too.
 - The web app asks for your name once, in one place. Before, a second box appeared when you decided, and the name had to be saved twice.
 - An incident says when Sentinel could not keep its rows, for example because a column was added.
 - The AI settings page says that a key alone writes no reports, and how to ask for them.

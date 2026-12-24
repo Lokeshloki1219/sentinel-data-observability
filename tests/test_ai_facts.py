@@ -57,7 +57,12 @@ def test_a_long_error_keeps_both_ends_and_no_error_keeps_a_password():
     "Authorization: Bearer s3cr3tAbc.def", "sent Bearer s3cr3tAbc.def",
     "aws_secret_access_key=s3cr3t", "secret_key = s3cr3t",
     "AccountKey=s3cr3t==;", "Pwd={s3cr3t;x};", "password%3Ds3cr3t", "postgresql://etl:p@s3cr3t@db/x", "https://x/y?token=s3cr3t",
-    "x-api-key: s3cr3t"])
+    "x-api-key: s3cr3t",
+    # as options of a command: Python puts the whole command in the error of a failed subprocess
+    "Command 'load --password s3cr3t --db x' returned 1",
+    "Command '['sqlcmd', '--password', 's3cr3t', '-Q']' returned 1",
+    "load --api-key 's3cr3t x'", "java -password s3cr3t", "curl -u bob:s3cr3t https://x",
+    "['curl', '-u', 'bob:s3cr3t']", "curl --user bob:s3cr3t https://x"])
 def test_passwords_are_hidden_however_they_are_written(text):
     assert "s3cr3t" not in _job(error_message=text).error_message
 
@@ -65,7 +70,8 @@ def test_passwords_are_hidden_however_they_are_written(text):
 @pytest.mark.parametrize("text", [
     '{"url":"http://api:8080/orders","error":"timeout","owner":"bob@corp.com"}',
     "password authentication failed for user etl: password expired",
-    "invalid token: unexpected '}' at line 4", 'column "secret_santa" does not exist'])
+    "invalid token: unexpected '}' at line 4", 'column "secret_santa" does not exist',
+    "load --token-file /etc/t --db x failed", "curl -u https://api:8080/orders failed", "load --password --db x"])
 def test_hiding_passwords_leaves_the_error_readable(text):
     assert _job(error_message=text).error_message == text
 
@@ -74,7 +80,7 @@ def test_no_error_text_can_break_or_slow_down_a_run():
     assert _job(error_message=None).error_message == ""
     assert _job(error_message="can't open /d/\udce9.csv\x00").model_dump_json()  # a file name that isn't UTF-8
     start = time.perf_counter()
-    for part in ("://", "password", "a" * 50 + ":", "bearer "):
+    for part in ("://", "password", "a" * 50 + ":", "bearer ", "-", "--password ", "-u a"):
         _job(error_message=part * 100_000)
     assert time.perf_counter() - start < 5
 

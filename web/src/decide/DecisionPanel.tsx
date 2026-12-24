@@ -201,7 +201,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
           {m.running === "undo" ? "Undoing…" : m.running === "approve" ? "Applying the fix…" : "Recording your decision…"}
         </p>
       )}
-      {incident.rows_lost && controls && (
+      {incident.rows_lost && controls && stage === incident.stage && (
         <p className="hint">Sentinel could not keep this step's rows, for example because a column was added. It can't set them aside, so fix them where the data is stored.</p>
       )}
       {controls && (

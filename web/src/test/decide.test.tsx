@@ -72,6 +72,8 @@ async function previewQuarantine() {
 it("says when Sentinel could not keep the step's rows", async () => {
   renderAt(detail({ rows_lost: true }));
   expect(within(await strip()).getByText(/could not keep this step's rows/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Fix another step of this run"), { target: { value: "cleaned" } }); // another step's rows may be there
+  expect(screen.queryByText(/could not keep/)).toBeNull();
   cleanup();
   renderAt(detail({ rows_lost: false }));
   expect(within(await strip()).queryByText(/could not keep/)).toBeNull();

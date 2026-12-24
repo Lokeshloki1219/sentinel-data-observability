@@ -88,13 +88,14 @@ class AirflowClient:
     def error(self, dag_id: str, dag_run_id: str, ti: dict) -> str:
         """Why the task instance *ti* failed, from the log of its last try. Empty when the log doesn't
         say or can't be read: a missing reason must not stop the run from being recorded."""
-        path = (f"dags/{quote(dag_id, safe='')}/dagRuns/{quote(dag_run_id, safe='')}/taskInstances/"
-                f"{quote(ti['task_id'], safe='')}/logs/{ti['try_number']}")
         said, printed = "", deque(maxlen=3)
         try:
+            path = (f"dags/{quote(dag_id, safe='')}/dagRuns/{quote(dag_run_id, safe='')}/taskInstances/"
+                    f"{quote(ti['task_id'], safe='')}/logs/{ti['try_number']}")
             with self._request("GET", path, headers={"Accept": "application/x-ndjson"}, stream=True,
                                params={"map_index": ti.get("map_index", -1)}) as r:
-                for line in r.iter_lines():  # one entry per line, so a long log never sits in memory
+                # One entry per line, so a long log never sits in memory. Small chunks make a long line very slow.
+                for line in r.iter_lines(chunk_size=65_536):
                     entry = json.loads(line) if line else None
                     if not isinstance(entry, dict):
                         continue
@@ -104,13 +105,15 @@ class AirflowClient:
                             printed.clear()
                         elif not event.startswith("Command exited"):
                             printed.append(event)
-                    if entry.get("error_detail"):
-                        said = ". Caused by ".join(f"{e.get('exc_type')}: {e.get('exc_value')}"
-                                                   for e in entry["error_detail"])
+                    chain = [e for e in entry.get("error_detail") or [] if isinstance(e, dict)]
+                    if chain:
+                        said = ". Caused by ".join(f"{e.get('exc_type')}: {e.get('exc_value')}" for e in chain)
                     elif entry.get("level") in ("error", "critical"):
                         code = entry.get("exit_code")
                         said = event if code is None else f"{event} (exit code {code})"
-        except (requests.RequestException, ValueError) as exc:
+                    if event in ("Task failed with exception", "Task exited"):
+                        break  # errors after it are a failure callback's or an alert email's
+        except Exception as exc:  # a task can log anything, so any entry can be odd
             logger.warning("Could not read why Airflow task %s failed: %s", ti["task_id"], exc)
             return ""
         return f"{said} It printed last: {' / '.join(printed)}" if said and printed else said
@@ -184,9 +187,11 @@ def observe(context, contract, *, period_end: datetime, dbt_task_id: Optional[st
     tis = client.task_instances(dag_run.dag_id, dag_run.run_id)
     dag = context.get("dag")
     upstream = {t: sorted(task.upstream_task_ids) for t, task in getattr(dag, "task_dict", {}).items()}
-    failed = [ti for ti in tis if ti.get("state") == "failed" and ti["task_id"] != me][:_MAX_LOGS]
+    failed = [ti for ti in tis if ti.get("state") == "failed" and ti["task_id"] != me]
+    one_each = list({ti["task_id"]: ti for ti in reversed(failed)}.values())  # so a mapped task can't use up the limit
+    to_read = (one_each + [ti for ti in failed if ti not in one_each])[:_MAX_LOGS]
     errors = {(ti["task_id"], ti.get("map_index", -1)): client.error(dag_run.dag_id, dag_run.run_id, ti)
-              for ti in failed}
+              for ti in to_read}
     signals = task_signals(tis, skip=me, upstream=upstream, errors=errors)
     others = [ti for ti in tis if ti["task_id"] != me]
     delivery_id = f"{dag_run.run_id}#{sum(int(ti.get('try_number') or 0) for ti in others)}"
