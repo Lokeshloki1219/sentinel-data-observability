@@ -26,6 +26,7 @@ from sentinel.observability.store import to_utc
 from sentinel.schemas import ActionType, DecisionType, Incident, IncidentStatus, IntentConfig
 from sentinel.views import (
     CLOSED,
+    CONFIRMING,
     REPORT_WAIT,
     SEVERITY_RANK,
     actor_name,
@@ -52,7 +53,7 @@ DECIDABLE = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStat
              IncidentStatus.report_invalid}  # and acted, which offers undo instead
 VIEWS = {
     "attention": needs_attention,
-    "confirming": lambda i: i.status == IncidentStatus.acted,
+    "confirming": lambda i: i.status in CONFIRMING,
     "snoozed": lambda i: i.status == IncidentStatus.snoozed and not snooze_expired(i),
     "closed": lambda i: i.status in CLOSED,
     "all": lambda i: True,
@@ -163,7 +164,9 @@ def datasets(request: Request):
 @router.get("/incidents")
 def incidents(request: Request, dataset: Optional[str] = None,
               view: Literal["attention", "confirming", "snoozed", "closed", "all"] = "attention",
-              q: str = "", status: str = "", severity_: str = Query("", alias="severity")):
+              q: str = "", status: str = "", severity_: str = Query("", alias="severity"), keep: str = ""):
+    """``keep``: the incident on screen; sent as ``kept`` when it is no longer in the view, so its
+    row on screen shows what happened to it (the list keeps it there until the person moves on)."""
     q = q.strip().lower()
     with read_store(request.app) as store:
         open_incs = store.get_open_incidents()
@@ -172,7 +175,7 @@ def incidents(request: Request, dataset: Optional[str] = None,
         intact, _ = verify_audit_chain(store)
         header = {"needs_attention": len(attention),
                   "critical": sum(1 for i in attention if severity(i) == "critical"),
-                  "confirming": sum(1 for i in mine if i.status == IncidentStatus.acted),
+                  "confirming": sum(1 for i in mine if i.status in CONFIRMING),
                   "runs": store.count_runs(dataset), "audit_intact": intact,
                   "unchained": store.count_unchained_audit_rows()}
         elsewhere = 0 if dataset is None else sum(1 for i in open_incs if i.dataset != dataset and needs_attention(i))
@@ -189,6 +192,8 @@ def incidents(request: Request, dataset: Optional[str] = None,
         else:
             shown = mine
         back = {i.incident_id: max(_resurfaced(i, store), default=None) for i in shown}
+        kept_inc = store.get_incident(keep) if keep else None
+        kept_back = max(_resurfaced(kept_inc, store), default=None) if kept_inc else None
     shown = [i for i in shown if VIEWS[view](i)]
     if statuses_wanted := _split(status):
         shown = [i for i in shown if i.status.value in statuses_wanted]
@@ -198,8 +203,9 @@ def incidents(request: Request, dataset: Optional[str] = None,
         def hay(i):
             return " ".join([i.incident_id, i.run_id, i.stage, i.dataset] + [a.metric for a in i.anomalies]).lower()
         shown = [i for i in shown if q in hay(i)]
+    kept = (_row(kept_inc, kept_back) if kept_inc and keep not in {i.incident_id for i in shown} else None)
     return utc({"rows": [_row(i, back[i.incident_id]) for i in _order(shown)], "header": header, "elsewhere": elsewhere,
-                "truncated": truncated})
+                "truncated": truncated, "kept": kept})
 
 
 def _options(incident: Incident, store) -> list[dict]:
@@ -223,7 +229,7 @@ def _options(incident: Incident, store) -> list[dict]:
                     "phrase": check.phrase, "contract_readable": check.contract_readable,
                     "preview": {"description": p.description, "estimated_effect": p.estimated_effect,
                                 "reversible": p.reversible, "risk_tier": p.risk_tier.value,
-                                "rows_affected": p.rows_affected}})
+                                "rows_affected": p.rows_affected, "later_stages": p.later_stages}})
     return out
 
 
@@ -257,6 +263,7 @@ def incident_detail(incident_id: str, request: Request):
                 key=lambda e: to_utc(e["at"])),
             "resurfaced_at": max(came_back, default=None),
             "decidable": decidable,
+            "decisions": len(store.get_resolutions(incident_id)),  # sent back with a decision, to notice another's
             "can_undo": inc.status == IncidentStatus.acted and inc.executed_action is not None
             and bool((done := get_action(inc.executed_action.type)) and done.reversible),
             "options": _options(inc, store) if decidable else [],

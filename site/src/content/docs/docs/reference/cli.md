@@ -24,7 +24,7 @@ sentinel try wiki_rc --window 60 --minutes 30
 | `--from` | `nyc311`: first day, `YYYY-MM-DD` | — |
 | `--to` | `nyc311`: last day, inclusive | — |
 | `--watch` | `nyc311`: check hourly for new complete or overdue days | off |
-| `--window` | `wiki_rc`: window length in seconds | `60` |
+| `--window` | `wiki_rc`: window length in seconds; the contract's row limits scale with it | `60` |
 | `--minutes` | `wiki_rc`: stop after this many minutes | run until stopped |
 | `--llm` | Add an LLM report per new incident (costs a call each) | off |
 | `--fault` | Inject a labelled test fault: `TYPE:COLUMN`, or `TYPE:COLUMN@STAGE` for a bug in a stage. Only the second stage takes `@` (`nyc311_typed` or `wiki_typed`). Test runs never mark a day as done. | none |
@@ -32,7 +32,7 @@ sentinel try wiki_rc --window 60 --minutes 30
 
 ## sentinel observe-dbt
 
-Observe one dbt build. Run it after `dbt build`, and pass `--dbt-exit $?`. See the [dbt guide](/sentinel-data-observability/docs/guides/dbt/).
+Observe one dbt build. Run it after `dbt build`, and pass `--dbt-exit $?` (`$LASTEXITCODE` in PowerShell). See the [dbt guide](/sentinel-data-observability/docs/guides/dbt/).
 
 ```bash
 sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-12-10 --dbt-exit $?
@@ -52,7 +52,7 @@ Give exactly one of `--day` and `--period-end`. Give `--warehouse`, or set `SENT
 
 ## sentinel dashboard
 
-Open the dashboard. It needs the `dashboard` extra: `pip install "sentinel-observability[dashboard] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"`.
+Open the dashboard. It needs the `dashboard` extra: `pip install "sentinel-observability[dashboard]"`.
 
 ```bash
 sentinel dashboard

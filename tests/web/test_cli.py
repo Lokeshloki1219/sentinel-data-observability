@@ -23,7 +23,8 @@ def home(tmp_path, monkeypatch):
     runs, opened = [], []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: runs.append(kw))
     monkeypatch.setattr(cli.webbrowser, "open", opened.append)
-    monkeypatch.setattr(cli.os.path, "exists", lambda p: False)
+    real_exists = cli.os.path.exists  # only /.dockerenv: Python 3.14's Path.exists() calls os.path.exists too
+    monkeypatch.setattr(cli.os.path, "exists", lambda p: False if p == "/.dockerenv" else real_exists(p))
     return type("Home", (), {"runs": runs, "opened": opened, "accounts": Accounts(tmp_path / "web-users.sqlite")})
 
 

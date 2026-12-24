@@ -80,6 +80,19 @@ def test_quarantine_rolls_back_on_error(monkeypatch):
     assert s.count_batch_rows("raw_transactions", "R1", quarantined=True) == 0
 
 
+def test_quarantine_preview_names_the_later_stages_it_counts():
+    # The count covers the target and every stage after it; the button must not say "in raw" alone.
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+    s = SentinelStore(":memory:")
+    df = pd.DataFrame({"id": range(5)})
+    observe_run(s, IntentConfig(dataset="d", owner="x", criticality="medium"), keep_rows=True,
+                period_end=datetime(2026, 12, 1, tzinfo=timezone.utc), stages={"raw": df, "typed": df})
+    p = preview_action(ActionType.quarantine_batch, "raw", "d", run_id=s.list_runs("d")[0], store=s)
+    assert p.rows_affected == 10 and p.later_stages == ["typed"]
+
+
 def test_rerun_without_orchestrator_hook_fails_honestly():
     s = _store_with_batch()
     res = ActionExecutor(s).execute(ActionType.rerun_job, "raw_transactions", "R1")
@@ -112,6 +125,15 @@ def test_audit_chain_detects_tampering():
                    ['{"entry_id":"x","event":"anomaly_detected","detail":{"i":99}}'])
     ok, seq = verify_audit_chain(s)
     assert not ok and seq == 2
+
+
+@pytest.mark.parametrize("change", ["entry_id = 'other'", "ts = ts - INTERVAL 1 YEAR", "actor = 'human'"])
+def test_audit_chain_detects_a_changed_column(change):
+    s = SentinelStore(":memory:")
+    for i in range(3):
+        log_event(s, AuditEvent.anomaly_detected, detail={"i": i})
+    s.conn.execute(f"UPDATE audit_log SET {change} WHERE seq = 2")
+    assert verify_audit_chain(s) == (False, 2)
 
 
 def test_audit_chain_detects_deleted_row():
@@ -498,6 +520,19 @@ def test_reporter_never_raises_and_retries_once(behaviour, valid, calls):
     assert client.messages.calls == calls
 
 
+def test_reporter_does_not_retry_an_api_error():
+    """The stricter second try is for unreadable replies; a bad key fails the same way twice."""
+    anthropic = pytest.importorskip("anthropic")
+    import httpx
+
+    from sentinel.reasoning.reporter import Reporter
+    bad_key = anthropic.APIError("invalid x-api-key", httpx.Request("POST", "https://api.anthropic.com"), body=None)
+    client = _FakeClient(lambda n: bad_key)
+    reporter = Reporter(client=client)
+    assert reporter.generate_report(_ctx_with_symptoms()) == (None, False)
+    assert client.messages.calls == 1 and "invalid x-api-key" in reporter.last_error
+
+
 def test_memory_retrieval_filters_dataset_and_distance():
     from types import SimpleNamespace
 
@@ -514,6 +549,18 @@ def test_memory_retrieval_filters_dataset_and_distance():
     out = retrieve_similar(store, _anom(-5.0), top_k=5, max_distance=1.2)
     assert seen["where"] == {"dataset": "transactions"}
     assert [r.incident_id for r in out] == ["near"]
+
+
+def test_memory_finds_the_incident_it_stored(tmp_path):
+    """Chroma's real embedder end to end: a tokenizers release once broke it, and the error is caught."""
+    pytest.importorskip("chromadb")
+    from sentinel.memory.retrieve import retrieve_similar
+    from sentinel.memory.store import MemoryStore
+    from sentinel.schemas import MemoryRecord
+    store = MemoryStore(str(tmp_path / "chroma"))
+    store.add_record(MemoryRecord(incident_id="past", dataset="transactions", check_type="volume",
+                                  summary_text="row_count dropped sharply at raw_transactions"))
+    assert [r.incident_id for r in retrieve_similar(store, _anom(-5.0))] == ["past"]
 
 
 # ── Phase 7: routing ─────────────────────────────────────────────────────
@@ -579,11 +626,21 @@ def test_slack_routes_rules_only_critical_and_escapes_llm_text(monkeypatch):
     inc.report.likely_root_cause = "<!channel> click <http://evil|here>"
     assert slack.send_incident_to_slack(inc, "https://hooks.example/x")
     assert "<!channel>" not in str(sent[-1]) and "&lt;!channel&gt;" in str(sent[-1])
+    inc.report.severity = SeverityLevel.low
+    assert slack.send_incident_to_slack(inc, "https://hooks.example/x")  # an AI's "low" can't silence the rules
+    assert "CRITICAL" in str(sent[-1])
 
-    def boom(*a, **k):
-        raise slack.requests.ConnectionError("down")
-    monkeypatch.setattr(slack.requests, "post", boom)
-    assert slack.send_incident_to_slack(mk(crit), "https://hooks.example/x") is False
+
+def test_a_failed_slack_post_keeps_the_webhook_address_out_of_the_log(caplog):
+    from sentinel.routing.slack import send_incident_to_slack
+    crit = _anom(9.0)
+    crit.severity_hint = SeverityLevel.critical
+    inc = Incident(incident_id="i", created_at=datetime.now(timezone.utc), dataset="transactions",
+                   stage="raw_transactions", run_id="r", anomalies=[crit])
+    # a real failed request: its error text holds the address
+    assert send_incident_to_slack(inc, "http://127.0.0.1:9/services/T0/B0/SECRET") is False
+    assert "Failed to send Slack notification" in caplog.text and "ConnectionError" in caplog.text
+    assert "SECRET" not in caplog.text
 
 
 def test_recurrence_after_clean_run_is_a_new_incident():
@@ -852,3 +909,35 @@ def test_digest_tells_the_model_where_the_symptom_starts(params, expected):
                 s, intent, reporter=Spy())
     origin = _json.loads(seen["msg"])["signal_digest"]["origin"]
     assert expected in origin, origin
+
+
+def test_contract_columns_match_whatever_their_case():
+    # Snowflake names every column in capitals; a contract in lowercase used to check nothing there.
+    from sentinel.intent.parser import unknown_columns
+    from sentinel.observability.metrics import compute_metrics
+    from sentinel.schemas import IntentConfig, RowRule
+    contract = IntentConfig(
+        dataset="d", owner="x", criticality="high", key_columns=["amount", "channel"], unique_key=["id"],
+        accepted_null_pct={"channel": 0.01}, expected_ranges={"tax": {"min": 0, "max": 100}},
+        accepted_values={"channel": ["web", "app"]}, mean_ranges={"tax": {"min": 0, "max": 5}},
+        event_time_column="at",
+        row_rules=[RowRule(name="adds_up", expr="total == amount + tax", where="channel == 'web'")])
+    good = pd.DataFrame({"id": range(100), "amount": [10.0] * 100, "tax": [2.0] * 100, "total": [12.0] * 100,
+                         "channel": ["web", "app"] * 50, "at": pd.Timestamp("2026-12-01T10:00Z")})
+    bad = good.assign(id=1, tax=-50.0, channel=["web", None] * 50)
+
+    def metrics(batch):
+        return compute_metrics("r", "d", "s", batch, contract.key_columns, unique_key=contract.unique_key,
+                               intent=contract, reference_now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+
+    for batch in (good, bad):
+        low, up = metrics(batch), metrics(batch.rename(columns=str.upper))
+        skip = {"schema_", "schema_hash"}  # the table's own names, as they are
+        assert up.model_dump(exclude=skip) == low.model_dump(exclude=skip)
+        assert [c.name for c in up.schema_] == [c.upper() for c in batch.columns]
+    assert low.rule_violations["rule.adds_up"] == 1.0 and low.null_rate["channel"] == 0.5
+
+    assert unknown_columns(contract, {c.upper() for c in good.columns}) == []
+    # a real typo, and a name two columns could match, are still reported
+    assert unknown_columns(contract, {c.upper() for c in good.columns} - {"TAX"} | {"TAXX"})
+    assert unknown_columns(contract, set(good.columns) - {"tax"} | {"TAX", "Tax"})

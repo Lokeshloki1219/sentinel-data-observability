@@ -12,7 +12,6 @@ high/critical severity."
 from __future__ import annotations
 
 import logging
-from typing import Optional
 from urllib.parse import quote
 
 import requests
@@ -36,14 +35,6 @@ def _esc(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _severity(incident: Incident) -> SeverityLevel:
-    """LLM severity when there is a valid report, else the rules severity."""
-    if incident.report is not None:
-        return incident.report.severity
-    from sentinel.observability.detection.engine import max_severity
-    return max_severity(incident.anomalies)
-
-
 def _build_blocks(incident: Incident) -> list[dict]:
     """Build Slack Block Kit blocks for an incident report.
 
@@ -51,7 +42,7 @@ def _build_blocks(incident: Incident) -> list[dict]:
     Slack ``chat.postMessage`` / webhook payload.
     """
     report = incident.report
-    severity = _severity(incident).value.upper()
+    severity = incident.severity.value.upper()
     # LLM text is untrusted: escape it so it can't ping <!channel> or forge links.
     root_cause = _esc(report.likely_root_cause) if report else "N/A (rules-only incident)"
     confidence = f"{report.confidence:.0%}" if report else "N/A"
@@ -163,9 +154,9 @@ def send_incident_to_slack(
 ) -> bool:
     """Send an incident notification to Slack via an incoming webhook.
 
-    Only sends for incidents with **high** or **critical** severity (as
-    determined by the reasoning report).  Lower-severity incidents are
-    silently skipped (returns ``False``).
+    Only sends for incidents with **high** or **critical** severity (by the
+    rules or the AI report, whichever is higher).  Lower-severity incidents
+    are silently skipped (returns ``False``).
 
     Parameters
     ----------
@@ -191,21 +182,20 @@ def send_incident_to_slack(
         return False
 
     # Guard: only notify for high/critical severity.
-    # Rules-only / report_invalid incidents still alert on their rules severity.
-    report_severity: Optional[SeverityLevel] = _severity(incident)
-    if report_severity not in _NOTIFY_SEVERITIES:
+    severity = incident.severity
+    if severity not in _NOTIFY_SEVERITIES:
         logger.debug(
             "Incident '%s' severity '%s' does not meet Slack notification "
             "threshold; skipping.",
             incident.incident_id,
-            report_severity.value if report_severity else "none",
+            severity.value,
         )
         return False
 
     # Build and send the payload.
     payload = {
         "text": (
-            f"Sentinel Incident [{report_severity.value.upper()}]: "
+            f"Sentinel Incident [{severity.value.upper()}]: "
             f"{incident.dataset}/{incident.stage}"
         ),
         "blocks": _build_blocks(incident),
@@ -235,6 +225,6 @@ def send_incident_to_slack(
         logger.error(
             "Failed to send Slack notification for incident '%s': %s",
             incident.incident_id,
-            exc,
+            type(exc).__name__,  # its text holds the webhook address, which is a secret
         )
         return False

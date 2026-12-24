@@ -7,8 +7,9 @@ import { NamePrompt } from "./NamePrompt";
 
 export type Me = { name: string | null; mode: "accounts" | "link" };
 export type Dataset = { dataset: string; last_run_id: string; last_run_at: string; needs_attention: number };
-/** What every page gets from useOutletContext(): who is signed in, and a count that rises when the store changes. */
-export type ShellContext = { me: Me | null; changes: number };
+/** What every page gets from useOutletContext(): who is signed in, and a count that rises when the store changes,
+ *  and refresh() to raise it at once after a change made here. */
+export type ShellContext = { me: Me | null; changes: number; refresh: () => void };
 
 export const THEME_KEY = "sentinel-theme"; // public/theme.js reads the same key before the first paint
 
@@ -45,7 +46,8 @@ export function Shell() {
   const [menu, setMenu] = useState(false); // below 64rem the bar keeps the name and a Menu button; the rest opens under it
   const [account, setAccount] = useState(false); // the theme and sign-out live in the account menu
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
-  const { updatedAt, busy } = usePoll(() => setChanges((n) => n + 1));
+  const refresh = () => setChanges((n) => n + 1);
+  const { updatedAt, busy } = usePoll(refresh);
 
   useEffect(() => { setMenu(false); setAccount(false); }, [pathname]);
   useEffect(() => {
@@ -137,7 +139,7 @@ export function Shell() {
       <main id="main" tabIndex={-1}>
         {problem && <p className="problem" role="alert">{problem}</p>}
         {me?.name === null && me.mode === "link" && <NamePrompt onSaved={(name) => setMe({ ...me, name })} />}
-        <Outlet context={{ me, changes } satisfies ShellContext} />
+        <Outlet context={{ me, changes, refresh } satisfies ShellContext} />
       </main>
     </div>
   );

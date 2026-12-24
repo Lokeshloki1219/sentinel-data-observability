@@ -23,6 +23,13 @@ export function ticks(a: number, b: number): number[] {
   return out;
 }
 
+/** "row_count" as "Row count", "null_rate.amount" as "Null rate, amount". */
+export function measure(metric: string): string {
+  const [name, ...column] = metric.split(".");
+  const words = name.replace(/_/g, " ");
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}${column.length ? `, ${column.join(".")}` : ""}`;
+}
+
 const range = (b: { low: number | null; high: number | null }) =>
   b.low === null ? `Expected range: up to ${num(b.high!)}` : b.high === null ? `Expected range: from ${num(b.low)}` : `Expected range: ${num(b.low)} to ${num(b.high)}`;
 
@@ -45,13 +52,23 @@ export function MetricChart({ series, title }: { series: Series; title: string }
   const values = [...points.map((p) => p.value), band?.low, band?.high].filter((v): v is number => typeof v === "number");
   const lo = Math.min(...values), hi = Math.max(...values);
   const pad = (hi - lo || Math.abs(hi) || 1) * 0.08;
-  const y0 = lo - pad, y1 = hi + pad;
+  // a count or a rate has nothing below zero, and a fall by half or more is drawn against zero so its size reads true
+  const y0 = lo < 0 ? lo - pad : lo < hi / 2 ? 0 : Math.max(0, lo - pad), y1 = hi + pad;
   const x = (i: number) => L + (points.length < 2 ? (W - L - R) / 2 : (i * (W - L - R)) / (points.length - 1));
   const y = (v: number) => T + ((y1 - v) / (y1 - y0)) * (H - T - B);
 
   const drawn = points.flatMap((p, i) => (p.value === null ? [] : [{ ...p, value: p.value, cx: x(i), cy: y(p.value) }]));
   const line = drawn.map((p) => `${p.cx},${p.cy}`).join(" ");
   const bandTop = y(band?.high ?? y1), bandBottom = y(band?.low ?? y0);
+  // one date per day, as many as fit; the last run always keeps its own
+  const dated = points.flatMap((p, i) => (i && day(p.at) === day(points[i - 1].at) ? [] : [i]));
+  const every = Math.max(1, Math.ceil(dated.length / Math.max(1, Math.floor((W - L - R) / 84))));
+  const picked = dated.filter((_, k) => k % every === 0);
+  const end = dated.at(-1)!;
+  if (picked.at(-1) !== end) {
+    if (picked.length > 1 && x(end) - x(picked.at(-1)!) < 84) picked.pop();
+    picked.push(end);
+  }
   const text = (p: Point) => `${formatTime(p.at).text}: ${p.value === null ? "no value" : num(p.value)}${p.in_baseline ? "" : " (not in the baseline)"}`;
 
   /** The label sits beside the mark, on the side the line is not coming from; at the right edge, above or below it. */
@@ -101,11 +118,10 @@ export function MetricChart({ series, title }: { series: Series; title: string }
             </g>
           ))}
           <line className="chart-axis" x1={L} x2={W - R} y1={H - B} y2={H - B} />
-          {points.map((p, i) => {
-            const shown = points.length <= 10 ? day(p.at) !== (i ? day(points[i - 1].at) : "") : i === 0 || i === points.length - 1;
-            return shown && <text key={p.run_id} className="chart-note" x={x(i)} y={H - 10}
-              textAnchor={i === 0 ? "start" : i === points.length - 1 ? "end" : "middle"}>{day(p.at)}</text>;
-          })}
+          {picked.map((i) => (
+            <text key={i} data-day="" className="chart-note" x={x(i)} y={H - 10}
+              textAnchor={i === 0 ? "start" : x(i) > W - R - 28 ? "end" : "middle"}>{day(points[i].at)}</text>
+          ))}
           <polyline className="chart-line" points={line} fill="none" />
           {drawn.map((p) => (
             <g key={p.run_id} data-run={p.run_id}>

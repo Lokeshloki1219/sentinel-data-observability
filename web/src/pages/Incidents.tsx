@@ -18,9 +18,10 @@ type Reply = {
   header: { needs_attention: number; critical: number; confirming: number; runs: number; audit_intact: boolean };
   elsewhere: number;
   truncated: boolean;
+  kept?: Row | null; // the selected incident, when it is no longer in this view
 };
 
-const VIEWS = [["attention", "Needs attention"], ["confirming", "Confirming"], ["closed", "Closed"]] as const;
+const VIEWS = [["attention", "Attention"], ["confirming", "Confirming"], ["snoozed", "Snoozed"], ["closed", "Closed"]] as const;
 export const STATUS: Record<string, string> = {
   open: "Open", awaiting_approval: "Awaiting approval", acted: "Fixed, confirming", resolved: "Resolved",
   suppressed: "Suppressed", acknowledged_manual: "Fixed by hand", snoozed: "Snoozed", rejected: "Rejected",
@@ -119,6 +120,7 @@ export function Incidents() {
     const query = new URLSearchParams({ view });
     if (dataset) query.set("dataset", dataset);
     if (q) query.set("q", q);
+    if (id && appliedFor.current === queryKey) query.set("keep", id); // a refresh: the selected row stays on screen
     api<Reply>(`/api/incidents?${query}`).then((r) => {
       if (!live) return;
       setProblem("");
@@ -131,6 +133,7 @@ export function Incidents() {
         // the same question: rows already on screen keep their place and take the new data; none are added
         const fresh = new Map(r.rows.map((x) => [x.id, x]));
         const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("li[data-id]")?.dataset.id;
+        if (r.kept) fresh.set(r.kept.id, r.kept);
         setRows(shown.filter((x) => fresh.has(x.id) || x.id === id || x.id === held).map((x) => fresh.get(x.id) ?? x));
       }
       appliedFor.current = queryKey;
@@ -207,6 +210,7 @@ export function Incidents() {
   function empty() {
     if (q) return <p>{`Nothing matches “${q}”.`}</p>;
     if (view === "confirming") return <p>No fixes are waiting on clean runs.</p>;
+    if (view === "snoozed") return <p>No incidents are snoozed.</p>;
     if (view === "closed") return <p>No closed incidents yet.</p>;
     if (reply?.header.runs === 0) {
       return (

@@ -118,3 +118,13 @@ if __name__ == "__main__":
     print("=== test_debounce_requires_two_runs ===")
     test_debounce_requires_two_runs()
     print("\n=== ALL EXTENDED TESTS PASSED ===")
+
+
+def test_rerun_handler_that_reports_failure_is_not_success():
+    """A rerun_fn may answer {"success": False} instead of raising; the executor must keep the failure."""
+    store = SentinelStore(":memory:")
+    executor = ActionExecutor(store, rerun_fn=lambda stage, run_id: {"success": False, "error": "orchestrator said no"})
+    res = executor.execute(ActionType.rerun_job, "raw_transactions", "unrecorded-run")
+    assert res["success"] is False
+    assert res["error"] == "orchestrator said no"
+    assert "executed_at" not in res

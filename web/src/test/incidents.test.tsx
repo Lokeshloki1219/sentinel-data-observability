@@ -105,12 +105,12 @@ describe("Incidents list", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("switches between attention, confirming and closed, keeping them in the URL", async () => {
+  it("switches between attention, confirming, snoozed and closed, keeping them in the URL", async () => {
     const user = userEvent.setup();
     incidents = (p) => reply(p.get("view") === "closed" ? [row("cccc3333", { status: "resolved", needs_attention: false })] : [row("aaaa1111")]);
     renderAt("/?dataset=orders");
     await screen.findByRole("link", { name: /aaaa1111/ });
-    expect(screen.getByRole("button", { name: "Needs attention" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Attention" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Closed" }));
     expect(await screen.findByRole("link", { name: /cccc3333/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /aaaa1111/ })).toBeNull();
@@ -118,6 +118,8 @@ describe("Incidents list", () => {
     expect(calls.some((c) => c.includes("view=closed") && c.includes("dataset=orders"))).toBe(true);
     await user.click(screen.getByRole("button", { name: "Confirming" }));
     await waitFor(() => expect(calls.some((c) => c.includes("view=confirming"))).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Snoozed" }));
+    await waitFor(() => expect(calls.some((c) => c.includes("view=snoozed"))).toBe(true));
   });
 
   it("searches and keeps the search in the URL", async () => {
@@ -225,6 +227,15 @@ describe("Incidents list polling", () => {
     incidents = () => reply([row("aaaa1111", { status: "awaiting_approval" }), row("bbbb2222", { severity: "critical" })]);
     poll();
     expect(await screen.findByText("Awaiting approval")).toBeInTheDocument();
+  });
+
+  it("shows the selected incident's new status once a decision takes it out of the view", async () => {
+    renderAt("/incidents/aaaa1111");
+    await within(list()).findByRole("link", { name: /aaaa1111/ });
+    incidents = (p) => reply([row("bbbb2222")],
+      { kept: p.get("keep") === "aaaa1111" ? row("aaaa1111", { status: "acknowledged_manual" }) : null });
+    poll();
+    expect(await within(list()).findByText("Fixed by hand")).toBeInTheDocument();
   });
 
   it("announces only count changes in a polite live region", async () => {

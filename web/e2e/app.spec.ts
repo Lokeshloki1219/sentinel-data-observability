@@ -35,7 +35,7 @@ test("link signs in, approve a fix end to end", async ({ page }) => {
   await expect(page).toHaveURL(/\/incidents\//);
   writeFileSync(found, new URL(page.url()).pathname);
 
-  await page.getByRole("button", { name: "Preview fix" }).click();
+  await page.getByRole("button", { name: /^Preview/ }).click();
   const typed = page.getByLabel(/^Type .* to confirm$/);
   if (await typed.count()) {
     const phrase = (await page.locator("label[for=decide-typed]").innerText()).replace(/^Type (.*) to confirm$/, "$1");

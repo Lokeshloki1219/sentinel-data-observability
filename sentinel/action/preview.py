@@ -13,8 +13,8 @@ Never approve a black box."
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import List, Optional
 
 from sentinel.action.registry import get_action
 from sentinel.schemas import ActionType, RiskTier
@@ -47,6 +47,7 @@ class PreviewResult:
     reversible: bool
     risk_tier: RiskTier
     rows_affected: Optional[int] = None   # real dry-run count (quarantine), when known
+    later_stages: List[str] = field(default_factory=list)  # stages after the target that rows_affected includes
 
 
 # ── Preview generators (one per action type) ──────────────────────────────
@@ -178,7 +179,12 @@ def preview_action(
             return result
         try:
             stages = run_cascade(store, target, run_id)
+            if not store.count_batch_rows(target, run_id):  # later stages alone would not be what was approved
+                result.rows_affected = 0
+                result.description += f" This run stored no rows of '{target}': nothing to quarantine."
+                return result
             result.rows_affected = sum(store.count_batch_rows(s, run_id) for s in stages)
+            result.later_stages = stages[1:]
             if len(stages) > 1:
                 result.description += f" Includes the derived rows in {', '.join(stages[1:])}."
         except ValueError:

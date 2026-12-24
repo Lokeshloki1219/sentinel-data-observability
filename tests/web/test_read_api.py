@@ -88,24 +88,39 @@ def test_incident_list_order_and_header(app_client, seeded, store_url):
         "crit_old": (IncidentStatus.open, "critical", t0 - timedelta(hours=1)),
         "crit_new": (IncidentStatus.awaiting_approval, "critical", t0),
         "acted": (IncidentStatus.acted, "high", t0),
+        "by_hand": (IncidentStatus.acknowledged_manual, "medium", t0),  # watched until clean runs, like a fix
         "done": (IncidentStatus.resolved, "critical", t0),
     }
     with _Store(store_url) as store:
-        store.update_incident(base.model_copy(update={"status": IncidentStatus.resolved, "report": _report("low")}))
+        def rated(sev):
+            return {"anomalies": [a.model_copy(update={"severity_hint": SeverityLevel(sev)}) for a in base.anomalies],
+                    "report": _report(sev)}
+        store.update_incident(base.model_copy(update={"status": IncidentStatus.resolved, **rated("low")}))
         for iid, (status, sev, at) in made.items():
             store.save_incident(base.model_copy(update={"incident_id": iid, "status": status, "created_at": at,
-                                                        "report": _report(sev)}))
+                                                        **rated(sev)}))
     body = app_client.get("/api/incidents", params={"dataset": "transactions"}).json()
     assert [r["id"] for r in body["rows"]] == ["crit_new", "crit_old", "low_new"]
-    assert body["header"] == {"needs_attention": 3, "critical": 2, "confirming": 1, "runs": 7,
+    assert body["header"] == {"needs_attention": 3, "critical": 2, "confirming": 2, "runs": 7,
                               "audit_intact": True, "unchained": 0}
     assert body["elsewhere"] == 0
     row = body["rows"][0]
     assert row["short_id"] == "crit_new"[:8] and row["severity"] == "critical" and row["last_decision"] is None
     confirming = app_client.get("/api/incidents", params={"dataset": "transactions", "view": "confirming"}).json()
-    assert [r["id"] for r in confirming["rows"]] == ["acted"]
+    assert [r["id"] for r in confirming["rows"]] == ["acted", "by_hand"]
     closed = app_client.get("/api/incidents", params={"view": "closed", "severity": "critical"}).json()
     assert [r["id"] for r in closed["rows"]] == ["done"]
+
+
+def test_the_list_sends_the_selected_incident_once_it_leaves_the_view(app_client, seeded, store_url):
+    # The open incident stays on screen after a decision; it needs its new status, not the old one.
+    inc, _ = seeded
+    with _Store(store_url) as store:
+        store.update_incident(inc.model_copy(update={"status": IncidentStatus.acknowledged_manual}))
+    body = app_client.get("/api/incidents", params={"view": "attention", "keep": inc.incident_id}).json()
+    assert inc.incident_id not in [r["id"] for r in body["rows"]]
+    assert body["kept"]["id"] == inc.incident_id and body["kept"]["status"] == "acknowledged_manual"
+    assert app_client.get("/api/incidents", params={"view": "attention"}).json()["kept"] is None
 
 
 def test_odd_dataset_names_work(app_client, store_url):
@@ -125,6 +140,12 @@ def test_odd_dataset_names_work(app_client, store_url):
     assert app_client.get(f"/api/incidents/{inc.incident_id}").json()["dataset"] == name
 
 
+def test_flow_names_the_demos_stages_as_every_other_page_does(app_client, seeded):
+    inc, _ = seeded
+    stages = app_client.get("/api/flow", params={"run_id": inc.run_id}).json()["stages"]
+    assert [s["label"] for s in stages] == ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
+
+
 def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     inc, _ = seeded
     with _Store(store_url) as store:
@@ -135,7 +156,8 @@ def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     assert first["gate"] in ("one_click", "typed_confirmation") and "preview" in first
     backfill = next(o for o in body["options"] if o["action"] == "backfill")
     assert "blocked" in backfill["refused"] and "gate" not in backfill
-    assert body["report_state"] == "present" and body["severity"] == "high"
+    assert body["report_state"] == "present"
+    assert body["severity"] == "critical"  # the rules': the report says only "high"
     assert body["decidable"] is True and body["can_undo"] is False and inc.stage in body["targets"]
     assert "incident_created" in [t["event"] for t in body["timeline"]]
     assert all("metric_series" in a for a in body["anomalies"])

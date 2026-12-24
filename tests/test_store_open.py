@@ -158,3 +158,27 @@ def test_read_only_missing_file_fails_at_once(tmp_path):
         SentinelStore(str(path), read_only=True, wait_seconds=5)
     assert time.monotonic() - start < 1
     assert not path.parent.exists()
+
+
+def test_threads_with_their_own_store_on_one_file_take_turns(tmp_path):
+    # Each thread opens its own store on the same file: DuckDB shares the file inside one process,
+    # so without one lock per file their writes collide ("write-write conflict").
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+
+    db = str(tmp_path / "s.duckdb")
+    intent = IntentConfig(dataset="iot", owner="x", criticality="medium")
+
+    def run(i):
+        store = SentinelStore.open(db)
+        observe_run(store, intent, period_end=datetime(2026, 12, 1, tzinfo=timezone.utc) + timedelta(days=i),
+                    stages={"raw": pd.DataFrame({"id": range(50), "v": [1.0] * 50})})
+        return store
+
+    with ThreadPoolExecutor(6) as ex:
+        stores = list(ex.map(run, range(6)))
+    assert len(stores[0].list_runs("iot")) == 6

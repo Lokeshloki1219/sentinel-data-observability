@@ -15,6 +15,7 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from sentinel.intent.parser import other_case
 from sentinel.schemas import ColumnSchema, IntentConfig, NumericStats, RunMetrics
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,17 @@ def compute_metrics(
     # ── Row count ──────────────────────────────────────────────────────
     row_count: int = len(batch)
 
+    # ── Schema fingerprint ─────────────────────────────────────────────
+    schema_cols: List[ColumnSchema] = [
+        ColumnSchema(name=col, dtype=str(dtype))
+        for col, dtype in batch.dtypes.items()
+    ]
+    schema_hash = RunMetrics.compute_schema_hash(schema_cols)
+
+    # From here on, every column is also there under the contract's spelling (AMOUNT as amount).
+    if intent and (names := other_case(intent, batch.columns)):
+        batch = batch.assign(**{name: batch[col] for name, col in names.items()})
+
     # ── Event-time freshness ───────────────────────────────────────────
     # None when the batch carries no event-time at all: freshness is then
     # unknown (the check is skipped), never silently "0 minutes old".
@@ -71,13 +83,6 @@ def compute_metrics(
         (now - event_time_max).total_seconds() / 60.0 if event_time_max else None
     )
 
-    # ── Schema fingerprint ─────────────────────────────────────────────
-    schema_cols: List[ColumnSchema] = [
-        ColumnSchema(name=col, dtype=str(dtype))
-        for col, dtype in batch.dtypes.items()
-    ]
-    schema_hash = RunMetrics.compute_schema_hash(schema_cols)
-
     # ── Null rates: key columns and every column with a declared null limit ──
     null_rate: Dict[str, float] = {}
     null_cols = list(dict.fromkeys(list(key_columns) + list(intent.accepted_null_pct if intent else [])))
@@ -85,9 +90,10 @@ def compute_metrics(
         if col in batch.columns and len(batch) > 0:
             null_rate[col] = float(batch[col].isna().mean())
 
-    # ── Numeric stats for numeric key columns ──────────────────────────
+    # ── Numeric stats for numeric key columns and every column with a declared range ──
+    # (drift checks read only key columns; the range check reads min/max of its own columns)
     numeric_stats: Dict[str, NumericStats] = {}
-    for col in key_columns:
+    for col in dict.fromkeys(list(key_columns) + list(intent.expected_ranges if intent else [])):
         if col in batch.columns and pd.api.types.is_numeric_dtype(batch[col]):
             series = batch[col].dropna()
             if pd.api.types.is_bool_dtype(series):

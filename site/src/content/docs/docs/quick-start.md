@@ -3,15 +3,15 @@ title: Quick start
 description: Install Sentinel, run it on a public sample, then point it at your own contract.
 ---
 
-Sentinel needs Python 3.11 or 3.12.
+Sentinel needs Python 3.11 or newer.
 
-Sentinel isn't on PyPI yet, so install it from this repository:
+Install it from PyPI:
 
 ```bash
-pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
+pip install "sentinel-observability[all]"
 ```
 
-The `all` extra adds incident memory, Claude reports and the dashboard. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
+The `all` extra adds incident memory, Claude reports, the dashboard and the web app. The core alone runs the whole loop with rules. See [AI providers](/sentinel-data-observability/docs/guides/ai-providers/) for the `gemini` and `openai` extras.
 
 ## Try it on a public sample
 
@@ -33,7 +33,7 @@ Write one data contract per dataset and send Sentinel each run. The [plain Pytho
 To work on Sentinel itself, or to see the dashboard on seeded demo data:
 
 ```bash
-# 1. Create the environment and install (Python 3.11 or 3.12)
+# 1. Create the environment and install (Python 3.11 or newer)
 python -m venv .venv
 .venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"     # add ",viz" to regenerate the charts
@@ -47,3 +47,7 @@ python scripts/seed_demo.py --fresh
 # 4. Launch the dashboard
 sentinel dashboard
 ```
+
+## Tried it?
+
+After a week on a real dataset, [Try it on your pipeline](/sentinel-data-observability/docs/try-on-your-pipeline/) says what to send back.

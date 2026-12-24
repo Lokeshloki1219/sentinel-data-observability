@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
-import { MetricChart, type Series } from "../charts/MetricChart";
+import { measure, MetricChart, type Series } from "../charts/MetricChart";
 import { DecisionPanel, type Option, type Terms } from "../decide/DecisionPanel";
 import type { ShellContext } from "../shell/Shell";
 import { useTitle } from "../shell/Shell";
@@ -13,16 +13,21 @@ type Detail = {
   incident_id: string; short_id: string; dataset: string; stage: string; status: string; severity: string;
   sentence: string; needs_attention: boolean; report_due_at: string | null;
   report_state: "writing" | "not_configured" | "failed" | "present";
-  report: { likely_root_cause: string; confidence: number; evidence: string[] } | null;
+  report: {
+    likely_root_cause: string; caused_by: string; confidence: number; evidence: string[];
+    differential: { cause: string; likelihood: string; signal: string; fix: string }[];
+    suggested_action: { type: string; target: string; rationale: string };
+  } | null;
   snoozed_until: string | null;
   anomalies: Anomaly[];
   related: { incident_id: string; summary: string; outcome: string | null }[];
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
-  timeline: { at: string; event: string; by: string }[];
-  decidable: boolean; can_undo: boolean; options: Option[]; terms: Terms; probe?: boolean;
+  timeline: { at: string; event: string; by: string; note?: string }[];
+  decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; terms: Terms; probe?: boolean;
 };
 
+const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
 const sentence = (s: string) => (s === "resurfaced" ? "Came back after the snooze ended" : s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "));
 
 /** One line of plain Markdown text: whitespace collapsed, control characters escaped. */
@@ -42,7 +47,7 @@ function Time({ iso }: { iso: string }) {
 export function Incident() {
   const { id = "" } = useParams();
   const { search } = useLocation();
-  const { changes } = useOutletContext<ShellContext>();
+  const { changes, refresh: refreshList } = useOutletContext<ShellContext>();
   const [fetched, setDetail] = useState<Detail | null>(null);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
@@ -140,17 +145,15 @@ export function Incident() {
       {problem && <p className="problem">{problem}</p>}
       {detail && (
         <>
-          <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={refresh} /></div>
+          <Cause d={detail} />
+          <div data-slot="decision"><DecisionPanel key={detail.incident_id} incident={detail} onChanged={() => void refresh().then(refreshList)} /></div>
           <div className="chart-block">
             {charts.length === 0 ? <p className="hint">This check has no numbers per run to chart.</p> : <Evidence charts={charts} />}
           </div>
           {detail.no_later_metric.length > 0 && (
             <p className="inc-warn">{`No later run reported this metric: ${detail.no_later_metric.join(", ")}. The incident stays open until one does.`}</p>
           )}
-          <section aria-labelledby="inc-report">
-            <h2 id="inc-report">Report</h2>
-            <Report d={detail} />
-          </section>
+          <Report d={detail} />
           {detail.outcome && (
             <section aria-label="Outcome" className="panel">
               <h2>Outcome</h2>
@@ -167,13 +170,13 @@ export function Incident() {
             <h2 id="inc-timeline">Timeline</h2>
             <ol className="timeline" aria-label="Timeline">
               {detail.timeline.map((e, i) => (
-                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{e.event === "resurfaced" ? "" : ` by ${e.by}`}</li>
+                <li key={i}><Time iso={e.at} /> <strong>{sentence(e.event)}</strong>{e.event === "resurfaced" ? "" : ` by ${e.by}`}{e.note && `: "${e.note}"`}</li>
               ))}
             </ol>
           </section>
           {detail.related.length > 0 && (
             <section aria-labelledby="inc-related">
-              <h2 id="inc-related">Related incidents</h2>
+              <h2 id="inc-related">Seen before</h2>
               <ul>
                 {detail.related.map((r) => (
                   <li key={r.incident_id}>
@@ -202,10 +205,11 @@ function Facts({ d }: { d: Detail }) {
   const since = d.timeline[0]?.at;
   return (
     <dl className="inc-facts">
-      {first && <div><dt>What broke</dt><dd>{`${first.metric.replace(/_/g, " ")} ${show(first.observed)}${expected}`}</dd></div>}
-      <div><dt>Stage</dt><dd><code>{d.stage}</code></dd></div>
+      {first && <div><dt>What broke</dt><dd>{`${measure(first.metric)} ${show(first.observed)}${expected}`}</dd></div>}
+      <div><dt>Dataset</dt><dd>{d.dataset}</dd></div>
+      <div><dt>{stages > 1 ? "Started at" : "Step"}</dt><dd><code>{d.stage}</code></dd></div>
+      {stages > 1 && <div><dt>Reached</dt><dd>{`${stages - 1} more ${stages === 2 ? "step" : "steps"}`}</dd></div>}
       {since && <div><dt>Since</dt><dd><Time iso={since} /></dd></div>}
-      {stages > 1 && <div><dt>Spread</dt><dd>{`${stages} stages`}</dd></div>}
       <div><dt>Incident</dt><dd><code className="inc-id">{d.short_id}</code></dd></div>
     </dl>
   );
@@ -216,7 +220,7 @@ function Evidence({ charts }: { charts: Anomaly[] }) {
   const [pick, setPick] = useState(0);
   const shown = charts[Math.min(pick, charts.length - 1)];
   const oneMetric = new Set(charts.map((a) => a.metric)).size === 1;
-  const label = (a: Anomaly) => (oneMetric ? a.stage : `${a.metric} · ${a.stage}`);
+  const label = (a: Anomaly) => (oneMetric ? a.stage : `${measure(a.metric)}, ${a.stage}`);
   return (
     <>
       {charts.length > 1 && (
@@ -228,29 +232,57 @@ function Evidence({ charts }: { charts: Anomaly[] }) {
           ))}
         </div>
       )}
-      <MetricChart key={shown.anomaly_id} title={`${shown.metric} · ${shown.stage}`} series={shown.metric_series!} />
+      <MetricChart key={shown.anomaly_id} title={`${measure(shown.metric)}, ${shown.stage}`} series={shown.metric_series!} />
     </>
   );
 }
 
+/** The likely cause, above the decision it informs. Without a report, why there is none. */
+function Cause({ d }: { d: Detail }) {
+  return (
+    <section aria-labelledby="inc-cause">
+      <h2 id="inc-cause">Likely cause</h2>
+      {d.report_state === "present" && d.report ? (
+        <>
+          <p className="inc-cause">{d.report.likely_root_cause}</p>
+          <p className="hint"><span>{said(d.report.caused_by)}</span>{`, ${Math.round(d.report.confidence * 100)}% confident`}</p>
+        </>
+      ) : d.report_state === "writing" ? <p>The report is being written. This page updates when it is ready.</p>
+        : d.report_state === "not_configured" ? <p>No AI provider is set up, so no report is written. <Link to="/settings/ai">Set one up in AI settings</Link>.</p>
+        : <p>Sentinel could not write a report for this incident. You can still decide from the numbers.</p>}
+    </section>
+  );
+}
+
+/** The rest of the report, below the charts. */
 function Report({ d }: { d: Detail }) {
-  if (d.report_state === "present" && d.report) {
-    return (
-      <div>
-        <p className="inc-cause">{d.report.likely_root_cause}</p>
-        <p className="hint">{`Confidence: ${Math.round(d.report.confidence * 100)}%`}</p>
-        {d.report.evidence.length > 0 && (
-          <>
-            <h3>Evidence</h3>
-            <ul>{d.report.evidence.map((e, i) => <li key={`${i}-${e}`}>{e}</li>)}</ul>
-          </>
-        )}
-      </div>
-    );
-  }
-  if (d.report_state === "writing") return <p>The report is being written. This page updates when it is ready.</p>;
-  if (d.report_state === "not_configured") {
-    return <p>No AI provider is set up, so no report is written. <Link to="/settings/ai">Set one up in AI settings</Link>.</p>;
-  }
-  return <p>Sentinel could not write a report for this incident. You can still decide from the numbers above.</p>;
+  if (d.report_state !== "present" || !d.report) return null;
+  const { evidence, differential, suggested_action } = d.report;
+  return (
+    <>
+      {evidence.length > 0 && (
+        <section aria-labelledby="inc-evidence">
+          <h2 id="inc-evidence">Evidence</h2>
+          <ul>{evidence.map((e, i) => <li key={`${i}-${e}`}>{e}</li>)}</ul>
+        </section>
+      )}
+      {(differential.length > 0 || suggested_action.rationale) && (
+        <section aria-labelledby="inc-check">
+          <h2 id="inc-check">What to check</h2>
+          {differential.length > 0 && (
+            <ol>
+              {differential.map((c, i) => (
+                <li key={`${i}-${c.cause}`}>
+                  <strong>{c.cause}</strong>{` (${c.likelihood} likelihood)`}
+                  {c.signal && <><br /><span className="hint">{`Check: ${c.signal}`}</span></>}
+                  {c.fix && <><br /><span className="hint">{`Fix: ${c.fix}`}</span></>}
+                </li>
+              ))}
+            </ol>
+          )}
+          {suggested_action.rationale && <p>{`Why this action: ${suggested_action.rationale}`}</p>}
+        </section>
+      )}
+    </>
+  );
 }

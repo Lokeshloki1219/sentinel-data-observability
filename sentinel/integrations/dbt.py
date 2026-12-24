@@ -170,7 +170,7 @@ def observe_dbt(store, contract, target_dir, warehouse, *, period_end: datetime,
 def main(argv: Optional[List[str]] = None) -> int:
     """``sentinel observe-dbt``."""
     ap = argparse.ArgumentParser(prog="sentinel observe-dbt", description="Observe one dbt build; run it after "
-                                 "`dbt build` and pass --dbt-exit $?.")
+                                 "`dbt build` and pass --dbt-exit $? ($LASTEXITCODE in PowerShell).")
     ap.add_argument("--contract", required=True, help="contract name or .yaml path")
     ap.add_argument("--warehouse", help="where dbt builds: a DuckDB file, or a postgresql://, snowflake:// or "
                     "bigquery:// URL (default: SENTINEL_WAREHOUSE_URL; put a URL with a password there)")
@@ -204,5 +204,5 @@ def main(argv: Optional[List[str]] = None) -> int:
                             period_end=period_end, dbt_exit=args.dbt_exit, **run_kwargs(args.llm, ap.error))
     print(f"{intent.dataset} at {period_end.isoformat()}: {len(incidents)} new incident(s)", file=sys.stderr)
     for i in incidents:
-        print(f"  {i.incident_id}  {i.stage}: {', '.join(a.metric for a in i.anomalies)}", file=sys.stderr)
+        print(f"  {i.incident_id}  {', '.join(f'{a.stage}: {a.metric}' for a in i.anomalies)}", file=sys.stderr)
     return 0

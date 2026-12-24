@@ -79,6 +79,7 @@ def _process_resolution(resolution: Resolution, incident: Incident, store, memor
             "decision": resolution.decision.value,
             "reason": resolution.reason.value,
             "decided_by": resolution.decided_by,
+            **({"note": resolution.manual_fix_note} if resolution.manual_fix_note else {}),
         },
         actor=ActorType.human,
     )
@@ -243,10 +244,7 @@ def _route_rejection(
 
     elif reason == ReasonCode.will_fix_manually:
         incident.status = IncidentStatus.acknowledged_manual
-        summary = build_summary_text(incident)
-        if resolution.manual_fix_note:
-            summary += f"\n\nManual fix note: {resolution.manual_fix_note}"
-        _remember(memory_store, incident, summary)
+        _remember(memory_store, incident, build_summary_text(incident))  # includes the note
 
     elif reason == ReasonCode.wrong_diagnosis:
         incident.status = IncidentStatus.open  # keep open; a new decision can follow

@@ -406,6 +406,7 @@ time,
 }
 .list-tools {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sn-space-2);
   margin-bottom: var(--sn-space-3);
 }
@@ -587,6 +588,7 @@ time,
 }
 .chart-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--sn-space-3);
@@ -598,26 +600,6 @@ time,
 }
 .chart-block > p {
   grid-column: 1 / -1;
-}
-/* Narrow: the decision comes before the charts; the heading and the notes stay first */
-@media (width < 48rem) {
-  .incident {
-    display: flex;
-    flex-direction: column;
-  }
-  .incident > * {
-    order: 3;
-  }
-  .incident > .inc-head,
-  .incident > p {
-    order: 0;
-  }
-  .incident > [data-slot="decision"] {
-    order: 1;
-  }
-  .incident > .chart-block {
-    order: 2;
-  }
 }
 .chart-svg {
   display: block;
@@ -811,13 +793,6 @@ textarea.input {
 .button { font-weight: 600; background: var(--sn-bg); }
 .button-primary { background: var(--sn-accent); color: var(--sn-bg); }
 .button-small { min-height: 1.875rem; padding: 0 var(--sn-space-3); font-size: 0.875rem; }
-.link-button {
-  padding: 0; border: 0; background: none; font: inherit; font-weight: 600;
-  color: var(--sn-accent); text-decoration: underline; text-underline-offset: 0.2em; cursor: pointer;
-}
-.link-button[aria-pressed="true"] { text-decoration-thickness: 2px; }
-.link-button:disabled { color: var(--sn-text-muted); cursor: default; }
-
 .bar { background: var(--sn-bg); }
 .bar nav a { padding: var(--sn-space-1) var(--sn-space-2); border-radius: 6px; color: var(--sn-text-muted); font-weight: 500; }
 .bar nav a[aria-current="page"] { color: var(--sn-text); background: var(--sn-surface); font-weight: 600; text-decoration: none; }
@@ -845,7 +820,7 @@ textarea.input {
   background: var(--sn-surface); border: 1px solid var(--hairline); border-radius: var(--sn-radius);
 }
 .list-views .button {
-  flex: 1; min-height: 2rem; padding: 0 var(--sn-space-2); border-color: transparent;
+  flex: 1 1 auto; min-width: 0; min-height: 2rem; padding: 0 clamp(2px, 1.2vw, var(--sn-space-2)); border-color: transparent;
   background: none; color: var(--sn-text-muted); font-size: 0.875rem; font-weight: 500; white-space: nowrap;
 }
 .list-views .button[aria-pressed="true"] {
@@ -870,8 +845,6 @@ textarea.input {
 }
 .decide-preview { background: var(--sn-bg); }
 .decide-other { align-items: center; }
-.decide-choice { display: inline-flex; align-items: center; gap: var(--sn-space-3); }
-.decide-choice:has(.link-button) { order: 2; margin-left: auto; }
 
 .chart-block { display: block; }
 .stage-strip { display: flex; flex-wrap: wrap; gap: var(--sn-space-2); }
@@ -890,4 +863,3 @@ textarea.input {
 .chart-note { font-variant-numeric: tabular-nums; }
 .chart-anomaly { fill: var(--sn-sev-critical); stroke: var(--sn-bg); stroke-width: 2; }
 .chart-label { fill: var(--sn-sev-critical); }
-.decide-choice[data-choice="snooze"] { margin-left: var(--sn-space-4); }

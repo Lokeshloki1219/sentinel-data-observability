@@ -6,6 +6,8 @@ suite stays quick and deterministic.  Run with:  pytest tests/test_units.py
 
 import sys
 
+import pytest
+
 from sentinel.action.registry import BACKFILL_DEFINITION, get_action, is_blocked
 from sentinel.governance.policy import evaluate_gate
 from sentinel.observability.detection.rules import _severity_from_deviation
@@ -368,3 +370,86 @@ def test_slack_message_links_incident_when_web_url_set(monkeypatch):
     assert "<http://h:8080/incidents/a%20b%2F1|Open in Sentinel>" in _slack_text(monkeypatch, "http://h:8080/")
     assert "/incidents/" not in _slack_text(monkeypatch, "")
     assert "/incidents/" not in _slack_text(monkeypatch, "javascript:alert(1)")
+
+
+def test_validity_checks_a_range_column_that_is_not_a_key_column():
+    """A contract with expected_ranges but no key_columns still checks the range (the README's example)."""
+    import pandas as pd
+
+    from sentinel.observability.metrics import compute_metrics
+
+    intent = _intent(expected_ranges={"amount": {"min": 0, "max": 100}})
+    assert intent.key_columns == []
+    metrics = compute_metrics("r1", "orders", "orders", pd.DataFrame({"amount": [-99.0, 20.0]}),
+                              intent.key_columns, reference_now=datetime.now(timezone.utc), intent=intent)
+    assert [a.metric for a in check_validity(metrics, intent)] == ["validity.amount"]
+
+
+def _median_run(p50):
+    return _metrics({"amount": NumericStats(mean=p50, std=1, p05=p50, p50=p50, p95=p50, min=p50, max=p50)})
+
+
+def test_median_drift_on_a_short_history_waits_for_a_second_run():
+    # With few earlier runs the median's spread is a guess: a jump is held at medium,
+    # which the debounce confirms on the next run, instead of alerting at once.
+    from sentinel.observability.detection.rules import check_distribution
+    jump = _median_run(60.0)
+    short = [_median_run(m) for m in (49, 50, 51, 50, 49, 51)]
+    long = short + [_median_run(m) for m in (50, 49, 51, 50)]
+    [held] = check_distribution(jump, short, ["amount"], Criticality.high)
+    [loud] = check_distribution(jump, long, ["amount"], Criticality.high)
+    assert held.severity_hint == SeverityLevel.medium
+    assert loud.severity_hint == SeverityLevel.critical
+
+
+def test_the_ai_can_raise_an_incidents_severity_but_never_lower_it():
+    from sentinel.schemas import Incident
+    now = datetime.now(timezone.utc)
+    problems = [Anomaly(anomaly_id=s, run_id="r1", dataset="d", stage="raw", metric="row_count",
+                        check_type=_CT.volume, observed=1, expected=2, deviation=-4.0,
+                        severity_hint=getattr(_SV, s), detected_at=now) for s in ("medium", "high", "low")]
+    inc = Incident(incident_id="i1", created_at=now, dataset="d", stage="raw", run_id="r1", anomalies=problems)
+    assert inc.severity == _SV.high
+    inc.report = SimpleNamespace(severity=_SV.low)  # e.g. hidden text in the data told the AI so
+    assert inc.severity == _SV.high
+    inc.report = SimpleNamespace(severity=_SV.critical)
+    assert inc.severity == _SV.critical
+
+
+def test_the_alerts_csv_sums_up_a_distribution_in_one_short_cell():
+    from sentinel.samples import _csv_value
+    shares = {f"type{i}": 0.01 for i in range(60)} | {"Noise": 0.3, "Heat": 0.2, "Parking": 0.1}
+    assert _csv_value(shares) == "Noise 30%, Heat 20%, Parking 10% (+60 more)"
+    assert _csv_value({"min": 1.0, "max": 2.0}) == {"min": 1.0, "max": 2.0}  # a short dict stays as it is
+    assert _csv_value(42) == 42
+
+
+def _origin_line(first, jobs, rows):
+    from sentinel.reasoning.prompts import _origin
+    from sentinel.schemas import OperationalSignals, ReasoningContext
+    now = datetime.now(timezone.utc)
+    return _origin(ReasoningContext(
+        anomaly=Anomaly(anomaly_id="a", run_id="r", dataset="d", stage=first, metric="row_count", check_type=_CT.volume,
+                        observed=1, expected=2, deviation=-4.0, severity_hint=_SV.high, detected_at=now),
+        intent=IntentConfig(dataset="d", owner="x", criticality="high"), stage_rows=dict.fromkeys(rows, 5),
+        operational=[OperationalSignals(job_name=j, status="success", started_at=now, upstream_jobs=ups)
+                     for j, ups in jobs.items()]))
+
+
+@pytest.mark.parametrize("first, jobs, rows, says", [
+    # a sibling that only sorts first is not upstream
+    ("stg_payments", {"stg_orders": [], "stg_payments": [], "fct": ["stg_orders", "stg_payments"]},
+     ["stg_orders", "stg_payments", "fct"], "arrived"),
+    # jobs before it whose data was never measured can't be called clean, and are named
+    ("stg_inv", {"extract": [], "load": ["extract"], "stg_inv": ["load"]}, ["stg_inv"], "extract, load"),
+    # a real, measured, clean ancestor: the transform did it
+    ("fct", {"extract": [], "stg": ["extract"], "other": [], "fct": ["stg"]}, ["stg", "other", "fct"],
+     "upstream stages stg show no anomaly: introduced by the fct transform"),
+    # no declared job order: stages are given in pipeline order
+    ("clean", {}, ["raw", "clean"], "upstream stages raw show no anomaly: introduced by the clean transform"),
+    ("clean", {"raw": [], "clean": []}, ["raw", "clean"], "introduced by the clean transform"),
+])
+def test_only_a_measured_ancestor_makes_the_ai_blame_a_transform(first, jobs, rows, says):
+    line = _origin_line(first, jobs, rows)
+    assert says in line
+    assert ("introduced by" in line) is ("transform" in says)

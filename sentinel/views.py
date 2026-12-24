@@ -17,19 +17,19 @@ from sentinel.config import config
 from sentinel.governance.approval import snooze_expired
 from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract
-from sentinel.observability.detection.engine import max_severity
 from sentinel.observability.detection.rules import _Z_THRESHOLD, baseline_fetch_n, same_day_kind
 from sentinel.observability.detection.statistical import _ABS_SIGMA_FLOOR, _REL_SIGMA_FLOOR
 from sentinel.observability.store import to_utc
 from sentinel.schemas import Anomaly, Incident, IncidentStatus, RunMetrics
 
 NEEDS_ATTENTION = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.report_invalid}
-CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected,
-          IncidentStatus.acknowledged_manual}
+CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected}
+# Fixed (by Sentinel or by hand) and waiting on clean runs before Sentinel closes it.
+CONFIRMING = {IncidentStatus.acted, IncidentStatus.acknowledged_manual}
 SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 REPORT_WAIT = timedelta(minutes=5)  # no report this long after detection, with a provider set: it failed
 
-# Pipeline lineage of the PaySim demo (stage order + display labels) for the flow graph.
+# Pipeline lineage of the PaySim demo, and the short names the dashboard's flow graph has room for.
 STAGE_ORDER = ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
 STAGE_LABELS = {
     "raw_transactions": "raw",
@@ -48,7 +48,7 @@ def needs_attention(i: Incident) -> bool:
 
 
 def severity(i: Incident) -> str:
-    return (i.report.severity if i.report else max_severity(i.anomalies)).value
+    return i.severity.value
 
 
 def headline(inc: Incident) -> str:
@@ -115,8 +115,11 @@ def actor_name(actor: str, payload: Any) -> str:
 
 def timeline(audit_rows_for_incident: list) -> List[Dict[str, Any]]:
     """``(entry_id, ts, incident_id, event, actor, detail)`` rows, newest first → oldest first."""
-    return [{"at": ts, "event": event, "by": actor_name(actor, audit_payload(detail))}
+    rows = [(ts, event, actor, audit_payload(detail))
             for _, ts, _, event, actor, detail in reversed(audit_rows_for_incident)]
+    return [{"at": ts, "event": event, "by": actor_name(actor, payload),
+             **({"note": payload["note"]} if isinstance(payload, dict) and payload.get("note") else {})}
+            for ts, event, actor, payload in rows]
 
 
 # ── metric series (the anomaly chart) ───────────────────────────────────────
@@ -275,7 +278,7 @@ def flow(store, run_id: str, dataset: str) -> Dict[str, Any]:
             status, badges = "data_error", data_badges
         else:  # had issues that are all handled, or none
             status, badges = "healthy", ["resolved"] if stage_incs else []
-        states.append({"id": stage, "label": STAGE_LABELS.get(stage, stage), "status": status,
+        states.append({"id": stage, "label": stage, "status": status,
                        "badges": sorted(set(badges))[:3], "correlated_from": None})
     # Correlation: link the operational-error stage to downstream data errors.
     op_idx = next((i for i, s in enumerate(states) if s["status"] == "pipeline_error"), None)

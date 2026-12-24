@@ -46,7 +46,7 @@ const features = [
   },
   {
     title: "Fits the stack you run",
-    text: "A pip package for Python 3.11 and 3.12, with adapters for dbt and Airflow 3. Results go in a DuckDB file or in Postgres.",
+    text: "A pip package for Python 3.11 or newer, with adapters for dbt and Airflow 3. Results go in a DuckDB file or in Postgres.",
     link: { href: "integrations/", text: "Integrations" },
   },
 ];
@@ -75,7 +75,7 @@ const alerts = [
         <pre id="hero-pip" tabindex="0"><code>{pipInstall()}</code></pre>
         <CopyButton target="hero-pip" label="Copy" />
       </div>
-      <p class="source">Not on PyPI yet: this installs v0.1 from GitHub.</p>
+      <p class="source">Needs Python 3.11 or newer.</p>
       <div class="actions">
         <a class="button primary" href={`${base}docs/quick-start/`}>Get started</a>
         <a class="button" href={`${base}examples/nyc-311-ida/`}>See it on NYC 311 data</a>
@@ -155,7 +155,7 @@ const alerts = [
     <ol class="steps">
       <li>
         <h3>Install it</h3>
-        <p>Python 3.11 or 3.12. The <code>all</code> extra adds the dashboard, Claude reports and incident memory.</p>
+        <p>Python 3.11 or newer. The <code>all</code> extra adds the web app, the dashboard, Claude reports and incident memory.</p>
         <CodeBlock id="step-install" code={pipInstall("all")} label="Shell" />
       </li>
       <li>

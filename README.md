@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/Lokeshloki1219/sentinel-data-observability/actions/workflows/tests.yml/badge.svg)](https://github.com/Lokeshloki1219/sentinel-data-observability/actions/workflows/tests.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![python: 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
+[![python: 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 
 **An LLM-powered agentic data-pipeline observability system.**
 
@@ -88,7 +88,7 @@ flowchart LR
 ## Quick start
 
 ```bash
-# 1. Create the environment and install (Python 3.11 or 3.12)
+# 1. Create the environment and install (Python 3.11 or newer)
 python -m venv .venv
 .venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"     # add ",viz" to regenerate the charts
@@ -108,12 +108,6 @@ Install it into your own project, then try it on a public sample (needs internet
 ```bash
 pip install "sentinel-observability[all]"
 sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
-```
-
-Until v0.1 is on PyPI, install the current `main` from this repository:
-
-```bash
-pip install "sentinel-observability[all] @ git+https://github.com/Lokeshloki1219/sentinel-data-observability"
 ```
 
 ### Use Sentinel in your own pipeline
@@ -286,7 +280,7 @@ primitives (schema hash, z-score, PSI, severity mapping, gate policy), and
 `tests/test_audit_fixes.py`: one regression test per audit finding (target allow-list,
 transaction rollback, audit-chain tampering, auto-resolution, scoped suppression, one
 incident per run, baseline exclusion, reporter failure modes, Slack escaping). CI runs
-`ruff check .` and `pytest` on Python 3.11 and 3.12.
+`ruff check .` and `pytest` on Python 3.11 to 3.14.
 
 ## Dataset
 
@@ -366,5 +360,6 @@ Known limits:
 ## Docs
 
 - [Full docs](https://lokeshloki1219.github.io/sentinel-data-observability/docs/): guides, concepts, settings, commands, security, limitations
+- [Try it on your pipeline](https://lokeshloki1219.github.io/sentinel-data-observability/docs/try-on-your-pipeline/): a one-week trial on one dataset, then a [trial report](https://github.com/Lokeshloki1219/sentinel-data-observability/issues/new?template=trial-report.yml)
 - [docs/architecture.md](docs/architecture.md) — Mermaid diagrams (six layers + operating loop)
 - [docs/writeup.md](docs/writeup.md) — design rationale, evaluation results, documented failure cases, trade-offs

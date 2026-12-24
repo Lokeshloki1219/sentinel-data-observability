@@ -106,6 +106,9 @@ def _severity_from_deviation(
 
 
 _Z_THRESHOLD = 3.0
+# Below this many earlier runs a median z-score is shaky (2.5% of clean runs reach 3σ at 5 runs,
+# 0.5% at 30), so median drift is held at medium: the debounce then needs a second run.
+_SHORT_BASELINE = 10
 _PSI_THRESHOLD = 0.20
 
 
@@ -389,6 +392,8 @@ def check_distribution(
             continue
 
         severity = _severity_from_deviation(z / _Z_THRESHOLD, criticality)
+        if len(hist_medians) < _SHORT_BASELINE and severity in (SeverityLevel.high, SeverityLevel.critical):
+            severity = SeverityLevel.medium
         anomalies.append(
             _make_anomaly(
                 run_id=metrics.run_id,

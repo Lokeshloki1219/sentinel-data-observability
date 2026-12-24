@@ -65,11 +65,35 @@ describe("Incident page", () => {
     expect(slot.nextElementSibling).toBe(pane().querySelector(".chart-block"));
   });
 
+  it("reads in the order an on-call person needs: cause, decision, evidence, checks, timeline", async () => {
+    renderAt(detail({ report: { ...REPORT, differential: [{ cause: "A filter drops rows", likelihood: "medium", signal: "raw kept its count", fix: "" }] } }));
+    await screen.findByRole("heading", { name: "Likely cause" });
+    const heads = [...pane().querySelectorAll("h2")].map((h) => h.textContent);
+    expect(heads.slice(0, 5)).toEqual(["Likely cause", "Decision", "Evidence", "What to check", "Timeline"]);
+  });
+
   it("shows the cause, confidence and evidence when the report is present", async () => {
     renderAt(detail());
     expect(await screen.findByText("The upstream export dropped a partition.")).toBeInTheDocument();
     expect(screen.getByText(/82%/)).toBeInTheDocument();
     expect(screen.getByText("row_count fell 80%")).toBeInTheDocument();
+  });
+
+  it("shows the kind of cause, the possible causes and why the action is suggested", async () => {
+    renderAt(detail({ report: { ...REPORT,
+      differential: [{ cause: "A filter in the transform drops rows", likelihood: "medium", signal: "raw kept its count", fix: "Fix the filter" }],
+      suggested_action: { type: "rerun_job", target: "load", rationale: "The export finished late" } } }));
+    expect(await screen.findByText("Data source")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What to check" })).toBeInTheDocument();
+    expect(screen.getByText("A filter in the transform drops rows")).toBeInTheDocument();
+    expect(screen.getByText(/raw kept its count/)).toBeInTheDocument();
+    expect(screen.getByText(/Fix the filter/)).toBeInTheDocument();
+    expect(screen.getByText(/The export finished late/)).toBeInTheDocument();
+  });
+
+  it("shows the note written with a fix by hand in the timeline", async () => {
+    renderAt(detail({ timeline: [{ at: "2026-12-04T07:00:00+00:00", event: "resolution_recorded", by: "ann", note: "Patching the export job" }] }));
+    expect(await screen.findByText(/Patching the export job/)).toBeInTheDocument();
   });
 
   it.each([
@@ -159,7 +183,7 @@ describe("Incident page", () => {
 
   it("charts the anomaly's metric", async () => {
     renderAt(detail());
-    expect(await screen.findByRole("img", { name: /row_count/ })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: /Row count/ })).toBeInTheDocument();
   });
 
   it("says Open, came back for an expired snooze", async () => {

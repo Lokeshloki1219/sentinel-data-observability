@@ -329,3 +329,13 @@ def test_probes_are_left_out_of_run_lists_and_history():
     store.record_run("p1", "d", DAY_END, probe=True)
     store.record_run("r1", "d", DAY_END)
     assert store.list_runs("d") == ["r1"] and store.list_runs("other") == []
+
+
+def test_an_airflow_without_the_v3_login_says_airflow_3_is_needed():
+    class _Airflow2(_Http):
+        def post(self, url, json, timeout):
+            return SimpleNamespace(status_code=404, raise_for_status=lambda: (_ for _ in ()).throw(Exception("404")))
+
+    c = AirflowClient("http://af:8080", "u", "p", session=_Airflow2())
+    with pytest.raises(RuntimeError, match="Airflow 3"):
+        c.task_instances("nyc311", "run1")

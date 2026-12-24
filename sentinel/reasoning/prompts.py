@@ -9,9 +9,11 @@ matching :class:`ReasoningOutput` — no preamble, no markdown.
 from __future__ import annotations
 
 import json
+from datetime import timedelta, timezone
 from typing import Any, Dict, List
+from zoneinfo import ZoneInfo
 
-from sentinel.schemas import ReasoningContext
+from sentinel.schemas import JobStatus, ReasoningContext
 
 # ── System Prompt ──────────────────────────────────────────────────────────
 
@@ -84,6 +86,9 @@ LINEAGE — use `signal_digest.origin` to separate data_source from pipeline_log
 RULE: never default to "increase memory/resources/timeout/retries" unless the evidence shows
 GENUINE under-provisioning with stable input. Prefer the fix that removes the cause.
 
+DATES: `signal_digest.run_day` is the day the data covers, with its weekday. Quote it as given;
+never work out a date or weekday from a timestamp yourself.
+
 Output EXACTLY one JSON object — no preamble, no markdown fences, no trailing text:
 
 {
@@ -143,6 +148,8 @@ def _origin(ctx: ReasoningContext) -> str:
 
     Stage order comes from each job's declared ``upstream_jobs`` (lineage
     depth), not from storage order. Operational-only symptoms are ignored.
+    A transform is blamed only when a stage it reads from was measured and is clean: a sibling,
+    or a job whose data nobody measured (a fetch, dbt itself), says nothing about where it went wrong.
     """
     ups = {o.job_name: o.upstream_jobs for o in ctx.operational}
 
@@ -153,15 +160,30 @@ def _origin(ctx: ReasoningContext) -> str:
     order = sorted(ups, key=lambda j: (depth(j), j))
     data_stages = {x.stage for x in [ctx.anomaly, *ctx.related_anomalies]
                    if x.check_type.value != "operational"}
-    seen = [st for st in order if st in data_stages]
-    if not order or not seen:
+    linked = any(ups.values()) and any(st in data_stages for st in order)
+    if not linked:
+        order = list(ctx.stage_rows)  # no job order (plain observe_run): the run's stages, upstream first
+    first = next((st for st in order if st in data_stages), None)
+    if first is None:
         return ""
-    first = seen[0]
-    clean = order[:order.index(first)]
+    before = order[:order.index(first)]
+    if linked:
+        reads, todo = set(), list(ups[first])
+        while todo:
+            job = todo.pop()
+            if job not in reads:
+                reads.add(job)
+                todo += ups.get(job, [])
+        before = [st for st in before if st in reads]
+    clean = [st for st in before if st in ctx.stage_rows]
     if not clean:
-        return f"present from the first stage ({first}): the data arrived this way"
+        jobs = f"; the data of the jobs before it ({', '.join(before)}) was not measured" if before else ""
+        return f"present from the first stage ({first}): the data arrived this way{jobs}"
+    # Said only here: as a rule in the system prompt it also stopped re-runs of jobs that failed.
+    again = "" if any(o.status != JobStatus.success for o in ctx.operational) else (
+        "; no job failed, so a re-run would repeat it")
     return (f"first appears at {first}; upstream stages {', '.join(clean)} show no anomaly: "
-            f"introduced by the {first} transform")
+            f"introduced by the {first} transform{again}")
 
 
 def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
@@ -189,6 +211,8 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
     origin = _origin(ctx)
     if origin:
         digest["origin"] = origin
+    if ctx.stage_rows:
+        digest["rows_by_stage"] = " → ".join(f"{st}={n}" for st, n in ctx.stage_rows.items())
 
     # Volume vs baseline (is the INPUT stable? — key to OOM/timeout diagnosis)
     cur = next((m for m in ctx.recent_metrics if m.run_id == a.run_id), None)
@@ -202,6 +226,10 @@ def _signal_digest(ctx: ReasoningContext) -> Dict[str, Any]:
         digest["freshness"] = f"{fresh} vs SLA {ctx.intent.freshness_sla_minutes}min"
         prev = hist[0] if hist else None
         digest["schema_changed_vs_prev"] = bool(prev and prev.schema_hash != cur.schema_hash)
+        # The run ends at the midnight after its data's day; in the contract's time zone when it has one.
+        tz = ZoneInfo(ctx.intent.weekend_baseline_tz) if ctx.intent.weekend_baseline_tz else timezone.utc
+        ts = cur.ts_run if cur.ts_run.tzinfo else cur.ts_run.replace(tzinfo=timezone.utc)
+        digest["run_day"] = (ts.astimezone(tz) - timedelta(seconds=1)).strftime("%Y-%m-%d (%A)")
 
     # Operational signal for the affected stage
     op = next((o for o in ctx.operational if o.job_name == a.stage), None)

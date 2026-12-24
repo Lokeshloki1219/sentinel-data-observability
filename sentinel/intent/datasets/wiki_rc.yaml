@@ -19,7 +19,7 @@ accepted_null_pct:
   event_time: 0.0
   type: 0.0
 
-# Per 60 s window.
+# Per 60 s window; `sentinel try wiki_rc --window` scales it to the window's length.
 expected_volume:
   min_rows: 500
   max_rows: 20000

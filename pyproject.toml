@@ -1,10 +1,10 @@
 [project]
 name = "sentinel-observability"  # not "sentinel": that name on PyPI belongs to another project
-version = "0.1.0"
+version = "0.1.3"
 description = "Watches your data pipeline runs, explains what broke, and offers safe fixes"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11"
 # The core runs the whole loop (metrics, detection, incidents, actions, audit) with rules only.
 dependencies = [
     "pydantic>=2.7,<3",
@@ -19,7 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Incident memory (Chroma's default all-MiniLM-L6-v2 embedder runs on ONNX Runtime).
-memory = ["chromadb>=1.0,<2"]
+memory = ["chromadb>=1.0,<2", "tokenizers<1"]  # tokenizers 1.0 dropped enable_truncation, which Chroma's embedder calls
 # LLM incident reports with Claude.
 llm = ["anthropic>=2.3,<3"]  # API version 2026-10-21; Airflow 3.4 pins 2.3.0
 # The Streamlit dashboard; it reads incident memory too.
@@ -46,7 +46,7 @@ web = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",
 ]
-all = ["sentinel-observability[memory,llm,dashboard,postgres]"]
+all = ["sentinel-observability[memory,llm,dashboard,postgres,web]"]
 dev = [
     "sentinel-observability[all,snowflake,bigquery,web]",  # CI then shows they install beside chromadb
     "pytest>=8.2,<9",
@@ -68,6 +68,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["sentinel"]  # evaluation/, scripts/ and tests/ stay in the repository
 artifacts = ["sentinel/web/static/**"]  # built by `npm run build` in web/, gitignored, so listed here
+
+[tool.hatch.build.targets.sdist]
+# pip builds the wheel from the sdist, so it must carry the built screens too
+include = ["sentinel", "README.md", "LICENSE"]
+artifacts = ["sentinel/web/static/**"]
 
 [tool.ruff]
 line-length = 120

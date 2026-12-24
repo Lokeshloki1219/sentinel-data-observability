@@ -11,6 +11,7 @@ export type { Option };
 export type Terms = { clean_runs: number; snooze_hours: number; mute_days: number; mute_margin: number };
 export type Decidable = {
   incident_id: string; dataset: string; stage: string; status: string; decidable: boolean; can_undo: boolean;
+  decisions: number; executed_action: { type: string; target: string } | null;
   options: Option[]; terms: Terms; timeline: unknown[]; probe?: boolean; snoozed_until: string | null;
   anomalies: { metric: string; check_type?: string }[];
 };
@@ -19,11 +20,13 @@ const VERB: Record<string, [string, string]> = {
   rerun_job: ["Rerun", "Reran"], quarantine_batch: ["Quarantine", "Quarantined"], backfill: ["Backfill", "Backfilled"],
 };
 const keyOf = (o: Option) => `${o.action}|${o.target}`;
-function what(o: Option, tense: 0 | 1) {
+function what(o: Pick<Option, "action" | "target" | "preview">, tense: 0 | 1) {
   const verb = VERB[o.action]?.[tense] ?? o.action.replace(/_/g, " ");
   const n = o.preview?.rows_affected;
   if (n === null || n === undefined) return `${verb} ${o.target}`;
-  return `${verb} ${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"} in ${o.target}`;
+  const later = o.preview?.later_stages ?? [];  // the count includes the stages after the target
+  const also = later.length === 0 ? "" : later.length === 1 ? ` and ${later[0]}` : ` and ${later.length} later stages`;
+  return `${verb} ${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"} in ${o.target}${also}`;
 }
 const CHOICES: [Choice, string][] = [
   ["not_a_problem", "Not a problem"], ["wrong_diagnosis", "Wrong diagnosis"], ["will_fix_manually", "Fix by hand"], ["snooze", "Snooze"],
@@ -40,6 +43,11 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   const seen = useRef(changes);
   const mounted = useRef(true);
   const { terms } = incident;
+  const closes = `Sentinel closes the incident after ${terms.clean_runs} clean runs.`;
+  // a decision goes out with what the page showed when it was started: the status, and how many decisions
+  // there were, since the status alone reads the same again once someone approved and undid
+  const decisions = useRef(0);
+  const madeOn = () => { decisions.current = incident.decisions; return incident.status; };
 
   const usable = incident.options.filter((o) => !o.refused);
   const option = m.fix; // the snapshot taken when it was chosen: never re-read from a later poll
@@ -81,15 +89,17 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   async function undo() {
     if (inflight.current) return;
     inflight.current = true;
-    dispatch({ type: "undo", expected: incident.status });
-    await post("undo", `/api/incidents/${encodeURIComponent(incident.incident_id)}`, incident.status);
+    const status = madeOn();
+    dispatch({ type: "undo", expected: status });
+    await post("undo", `/api/incidents/${encodeURIComponent(incident.incident_id)}`, status);
   }
 
   async function post(running: NonNullable<typeof m.running>, base: string, expected_status = m.expected) {
+    const based_on = { expected_status, expected_decisions: decisions.current };
     const [path, body]: [string, object] =
-      running === "approve" ? ["approve", { action: option!.action, target: option!.target, typed: m.typed, modified: !option!.suggested, expected_status }]
-      : running === "undo" || running === "snooze" ? [running, { expected_status }]
-      : ["reject", running === "will_fix_manually" ? { reason: running, note: m.note, expected_status } : { reason: running, expected_status }];
+      running === "approve" ? ["approve", { action: option!.action, target: option!.target, typed: m.typed, modified: !option!.suggested, ...based_on }]
+      : running === "undo" || running === "snooze" ? [running, based_on]
+      : ["reject", running === "will_fix_manually" ? { reason: running, note: m.note, ...based_on } : { reason: running, ...based_on }];
     let r: { status: string; result?: { success?: boolean } };
     try {
       r = await api<typeof r>(`${base}/${path}`, { method: "POST", body });
@@ -107,7 +117,6 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
         : "Your approval was saved, but the fix did not finish. Reload the incident to see where it stands." });
       return;
     }
-    const closes = `Sentinel closes the incident after ${terms.clean_runs} clean runs.`;
     const message =
       running === "approve" ? `${what(option!, 1)}. ${r.status === "resolved" ? "The incident is closed." : r.status === "acted" ? closes : ""}`.trim()
       : running === "undo" ? "Undone. The incident is waiting for a decision again."
@@ -115,6 +124,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
       : running === "not_a_problem" ? (muted.length ? `Marked not a problem. Muted for ${terms.mute_days} days.` : "Marked not a problem.")
       : running === "wrong_diagnosis" ? "Marked the diagnosis wrong. The incident stays open for another decision."
       : `Marked as fixed by hand. ${closes}`;
+    release(); // decided: let the page fetch itself now, before the list it also asks for
     onChanged();
     dispatch({ type: "succeeded", message });
   }
@@ -134,6 +144,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   const locked = executing || (m.phase === "failed" && m.final); // only Reload is left after a final failure
   const controls = incident.decidable || (m.phase !== "idle" && m.phase !== "done");
   const canUndo = incident.status === "acted" && incident.can_undo;
+  const ran = m.phase === "idle" && incident.status === "acted" ? incident.executed_action : null; // e.g. the page was reloaded
   const p = option?.preview;
   const doneText = m.did === "snooze" && incident.status === "snoozed" && incident.snoozed_until
     ? `Snoozed until ${formatTime(incident.snoozed_until).text}.` : m.message; // the server's time, once refetched
@@ -155,6 +166,12 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
           {m.phase === "failed" && m.final && <button type="button" className="button" onClick={reload}>Reload</button>}
         </div>
       )}
+      {ran && (
+        <div className="decide-result">
+          <p>{`${what({ action: ran.type, target: ran.target }, 1)}. ${closes}`}</p>
+          {canUndo && <button type="button" className="button" onClick={undo}>Undo</button>}
+        </div>
+      )}
       {executing && (
         <p className="hint" role="status">
           {m.running === "undo" ? "Undoing…" : m.running === "approve" ? "Applying the fix…" : "Recording your decision…"}
@@ -164,29 +181,38 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
       {controls && (
         <>
           {usable.length === 0 && <p>No fix can be approved here. You can still reject or snooze.</p>}
-          {usable.length > 0 && (
+          {usable.length > 1 && (
             <div className="decide-fix">
               <div className="field">
                 <label htmlFor="decide-fix">Fix</label>
                 <select id="decide-fix" className="input" value={shown ? keyOf(shown) : ""} disabled={locked}
                   onChange={(e) => {
                     const o = usable.find((x) => keyOf(x) === e.target.value);
-                    if (o) dispatch({ type: "choose", fix: o, expected: incident.status });
+                    if (o) dispatch({ type: "choose", fix: o, expected: madeOn() });
                   }}>
                   {usable.map((o) => <option key={keyOf(o)} value={keyOf(o)}>{what(o, 0)}{o.suggested ? " (suggested)" : ""}</option>)}
                 </select>
               </div>
               {!option && shown && (
                 <button type="button" className="button button-primary" disabled={locked}
-                  onClick={() => dispatch({ type: "choose", fix: shown, expected: incident.status })}>
+                  onClick={() => dispatch({ type: "choose", fix: shown, expected: madeOn() })}>
                   Preview fix
                 </button>
               )}
             </div>
           )}
-          {incident.options.filter((o) => o.refused).map((o) => (
-            <p key={keyOf(o)} className="hint">{`Not offered here: ${what(o, 0)}. `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
-          ))}
+          <div className="decide-other" role="group" aria-label={usable.length === 1 ? "Choices" : "Other choices"}>
+            {usable.length === 1 && !option && (
+              <button type="button" className={m.pending ? "button" : "button button-primary"} disabled={locked}
+                onClick={() => dispatch({ type: "choose", fix: usable[0], expected: madeOn() })}>
+                {`Preview: ${what(usable[0], 0)}`}
+              </button>
+            )}
+            {CHOICES.map(([c, label]) => (
+              <button key={c} type="button" className="button" aria-pressed={m.pending === c} disabled={locked}
+                onClick={() => dispatch({ type: "pick", choice: c, expected: madeOn() })}>{label}</button>
+            ))}
+          </div>
           {option && p && (
             <div className="decide-preview">
               <p>{p.description} {p.estimated_effect}</p>
@@ -236,15 +262,9 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
               </div>
             </div>
           )}
-          <div className="decide-other" role="group" aria-label="Other choices">
-            {CHOICES.map(([c, label]) => (
-              <span key={c} className="decide-choice" data-choice={c}>
-                {c === "not_a_problem" && <span className="hint">Or reject:</span>}
-                <button type="button" className={c === "will_fix_manually" ? "link-button" : "button"} aria-pressed={m.pending === c} disabled={locked}
-                  onClick={() => dispatch({ type: "pick", choice: c, expected: incident.status })}>{label}</button>
-              </span>
-            ))}
-          </div>
+          {incident.options.filter((o) => o.refused).map((o) => (
+            <p key={keyOf(o)} className="hint">{`Not offered here: ${what(o, 0)}. `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
+          ))}
         </>
       )}
     </section>

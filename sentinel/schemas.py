@@ -374,6 +374,8 @@ class ReasoningContext(BaseModel):
     related_anomalies: List[Anomaly] = Field(default_factory=list)
     # Prior runs' signals for the affected stages (duration/retry baseline).
     operational_history: List[OperationalSignals] = Field(default_factory=list)
+    # This run's row count at every stage, upstream first (where a problem starts, without job order).
+    stage_rows: Dict[str, int] = Field(default_factory=dict)
 
 
 # ── 7.6  ReasoningOutput ─────────────────────────────────────────────────
@@ -430,6 +432,13 @@ class Incident(BaseModel):
     embedding_id: Optional[str] = None
     snoozed_until: Optional[datetime] = None  # wall clock; re-surfaces after this
     executed_action: Optional[SuggestedAction] = None  # what was actually run (for undo)
+
+    @property
+    def severity(self) -> SeverityLevel:
+        """The worst ``severity_hint`` of its problems, or the AI report's severity if that is higher:
+        the AI reads values from the data, so it may raise an alert but never silence one."""
+        found = [a.severity_hint for a in self.anomalies] + ([self.report.severity] if self.report else [])
+        return max(found, key=list(SeverityLevel).index, default=SeverityLevel.low)
 
 
 # ── 7.8  ActionDefinition ────────────────────────────────────────────────

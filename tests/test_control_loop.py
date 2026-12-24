@@ -273,3 +273,92 @@ def test_decision_on_copy_read_before_report_keeps_report(any_store):
     process_resolution(Resolution(incident_id=copy.incident_id, decision=DecisionType.snoozed), copy, store, None)
     stored = store.get_incident(copy.incident_id)
     assert stored.status == IncidentStatus.snoozed and stored.report is not None
+
+
+def test_a_different_schema_break_opens_its_own_incident():
+    # A second, different schema change on the next run is a new problem: it must not be filed
+    # silently under the open incident of the first one. The same broken schema still attaches.
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+
+    store = SentinelStore(":memory:")
+    intent = IntentConfig(dataset="orders", owner="x", criticality="medium")
+    day = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    clean = pd.DataFrame({"id": range(20), "v": [1.0] * 20, "w": [2.0] * 20})
+
+    def run(i, df):
+        return observe_run(store, intent, period_end=day + timedelta(days=i), stages={"raw": df})
+
+    assert run(0, clean) == [] and run(1, clean) == []
+    [dropped] = run(2, clean.drop(columns="w"))
+    [added] = run(3, clean.assign(x=1))  # a different schema from the one the open incident saw
+    assert "schema_hash" in [a.metric for a in dropped.anomalies]
+    assert "schema_hash" in [a.metric for a in added.anomalies]
+    assert run(4, clean.assign(x=1)) == []  # the same break again attaches to its incident
+
+
+def test_the_ai_sees_every_stage_of_the_run_and_its_day():
+    # A break at the second stage: without the clean first stage (and no Airflow/dbt job order) the AI
+    # took a transform bug for bad source data. The period end is the midnight after the data's day.
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, observe_run
+    from sentinel.reasoning.prompts import build_user_message
+
+    store = SentinelStore(":memory:")
+    intent = IntentConfig(dataset="orders", owner="x", criticality="medium")
+    day = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    clean = pd.DataFrame({"id": range(20), "v": [1.0] * 20, "w": [2.0] * 20})
+
+    def run(i, typed):
+        return observe_run(store, intent, period_end=day + timedelta(days=i), stages={"raw": clean, "typed": typed})
+
+    assert run(0, clean) == [] and run(1, clean) == []
+    [inc] = run(2, clean.drop(columns="w"))
+    digest = _json.loads(build_user_message(inc.context_used))["signal_digest"]
+    assert digest["rows_by_stage"] == "raw=20 → typed=20"
+    assert digest["origin"].startswith("first appears at typed; upstream stages raw show no anomaly")
+    assert digest["run_day"] == "2026-12-02 (Wednesday)"
+
+
+@pytest.mark.parametrize("status, told", [(None, True), ("success", True), ("failed", False)])
+def test_the_ai_is_told_a_rerun_repeats_a_transform_bug_unless_a_job_failed(status, told):
+    # Told in the system prompt instead, the AI stopped suggesting a re-run for failed jobs too.
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from sentinel import IntentConfig, OperationalSignals, observe_run
+    from sentinel.reasoning.prompts import build_user_message
+
+    store = SentinelStore(":memory:")
+    intent = IntentConfig(dataset="orders", owner="x", criticality="medium")
+    day = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    clean = pd.DataFrame({"id": range(20), "w": [2.0] * 20})
+    for i, typed in enumerate((clean, clean, clean.drop(columns="w"))):
+        end = day + timedelta(days=i)
+        jobs = status and [OperationalSignals(job_name="raw", status="success", started_at=end),
+                           OperationalSignals(job_name="typed", status=status if i == 2 else "success",
+                                              started_at=end, upstream_jobs=["raw"])]
+        incidents = observe_run(store, intent, period_end=end, stages={"raw": clean, "typed": typed}, signals=jobs)
+    origins = [_json.loads(build_user_message(i.context_used))["signal_digest"].get("origin", "") for i in incidents]
+    assert any("introduced by the typed transform" in o for o in origins)
+    assert any("a re-run would repeat it" in o for o in origins) is told
+
+
+def test_a_stage_that_is_not_a_pandas_table_gets_a_clear_error():
+    from datetime import datetime, timezone
+
+    from sentinel import IntentConfig, observe_run
+
+    store = SentinelStore(":memory:")
+    intent = IntentConfig(dataset="orders", owner="x", criticality="medium")
+    with pytest.raises(TypeError, match=r"stage 'raw' must be a pandas DataFrame \(got list\)"):
+        observe_run(store, intent, period_end=datetime(2026, 12, 1, tzinfo=timezone.utc), stages={"raw": [1, 2]})
