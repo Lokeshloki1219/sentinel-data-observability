@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from sentinel.config import config
 from sentinel.reasoning.prompts import RETRY_INSTRUCTION, SYSTEM_PROMPT, build_user_message
-from sentinel.schemas import ActionType, ReasoningContext, ReasoningOutput
+from sentinel.schemas import ActionType, CausedBy, JobStatus, ReasoningContext, ReasoningOutput
 
 try:
     import anthropic
@@ -66,6 +66,20 @@ def _parse_response(raw_text: str) -> ReasoningOutput:
     return ReasoningOutput.model_validate(data)
 
 
+def _no_pointless_rerun(report: ReasoningOutput, ctx: ReasoningContext) -> ReasoningOutput:
+    """Running the same code on a code bug or a changed column gives the same result: fix it by hand first.
+    Checked here, not asked for in the prompt: there it also stopped good re-runs. A "code bug" in a job
+    that failed without saying why is only a guess, so that re-run stays."""
+    act = report.suggested_action
+    guess = any(o.status == JobStatus.failed and not o.error_message for o in ctx.operational)
+    if act.type == ActionType.rerun_job and (
+            report.caused_by == CausedBy.schema_change or report.caused_by == CausedBy.pipeline_logic and not guess):
+        act.type, act.target = ActionType.manual, ""
+        act.rationale = ("Sentinel turned the AI's re-run into a fix by hand, since the same code would give the "
+                         f"same result. {act.rationale}")
+    return report
+
+
 class Reporter:
     """LLM-backed incident report generator.
 
@@ -105,14 +119,14 @@ class Reporter:
 
         report = self._try_call(user_message)
         if report is not None:
-            return report, True
+            return _no_pointless_rerun(report, ctx), True
         if self.last_error:  # the API refused (bad key, quota): a stricter prompt won't change that
             return None, False
 
         logger.warning("First LLM attempt produced no valid report; retrying once.")
         report = self._try_call(user_message + RETRY_INSTRUCTION)
         if report is not None:
-            return report, True
+            return _no_pointless_rerun(report, ctx), True
 
         logger.error("LLM failed to produce valid ReasoningOutput after retry.")
         return None, False

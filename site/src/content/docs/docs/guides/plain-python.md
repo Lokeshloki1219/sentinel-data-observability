@@ -44,6 +44,8 @@ Then open `sentinel web` to see the incidents and approve or reject the suggeste
 
 `observe_run` keeps no copy of your rows unless you pass `keep_rows=True`, which quarantine needs.
 
+When a job fails, pass its error text as `OperationalSignals(..., status=JobStatus.failed, error_message=str(error))`. The AI report then works from the real reason. The text goes to [your AI provider](/sentinel-data-observability/docs/guides/ai-providers/#what-the-ai-gets).
+
 ## The pipeline map
 
 To draw your pipeline, the web app needs to know which job feeds which. Name them in `upstream_jobs`, and give a job the name of the stage it builds:

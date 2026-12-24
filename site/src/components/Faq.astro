@@ -14,7 +14,7 @@ const faqs = [
   },
   {
     q: "What does the LLM see?",
-    a: `The incident's symptoms (which checks failed, against which baseline) and the jobs' signals, such as duration, retries and exit codes. Its answer is treated as untrusted: an action may only name a pipeline stage, and anything else is replaced and logged.`,
+    a: `The incident's symptoms, column summaries, job results, your contract and similar past incidents. It never gets your tables' rows, but some single values can be in there, such as a column's most common values or a failed job's error text. The <a href="${base}docs/guides/ai-providers/#what-the-ai-gets">AI providers guide</a> has the list. Its answer is treated as untrusted: an action may only name a pipeline stage, and anything else is replaced and logged.`,
   },
   {
     q: "How is this different from dbt tests?",

@@ -349,7 +349,7 @@ def test_the_ai_is_told_a_rerun_repeats_a_transform_bug_unless_a_job_failed(stat
                                               started_at=end, upstream_jobs=["raw"])]
         incidents = observe_run(store, intent, period_end=end, stages={"raw": clean, "typed": typed}, signals=jobs)
     origins = [_json.loads(build_user_message(i.context_used))["signal_digest"].get("origin", "") for i in incidents]
-    assert any("introduced by the typed transform" in o for o in origins)
+    assert any("the columns changed at typed" in o for o in origins)
     assert any("a re-run would repeat it" in o for o in origins) is told
 
 

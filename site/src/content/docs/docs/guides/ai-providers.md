@@ -5,6 +5,17 @@ description: Use Claude, Gemini or any OpenAI-style API for incident reports.
 
 Sentinel asks an LLM to turn an incident's symptoms into a report. Claude is the default, and every published number comes from Claude.
 
+## What the AI gets
+
+The AI gets an incident's symptoms, column summaries (such as medians, empty shares and the most common values), job results, your contract and similar past incidents. It never gets your tables' rows, but some single values from them can be in what it gets:
+
+- the most common values of a watched text column
+- the lowest and highest value of a watched number column
+- a failed job's `error_message` (dbt's own message for a dbt model)
+- the message of a failed check
+
+An `error_message` is cut to 500 characters, and passwords written in the usual ways are hidden in it. Leave it out if your errors can hold secrets.
+
 ## Other LLM providers
 
 Any OpenAI-style API works through one adapter. Set three things in `.env` and run `pip install "sentinel-observability[openai]"`.
