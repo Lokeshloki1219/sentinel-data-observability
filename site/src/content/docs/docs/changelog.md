@@ -3,6 +3,20 @@ title: Changelog
 description: What changed in each Sentinel release.
 ---
 
+## Unreleased
+
+**Changes to know before you upgrade**
+
+- When an Airflow task fails, Sentinel reads why from the task's log, stores it with the run and sends it to your AI provider for the report. It can quote a value from your data. Passwords written in the usual ways are hidden in it, and it is cut to 500 characters. An Airflow user that can't read task logs keeps it out.
+- A job counts as slow only when it takes at least 5 seconds more than usual, and at least twice as long. Before, one extra second was enough, so warehouse steps of a second or two raised false alarms. Set `max_duration_seconds` to catch smaller slowdowns.
+
+**Fixes**
+
+- The web app asks for your name once, in one place. Before, a second box appeared when you decided, and the name had to be saved twice.
+- An incident says when Sentinel could not keep its rows, for example because a column was added.
+- The AI settings page says that a key alone writes no reports, and how to ask for them.
+- The Audit page says that the check can't tell if the newest entries were removed or rewritten.
+
 ## v0.1.4
 
 **Changes to know before you upgrade**

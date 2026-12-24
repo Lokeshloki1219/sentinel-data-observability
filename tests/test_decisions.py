@@ -242,6 +242,7 @@ def test_quarantine_is_refused_when_the_targets_own_rows_were_not_kept():
     assert not executor.execute(ActionType.quarantine_batch, "raw", inc.run_id)["success"]
     assert store.count_batch_rows("summary", inc.run_id) == 5
     assert check_approval(inc, ActionType.quarantine_batch, "summary", store=store, executor=executor)
+    assert store.run_stages(inc.run_id) == {"data": ["raw", "summary"], "signals": [], "kept": True, "lost": ["raw"]}
 
 
 def test_a_suggested_rerun_that_is_always_refused_does_not_wait_for_approval():

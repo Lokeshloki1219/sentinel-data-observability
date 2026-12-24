@@ -166,6 +166,10 @@ def test_detail_has_options_and_refusals(app_client, seeded, store_url):
     assert body["probe"] is False
     assert body["terms"] == {"clean_runs": 3, "snooze_hours": 24, "mute_days": 30, "mute_margin": 1.5}
     assert app_client.get("/api/incidents/nope").status_code == 404
+    assert body["rows_lost"] is False
+    with _Store(store_url) as store:
+        store.mark_rows_not_kept(inc.run_id, kept=True, lost=[inc.stage])
+    assert app_client.get(f"/api/incidents/{inc.incident_id}").json()["rows_lost"] is True
 
 
 def test_options_for_another_stage_of_the_run(app_client, seeded):

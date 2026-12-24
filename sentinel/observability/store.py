@@ -1226,16 +1226,18 @@ class SentinelStore:
         return self._fetchall(f"SELECT COUNT(*) FROM runs r WHERE COALESCE(r.dataset = ?, TRUE) AND {_ELIGIBLE}",
                               [dataset])[0][0]
 
-    def mark_rows_not_kept(self, run_id: str) -> None:
-        """*run_id* asked to keep rows but stored none: it claims no table and offers no quarantine."""
+    def mark_rows_not_kept(self, run_id: str, *, kept: bool = False, lost: Sequence[str] = ()) -> None:
+        """*run_id* asked to keep rows but couldn't in every stage: *lost* names the ones that didn't
+        fit. With none kept at all (*kept* false) it claims no table and offers no quarantine."""
         with self.transaction():
             stages = self.run_stages(run_id)
             if stages is not None:
                 self._execute("UPDATE runs SET stages = ? WHERE run_id = ?",
-                              [json.dumps({**stages, "kept": False}), run_id])
+                              [json.dumps({**stages, "kept": kept, **({"lost": list(lost)} if lost else {})}), run_id])
 
     def run_stages(self, run_id: str) -> Optional[Dict[str, Any]]:
-        """``{"data": [...], "signals": [...], "kept": bool}`` recorded for *run_id*, None if unknown."""
+        """``{"data": [...], "signals": [...], "kept": bool}`` recorded for *run_id*, None if unknown;
+        with ``"lost": [...]`` when it could not keep the rows of some stages."""
         rows = self._fetchall("SELECT stages FROM runs WHERE run_id = ?", [run_id])
         return json.loads(rows[0][0]) if rows and rows[0][0] else None
 

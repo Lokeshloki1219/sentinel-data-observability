@@ -73,7 +73,7 @@ export function Audit() {
           : <Mark kind="bad">{`Chain broken at entry ${v.broken_at}. Entries from there on cannot be trusted.`}</Mark>)}{" "}
         {v?.latest_hash && <span className="hint">{`Checked at ${clock(verified!.at)}.`}{v.unchained ? ` ${v.unchained} older entries were written before chaining began.` : ""}</span>}
       </p>
-      <p className="hint">A changed or deleted entry breaks the chain. Entries cut off the end do not, so keep the latest hash somewhere else.</p>
+      <p className="hint">A changed or deleted entry breaks the chain. The newest entries are the exception: this check can't tell if they were removed or rewritten, so keep the latest hash somewhere else.</p>
       <div className="page-head audit-tools">
         <div className="form-row">
           <div className="field">

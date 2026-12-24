@@ -147,7 +147,7 @@ describe("Incident page", () => {
 
   it.each([
     ["not_configured", /No AI provider is set up/],
-    ["failed", /could not write a report/],
+    ["failed", /No report was written/],
   ])("explains a %s report", async (state, text) => {
     renderAt(detail({ report: null, report_state: state }));
     expect(await screen.findByText(text)).toBeInTheDocument();
@@ -246,7 +246,7 @@ describe("Incident page", () => {
     await screen.findByText(/being written/);
     const before = fetches;
     current = detail({ report: null, report_state: "failed" });
-    expect(await screen.findByText(/could not write a report/)).toBeInTheDocument();
+    expect(await screen.findByText(/No report was written/)).toBeInTheDocument();
     expect(fetches).toBeGreaterThan(before);
   });
 

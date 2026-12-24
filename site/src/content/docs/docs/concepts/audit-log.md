@@ -11,6 +11,6 @@ Events include `anomaly_detected`, `incident_created`, `report_generated`, `gate
 
 ## What it detects
 
-The chain detects edits and deletions inside the log. It does not detect truncation of its tail. That needs an external anchor.
+The chain detects edits and deletions inside the log. It can't tell if the newest entries were removed, or rewritten with new hashes. To notice that, keep the latest hash somewhere else: the Audit page has a button to download it.
 
 `sentinel copy-store` checks the chain after it copies a store.

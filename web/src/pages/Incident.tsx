@@ -38,7 +38,7 @@ type Detail = {
   no_later_metric: string[];
   outcome: { resolved: boolean; resolved_at: string | null; time_to_resolution_minutes: number | null; resolution_method: string; fix_worked: boolean | null } | null;
   timeline: { at: string; event: string; by: string; note?: string; decision?: string; reason?: string }[];
-  decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; targets: string[]; terms: Terms; probe?: boolean;
+  rows_lost: boolean; decidable: boolean; decisions: number; can_undo: boolean; executed_action: { type: string; target: string } | null; options: Option[]; targets: string[]; terms: Terms; probe?: boolean;
 };
 
 const said = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
@@ -374,7 +374,7 @@ function Cause({ d }: { d: Detail }) {
         </>
       ) : d.report_state === "writing" ? <p>The report is being written. This page updates when it is ready.</p>
         : d.report_state === "not_configured" ? <p>No AI provider is set up, so no report is written. <Link to="/settings/ai">Set one up in AI settings</Link>.</p>
-        : <p>Sentinel could not write a report for this incident. You can still decide from the numbers.</p>}
+        : <p>No report was written for this incident. You can still decide from the numbers. If you never get reports, see <Link to="/settings/ai">AI settings</Link>.</p>}
     </section>
   );
 }
