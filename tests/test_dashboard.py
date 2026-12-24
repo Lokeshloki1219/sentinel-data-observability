@@ -149,3 +149,21 @@ def test_a_click_on_a_page_from_before_someone_elses_decision_changes_nothing(mo
     at.button(key=snooze).click().run()  # now drawn with ana's decision: bob's goes ahead
     with contextlib.closing(SentinelStore(path)) as store:
         assert [r.decided_by for r in store.get_resolutions("i1")] == ["ana", "bob"]
+
+
+def test_an_open_incident_older_than_the_newest_500_is_still_listed(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from sentinel.schemas import Incident
+    path = str(tmp_path / "s.duckdb")
+    store = SentinelStore(path)
+    store.record_run("r", "transactions", DAY_END)
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with store.transaction():
+        for n in range(501):
+            store.save_incident(Incident(incident_id=f"i{n}", created_at=t0 + timedelta(minutes=n),
+                                         dataset="transactions", stage="enriched", run_id="r",
+                                         status="resolved" if n else "open"))
+    store.close()
+    at = _render(path, monkeypatch, tmp_path)
+    assert any("Incidents (1)" in t.label for t in at.tabs)

@@ -310,7 +310,7 @@ def test_empty_first_batch_does_not_break_later_saves():
     store = SentinelStore(":memory:")
     store.save_batch("nyc311_raw", "empty", rs.nyc311_frame([]))  # e.g. a late- run or an offline minute
     store.save_batch("nyc311_raw", "real", rs.nyc311_frame(rows_311(date(2026, 12, 1), 3)))
-    assert len(store.get_batch("nyc311_raw", "real")) == 3
+    assert store.count_batch_rows("nyc311_raw", "real") == 3
 
 
 def test_quarantine_cascade_stays_inside_its_own_pipeline():
@@ -510,7 +510,7 @@ def test_a_run_that_stops_after_saving_a_stage_leaves_nothing_behind(monkeypatch
     def detect(metrics, *a, **k):
         if metrics.stage == "nyc311_typed":  # the raw stage is already saved by now
             saved.append((len(store.get_recent_metrics("nyc311", "nyc311_raw")),
-                          len(store.get_batch("nyc311_raw", "r1"))))
+                          store.count_batch_rows("nyc311_raw", "r1")))
             raise RuntimeError("stopped after the first stage was saved")
         return real(metrics, *a, **k)
     monkeypatch.setattr(orchestrator, "run_detection", detect)
@@ -518,7 +518,7 @@ def test_a_run_that_stops_after_saving_a_stage_leaves_nothing_behind(monkeypatch
         orchestrator.process_run(m, store, intent)
     assert saved == [(1, 50)]
     assert store.get_recent_metrics("nyc311", "nyc311_raw") == []  # rolled back: no partial baseline
-    assert len(store.get_batch("nyc311_raw", "r1")) == 0
+    assert store.count_batch_rows("nyc311_raw", "r1") == 0
 
 
 def test_one_failing_day_does_not_stop_the_rest_of_the_range(fake_311, monkeypatch):

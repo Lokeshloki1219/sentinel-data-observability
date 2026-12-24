@@ -319,11 +319,10 @@ def check_schema(
     metrics: RunMetrics,
     prev_metrics: Optional[RunMetrics],
 ) -> Optional[Anomaly]:
-    """Detect schema drift by comparing schema hashes.
+    """Detect schema drift against the previous run.
 
-    Returns an anomaly if the current schema hash differs from the
-    previous run's hash.  Always ``high`` severity because silent schema
-    changes can cascade unpredictably.
+    Returns an anomaly if a column was added, removed or retyped.  Always
+    ``high`` severity because silent schema changes can cascade unpredictably.
     """
     if prev_metrics is None:
         return None
@@ -334,9 +333,11 @@ def check_schema(
     prev_cols = {c.name for c in prev_metrics.schema_}
     added = sorted(current_cols - prev_cols)
     removed = sorted(prev_cols - current_cols)
-    prev_types = {c.name: c.dtype for c in prev_metrics.schema_}
+    prev_types = {c.name: c for c in prev_metrics.schema_}
     retyped = sorted(c.name for c in metrics.schema_
-                     if c.name in prev_types and prev_types[c.name] != c.dtype)
+                     if c.name in prev_types and c.retyped_from(prev_types[c.name]))
+    if not (added or removed or retyped):  # only empty values changed how pandas keeps a column
+        return None
 
     return _make_anomaly(
         run_id=metrics.run_id,
@@ -496,6 +497,9 @@ def check_validity(
     return anomalies
 
 
+NOT_EVALUATED = "rule could not be evaluated"
+
+
 def _contract_severity(deviation: float, intent: IntentConfig) -> SeverityLevel:
     # A broken client rule is never just "medium": floor at high.
     sev = _severity_from_deviation(1.0 + deviation, intent.criticality)
@@ -508,6 +512,8 @@ def _check_contract_rules(metrics: RunMetrics, intent: IntentConfig) -> List[Ano
     limits = {f"rule.{r.name}": (r.max_violation_pct, r.expr if not r.where else f"{r.expr}  WHERE {r.where}")
               for r in intent.row_rules}
     limits.update({f"accepted_values.{c}": (0.0, f"{c} in {v}") for c, v in intent.accepted_values.items()})
+    limits.update({f"validity.{c}": (0.0, f"{c} between {r.min} and {r.max}")
+                   for c, r in intent.expected_ranges.items()})
     for key, frac in metrics.rule_violations.items():
         if key not in limits:
             continue
@@ -515,8 +521,9 @@ def _check_contract_rules(metrics: RunMetrics, intent: IntentConfig) -> List[Ano
         if frac is None:  # the rule could not run: a blind spot is a finding
             out.append(_make_anomaly(
                 run_id=metrics.run_id, dataset=metrics.dataset, stage=metrics.stage, metric=key,
-                check_type=CheckType.validity, observed="rule could not be evaluated",
-                expected={"rule": text}, deviation=1.0, severity=SeverityLevel.high))
+                check_type=CheckType.validity, observed=NOT_EVALUATED, expected={"rule": text}, deviation=1.0,
+                # A raw stage may keep numbers as "$5" on purpose: show it when it lasts, don't page anyone.
+                severity=SeverityLevel.medium if key.startswith("validity.") else SeverityLevel.high))
             continue
         if frac <= allowed:
             continue

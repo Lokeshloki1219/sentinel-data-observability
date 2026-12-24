@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from sentinel.action.registry import BACKFILL_DEFINITION, get_action, is_blocked
+from sentinel.action.registry import get_action, is_blocked
 from sentinel.governance.policy import evaluate_gate
 from sentinel.observability.detection.rules import _severity_from_deviation
 from sentinel.observability.detection.statistical import compute_psi, compute_zscore
@@ -94,7 +94,8 @@ def test_gate_medium_action_high_dataset_is_typed_confirmation():
 
 def test_unimplemented_backfill_is_blocked():
     assert is_blocked(ActionType.backfill)
-    assert evaluate_gate(BACKFILL_DEFINITION, Criticality.high) == GateType.blocked
+    backfill = get_action(ActionType.rerun_job).model_copy(update={"action_type": ActionType.backfill})
+    assert evaluate_gate(backfill, Criticality.high) == GateType.blocked
 
 
 def test_destructive_actions_are_not_registered():
@@ -319,7 +320,6 @@ def test_a_same_named_table_in_another_schema_is_not_a_stage_table():
     s.conn.execute("CREATE SCHEMA other")
     s.conn.execute("CREATE TABLE other.orders (run_id VARCHAR)")
     with s.transaction():  # the read must not fail (DuckDB 2 would abort the transaction)
-        assert s.get_batch("orders", "r1").empty
         assert s.count_batch_rows("orders", "r1") == 0
 
 

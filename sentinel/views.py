@@ -17,7 +17,7 @@ from sentinel.config import config
 from sentinel.governance.approval import snooze_expired
 from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract
-from sentinel.observability.detection.rules import _Z_THRESHOLD, baseline_fetch_n, same_day_kind
+from sentinel.observability.detection.rules import _Z_THRESHOLD, NOT_EVALUATED, baseline_fetch_n, same_day_kind
 from sentinel.observability.detection.statistical import _ABS_SIGMA_FLOOR, _REL_SIGMA_FLOOR
 from sentinel.observability.store import to_utc
 from sentinel.schemas import Anomaly, Incident, IncidentStatus, RunMetrics
@@ -77,6 +77,8 @@ def sentence(inc: Incident) -> str:
         "operational": f"Job {stage} had a problem: {op_badge(a)}",
         "external": f"Check {a.metric.removeprefix('external.').replace('_', ' ')} failed on {stage}",
     }.get(ct, f"{col} on {stage} needs a look")
+    if a.observed == NOT_EVALUATED:
+        what = f"the {col} rule could not be checked on {stage}"
     more = f" and {len(inc.anomalies) - 1} more" if len(inc.anomalies) > 1 else ""
     return (what[0].upper() + what[1:]) + more
 

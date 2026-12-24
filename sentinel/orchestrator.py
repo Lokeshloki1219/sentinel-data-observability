@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -99,8 +100,10 @@ def observe_run(
         keep_rows: also store the rows (needed for quarantine); off by default.
         code_version: the version of the code that produced the run (e.g. a git SHA); the LLM
             report uses it to tell a deliberate change from an accidental one.
-        **kwargs: passed to :func:`process_run` (``memory_store``, ``reporter``, ...).
+        **kwargs: passed to :func:`process_run` (``memory_store``, ``reporter``, ...). ``slack_webhook``
+            defaults to the ``SLACK_WEBHOOK_URL`` setting; pass ``""`` to post nothing.
     """
+    kwargs.setdefault("slack_webhook", config.SLACK_WEBHOOK_URL)
     if period_end.tzinfo is None:
         raise ValueError("period_end must be timezone-aware (e.g. ...+00:00)")
     if any(not isinstance(n, str) or not n.strip() for n in (stages or {})):
@@ -109,6 +112,9 @@ def observe_run(
         if not isinstance(df, pd.DataFrame):
             raise TypeError(f"stage '{name}' must be a pandas DataFrame (got {type(df).__name__}); "
                             "convert it first, e.g. Polars' .to_pandas()")
+        if not df.columns.is_unique:
+            raise ValueError(f"stage '{name}' has more than one column named "
+                             f"{sorted(set(df.columns[df.columns.duplicated()]), key=str)}; rename or drop one")
     for what, names in (("check", [c.name for c in checks or []]), ("job", [s.job_name for s in signals or []])):
         if len(names) != len(set(names)):  # stored by name: a second one would silently replace the first
             raise ValueError(f"{what} names must be unique in a run: "
@@ -152,7 +158,7 @@ def process_run(
     2. With a reporter, each new incident's report is written outside any transaction (a DuckDB
        file is let go meanwhile), then stored by :func:`_apply_report`. A failed report never
        removes the saved incident.
-    3. Slack posts, after the commit (also when the store can't be reopened after phase 2).
+    3. Slack posts, after the commit (also when phase 2 can't save the reports).
 
     Called inside an outer transaction (a rerun from an approval), nothing is released and
     phases 2-3 run inside it.
@@ -163,23 +169,21 @@ def process_run(
                                           slack_webhook, auto_resolve)
 
     if reporter is not None and pending:
-        if nested:
-            results = [_generate(reporter, inc) for inc, _, _ in pending]
-        else:
-            try:  # the run is committed: this process must get back in, so wait longer than open() does
-                with store.released(wait_seconds=300):
-                    results = [_generate(reporter, inc) for inc, _, _ in pending]
-            except Exception:  # _generate catches the reporter's errors: this is the release or reconnect
+        try:  # the run is committed: this process must get back in, so wait longer than open() does
+            with nullcontext() if nested else store.released(wait_seconds=300):
+                results = [_generate(reporter, inc) for inc, _, _ in pending]
+            with store.transaction():  # pending holds every new incident, in order
+                incidents = [_apply_report(inc.incident_id, report, valid, store=store, intent=intent,
+                                           allowed_stages=allowed, kept_stages=kept)
+                             for (inc, allowed, kept), (report, valid) in zip(pending, results)]
+        except Exception:  # _generate catches the reporter's errors: this is the store (reopening, saving)
+            if not nested:  # nested, the outer transaction takes the incidents back
                 # A retry of this delivery is "already recorded", so this is the incidents' only alert.
-                logger.error("Could not reopen the store after the reports; incidents %s stay saved without "
-                             "them; posting Slack with the rules-only severity",
+                logger.error("Could not save the reports; incidents %s stay saved without them; "
+                             "posting Slack with the rules-only severity",
                              [inc.incident_id for inc in incidents])
                 _post_to_slack(incidents, slack_webhook)
-                raise
-        with store.transaction():  # pending holds every new incident, in order
-            incidents = [_apply_report(inc.incident_id, report, valid, store=store, intent=intent,
-                                       allowed_stages=allowed, kept_stages=kept)
-                         for (inc, allowed, kept), (report, valid) in zip(pending, results)]
+            raise
 
     _post_to_slack(incidents, slack_webhook)
     return incidents
