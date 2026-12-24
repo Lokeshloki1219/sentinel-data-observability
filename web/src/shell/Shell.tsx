@@ -22,8 +22,8 @@ export function useTitle(title: string | null) {
 
 const PAGES = [
   ["/", "Incidents"],
-  ["/health", "Health"],
-  ["/flow", "Flow"],
+  ["/health", "Data"],
+  ["/flow", "Pipeline"],
   ["/audit", "Audit"],
   ["/settings/ai", "AI settings"],
 ] as const;
@@ -62,7 +62,8 @@ export function Shell() {
     const next = new URLSearchParams(params);
     if (value) next.set("dataset", value);
     else next.delete("dataset");
-    next.delete("run"); // a run belongs to the dataset it came from
+    next.delete("run"); // a run and a step belong to the dataset they came from
+    next.delete("step");
     setParams(next);
   }
 

@@ -17,10 +17,11 @@ from sentinel.config import config
 from sentinel.governance.approval import snooze_expired
 from sentinel.integrations.airflow import task_for
 from sentinel.intent.parser import load_contract
+from sentinel.observability.detection.operational import is_limited
 from sentinel.observability.detection.rules import _Z_THRESHOLD, baseline_fetch_n, same_day_kind
 from sentinel.observability.detection.statistical import _ABS_SIGMA_FLOOR, _REL_SIGMA_FLOOR
 from sentinel.observability.store import to_utc
-from sentinel.schemas import Anomaly, Incident, IncidentStatus, RunMetrics
+from sentinel.schemas import Anomaly, Incident, IncidentStatus, IntentConfig, RunMetrics
 
 NEEDS_ATTENTION = {IncidentStatus.open, IncidentStatus.awaiting_approval, IncidentStatus.report_invalid}
 CLOSED = {IncidentStatus.resolved, IncidentStatus.suppressed, IncidentStatus.rejected}
@@ -140,6 +141,16 @@ def _value(m: RunMetrics, metric: str) -> Optional[float]:
     return m.rule_violations.get(metric)
 
 
+def _usual_range(values: List[float]) -> Optional[Dict[str, float]]:
+    """The range earlier runs make normal, as compute_zscore has it (|z| < 3, sigma floored).
+    None below MIN_BASELINE."""
+    if len(values) < config.MIN_BASELINE:
+        return None
+    mu = float(np.mean(values))
+    sigma = max(float(np.std(values, ddof=1)), _REL_SIGMA_FLOOR * abs(mu), _ABS_SIGMA_FLOOR)
+    return {"low": mu - _Z_THRESHOLD * sigma, "high": mu + _Z_THRESHOLD * sigma}
+
+
 def _number(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
@@ -175,10 +186,7 @@ def metric_series(store, incident: Incident, anomaly: Anomaly) -> Optional[Dict[
     if isinstance(exp, dict) and _number(exp.get("min")) and _number(exp.get("max")):
         band = {"low": exp["min"], "high": exp["max"]}
     elif statistical:
-        if have >= config.MIN_BASELINE:  # as compute_zscore: |z| < 3 with sigma floored
-            mu = float(np.mean(values))
-            sigma = max(float(np.std(values, ddof=1)), _REL_SIGMA_FLOOR * abs(mu), _ABS_SIGMA_FLOOR)
-            band = {"low": mu - _Z_THRESHOLD * sigma, "high": mu + _Z_THRESHOLD * sigma}
+        band = _usual_range(values)
     elif _number(exp):  # a contract limit (freshness SLA, null or duplicate threshold)
         band = {"low": None, "high": exp}
     return {
@@ -253,10 +261,37 @@ def flow_order(store, run_id: str) -> list[str]:
     return order + [d for d in (store.run_stages(run_id) or {}).get("data", []) if d not in order]
 
 
+def links(ops: Dict[str, List[str]], source: Optional[dict]) -> Dict[str, List[str]]:
+    """Which of a run's steps feed each step, from the jobs' recorded ``upstream_jobs``. dbt records links
+    between models and Airflow between tasks, so a model that no model feeds hangs from its dbt task."""
+    out = {step: [u for u in dict.fromkeys(ups) if u in ops and u != step] for step, ups in ops.items()}
+    src = source or {}
+    if src.get("kind") == "airflow" and src.get("dbt_task_id"):
+        for step, ups in out.items():
+            task = task_for(step, set(ops), set(src.get("tasks") or []), src["dbt_task_id"])
+            task = f"task:{task}" if f"task:{task}" in ops else task
+            if not ups and task in ops and task != step:
+                ups.append(task)
+    return out
+
+
+# A person said there was no problem here, so the step does not show one.
+_NO_PROBLEM = {IncidentStatus.suppressed, IncidentStatus.rejected}
+
+
+def _worst(anomalies) -> Optional[str]:
+    return min((a.severity_hint.value for a in anomalies), key=SEVERITY_RANK.__getitem__, default=None)
+
+
 def flow(store, run_id: str, dataset: str) -> Dict[str, Any]:
-    """Each stage's state in *run_id* (healthy, data_error, pipeline_error) and the run's incidents."""
+    """Each stage's state in *run_id* (healthy, data_error, pipeline_error), what feeds it, its rows and
+    time, and the run's incidents."""
     order = STAGE_ORDER if dataset == "transactions" else flow_order(store, run_id)
     ops = {s.job_name: s for s in store.get_ops_signals(run_id)}
+    run = store.get_run(run_id) or {}
+    feeds = links({s: ops[s].upstream_jobs if s in ops else [] for s in order}, run.get("source"))
+    tables = set((store.run_stages(run_id) or {}).get("data", []))
+    rows = store.run_row_counts(run_id)
     # An incident may carry anomalies from later runs: select by the anomalies' run.
     incidents = store.get_incidents_with_run(run_id)
     states = []
@@ -279,14 +314,59 @@ def flow(store, run_id: str, dataset: str) -> Dict[str, Any]:
         else:  # had issues that are all handled, or none
             status, badges = "healthy", ["resolved"] if stage_incs else []
         states.append({"id": stage, "label": stage, "status": status,
-                       "badges": sorted(set(badges))[:3], "correlated_from": None})
+                       "badges": sorted(set(badges))[:3], "correlated_from": None,
+                       "feeds_from": feeds[stage], "kind": "table" if stage in tables or stage in rows else "job",
+                       "rows": rows.get(stage), "duration_seconds": sig.duration_seconds if sig else None,
+                       **_problem(stage_incs, here)})
     # Correlation: link the operational-error stage to downstream data errors.
     op_idx = next((i for i, s in enumerate(states) if s["status"] == "pipeline_error"), None)
     if op_idx is not None:
         for s in states[op_idx + 1:]:
             if s["status"] == "data_error":
                 s["correlated_from"] = order[op_idx]
-    return {"stages": states, "incidents": incidents}
+    return {"stages": states, "incidents": incidents, "links_recorded": any(feeds.values())}
+
+
+def _problem(incidents: List[Incident], here) -> Dict[str, Any]:
+    """The worst problem raised at one step: its severity, its incident, and whether it is dealt with."""
+    real = [i for i in incidents if i.status not in _NO_PROBLEM]
+    live = [i for i in real if i.status not in _CLEARED]
+    pool = live or real
+    if not pool:
+        return {"severity": None, "incident_id": None, "handled": False}
+    top = min(pool, key=lambda i: SEVERITY_RANK[_worst(here(i))])
+    return {"severity": _worst(here(top)), "incident_id": top.incident_id, "handled": not live}
+
+
+def run_history(store, dataset: str, n: int = 25) -> List[Dict[str, Any]]:
+    """The dataset's newest runs: how long each took and the worst problem it raised.
+
+    shortcut: reads the newest 500 incidents; older runs then show no problem."""
+    raised: Dict[str, List[tuple]] = {}
+    for inc in store.list_incidents(500):
+        if inc.dataset == dataset and inc.status not in _NO_PROBLEM:
+            for a in inc.anomalies:
+                raised.setdefault(a.run_id, []).append((SEVERITY_RANK[a.severity_hint.value], a, inc))
+    spans: Dict[str, List[Any]] = {}
+    for run_id, _, _, s in store.get_recent_ops(dataset, n):
+        spans.setdefault(run_id, []).append(s)
+    out = []
+    for run_id in store.list_runs(dataset, n):
+        if (run := store.get_run(run_id)) is None:
+            continue
+        starts = [to_utc(s.started_at) for s in spans.get(run_id, []) if s.ended_at]
+        ends = [to_utc(s.ended_at) for s in spans.get(run_id, []) if s.ended_at]
+        found = raised.get(run_id, [])
+        top = min(found, key=lambda f: f[0], default=None)
+        inc = top and top[2]
+        # where it began: the incident's own step when this run opened it, else the step flagged worst
+        at = inc and (inc.stage if inc.run_id == run_id else top[1].stage)
+        out.append({"run_id": run_id, "period_end": run["period_end"], "attempt": run["attempt"],
+                    "superseded": bool(run["superseded"]),
+                    "duration_seconds": (max(ends) - min(starts)).total_seconds() if ends else None,
+                    "severity": top and top[1].severity_hint.value, "broke_at": at,
+                    "incident_id": inc and inc.incident_id, "sentence": inc and sentence(inc)})
+    return out
 
 
 # ── health ──────────────────────────────────────────────────────────────────
@@ -337,3 +417,113 @@ def health(store, dataset: str, stage: Optional[str]) -> Dict[str, Any]:
         "tests": sorted(tests.values(), key=lambda r: -(r["fail"] + r["error"] + r["warn"])),
         "test_runs": len({r for r, *_ in checks}),
     }
+
+
+_JOB_METRICS = {"operational.timeout": "duration_seconds", "operational.slow": "duration_seconds",
+                "operational.retry_storm": "retries", "row_count_bounds": "row_count"}
+_DUPLICATE_LIMIT = 0.01  # check_uniqueness's threshold
+
+
+def _contract_limit(metric: str, intent: Optional[IntentConfig]) -> Optional[Dict[str, Optional[float]]]:
+    """The limit the contract sets on *metric*, or None when it sets none."""
+    if intent is None:
+        return None
+    kind, _, col = metric.partition(".")
+    high = None
+    if metric == "row_count" and (v := intent.expected_volume):
+        return {"low": v.min_rows, "high": v.max_rows}
+    if kind == "mean_range" and (r := intent.mean_ranges.get(col)):
+        return {"low": r.min, "high": r.max}
+    if metric == "freshness_minutes" and intent.freshness_sla_minutes > 0:
+        high = intent.freshness_sla_minutes
+    elif kind == "null_rate":
+        high = intent.accepted_null_pct.get(col)
+    elif metric == "uniqueness.duplicate_rate" and intent.unique_key:
+        high = _DUPLICATE_LIMIT
+    elif kind == "rule":
+        high = next((r.max_violation_pct for r in intent.row_rules if r.name == col), None)
+    elif kind == "accepted_values" and col in intent.accepted_values:
+        high = 0.0
+    return None if high is None else {"low": None, "high": high}
+
+
+def measures(store, dataset: str, step: str, intent: Optional[IntentConfig], tables) -> List[Dict[str, Any]]:
+    """Every number checked at *step*: its last 60 runs, the range it should stay in, and whether the
+    newest run is inside it. What broke comes first."""
+    newest = next(iter(store.list_runs(dataset, 1)), None)
+    raised: Dict[str, Dict[str, tuple]] = {}  # metric -> run -> (severity, incident)
+    for inc in store.list_incidents(500):
+        if inc.dataset != dataset or inc.status in _NO_PROBLEM:
+            continue
+        for a in inc.anomalies:
+            if a.stage == step:
+                runs = raised.setdefault(_JOB_METRICS.get(a.metric, a.metric), {})
+                if a.run_id not in runs or SEVERITY_RANK[a.severity_hint.value] < SEVERITY_RANK[runs[a.run_id][0]]:
+                    runs[a.run_id] = (a.severity_hint.value, inc)
+    out: List[Dict[str, Any]] = []
+
+    def add(metric: str, points: List[Dict[str, Any]], band, forming=None):
+        if all(p["value"] is None for p in points):
+            return
+        last, found = points[-1], raised.get(metric, {})
+        hit = found.get(last["run_id"]) if last["run_id"] == newest else None
+        live = hit and hit[1].status not in _CLEARED
+        state = "outside" if live else "learning" if forming else "none" if band is None else "ok"
+        out.append({"metric": metric, "value": last["value"], "state": state, "band": band, "forming": forming,
+                    "severity": hit[0] if live else None, "incident_id": hit[1].incident_id if live else None,
+                    "anomaly": {"run_id": last["run_id"], "value": last["value"]} if live else None,
+                    "points": [{**p, "in_baseline": p["run_id"] not in found} for p in points]})
+
+    recent = list(reversed(store.get_recent_metrics(dataset, step, n=60, with_replaced=True)))
+    if recent:
+        last = recent[-1]
+        before = store.get_metrics_before(dataset, step, last.ts_run,
+                                          baseline_fetch_n(intent) if intent else config.BASELINE_WINDOW,
+                                          baseline_only=True)
+        history = same_day_kind(before, last.ts_run, intent) if intent else before[: config.BASELINE_WINDOW]
+        names = ["row_count", "freshness_minutes", *(f"null_rate.{c}" for c in last.null_rate),
+                 "uniqueness.duplicate_rate", *(f"mean_range.{c}" for c in last.column_means), *last.rule_violations]
+        for metric in names:
+            band, forming = _contract_limit(metric, intent), None
+            if band is None and metric.partition(".")[0] not in ("row_count", "null_rate"):
+                continue  # only these two are compared with earlier runs; the rest needs a contract
+            if band is None:
+                values = [v for m in history if (v := _value(m, metric)) is not None]
+                band = _usual_range(values)
+                forming = {"have": len(values), "need": config.MIN_BASELINE} if band is None else None
+            add(metric, [{"run_id": m.run_id, "at": m.ts_run, "value": _value(m, metric)} for m in recent],
+                band, forming)
+
+    signals = [(r, pe, s) for r, pe, _, s in store.get_recent_ops(dataset, 60) if s.job_name == step]
+    if signals:
+        own = intent and intent.job_limits.get(step.removeprefix("task:"))
+        limits = (own or intent) if intent and is_limited(intent, step, tables) else None
+        for metric, limit in (("duration_seconds", "max_duration_seconds"), ("retries", "max_retries")):
+            high = getattr(limits, limit, None)
+            add(metric, [{"run_id": r, "at": pe, "value": getattr(s, metric)} for r, pe, s in signals],
+                None if high is None else {"low": None, "high": high})
+    return sorted(out, key=lambda m: SEVERITY_RANK.get(m["severity"], 9))
+
+
+def overview(store, contract_of) -> List[Dict[str, Any]]:
+    """One row per dataset: where its newest run broke, how much is outside, and who owns it."""
+    waiting = [i for i in store.get_open_incidents() if needs_attention(i)]
+    out = []
+    for r in store.last_runs():
+        dataset, run_id = r["dataset"], r["run_id"]
+        found = flow(store, run_id, dataset)
+        intent = contract_of(store, dataset)
+        bad = [s for s in found["stages"] if s["severity"] and not s["handled"]]
+        mine = sorted((i for i in waiting if i.dataset == dataset), key=lambda i: SEVERITY_RANK.get(severity(i), 9))
+        live = [a for i in found["incidents"] if i.status not in _CLEARED | _NO_PROBLEM
+                for a in i.anomalies if a.run_id == run_id]
+        have = len(store.list_runs(dataset, config.MIN_BASELINE))
+        out.append({
+            "dataset": dataset, "last_run_id": run_id, "last_run_at": r["recorded_at"],
+            "steps": len(found["stages"]), "broke_at": bad[0]["id"] if bad else None,
+            "severity": min((s["severity"] for s in bad), key=SEVERITY_RANK.__getitem__, default=None),
+            "outside": len({(a.stage, a.metric) for a in live}),
+            "needs_attention": len(mine), "incident_id": mine[0].incident_id if mine else None,
+            "owner": intent.owner if intent else None,
+            "learning": {"have": have, "need": config.MIN_BASELINE} if have < config.MIN_BASELINE else None})
+    return sorted(out, key=lambda d: SEVERITY_RANK.get(d["severity"], 9))

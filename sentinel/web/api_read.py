@@ -35,10 +35,13 @@ from sentinel.views import (
     flow,
     headline,
     health,
+    measures,
     metric_series,
     needs_attention,
+    overview,
     report_state,
     run_context,
+    run_history,
     sentence,
     severity,
     timeline,
@@ -289,15 +292,30 @@ def contract(request: Request, dataset: str):
 def health_route(request: Request, dataset: str, stage: Optional[str] = None):
     with read_store(request.app) as store:
         intent = _contract(store, dataset)
-        return utc({**health(store, dataset, stage), "tz": intent.weekend_baseline_tz if intent else None})
+        newest = next(iter(store.list_runs(dataset, 1)), None)
+        steps = flow(store, newest, dataset)["stages"] if newest else []
+        if stage is None:  # open where the newest run broke
+            stage = next((s["id"] for s in steps if s["severity"] and not s["handled"]), None)
+        found = health(store, dataset, stage)
+        if stage in {s["id"] for s in steps}:  # a job that writes no table is a step too
+            found["stage"] = stage
+        found["stage"] = found["stage"] or (steps[0]["id"] if steps else None)
+        return utc({**found, "tz": intent.weekend_baseline_tz if intent else None,
+                    "steps": [{k: s[k] for k in ("id", "kind", "severity", "handled")} for s in steps],
+                    "measures": measures(store, dataset, found["stage"], intent, found["stages"])
+                    if found["stage"] else []})
 
 
 @router.get("/runs")
 def runs(request: Request, dataset: str):
     with read_store(request.app) as store:
-        found = [store.get_run(r) for r in store.list_runs(dataset, 25)]
-    return utc([{"run_id": r["run_id"], "period_end": r["period_end"], "attempt": r["attempt"],
-                 "superseded": bool(r["superseded"])} for r in found if r])
+        return utc(run_history(store, dataset))
+
+
+@router.get("/overview")
+def overview_route(request: Request):
+    with read_store(request.app) as store:
+        return utc(overview(store, _contract))
 
 
 @router.get("/flow")
@@ -308,7 +326,8 @@ def flow_route(request: Request, run_id: str):
             raise HTTPException(404, "No such run.")
         found = flow(store, run_id, run["dataset"])
         rows = [_row(i, max(_resurfaced(i, store), default=None)) for i in _order(found["incidents"])]
-    return utc({"run_id": run_id, "dataset": run["dataset"], "stages": found["stages"], "incidents": rows})
+    return utc({"run_id": run_id, "dataset": run["dataset"], "stages": found["stages"],
+                "links_recorded": found["links_recorded"], "incidents": rows})
 
 
 @router.get("/audit")
