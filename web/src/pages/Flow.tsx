@@ -117,7 +117,7 @@ function DatasetPipeline({ dataset }: { dataset: string }) {
           <h1>{`Pipeline of ${dataset}`}</h1>
           {flow.data && steps.length > 0 && (first ? (
             <p>
-              Broke at <code>{first.label}</code>.{" "}
+              Broke at <code>{first.id}</code>.{" "}
               {!linked ? "" : found.later.size === 0 ? "No later step is built from it. " : found.later.size === 1 ? "1 later step is built from it. " : `${found.later.size} later steps are built from it. `}
               {first.incident_id && <Link to={incident(first.incident_id)}>Open incident</Link>}
             </p>
@@ -155,7 +155,7 @@ function DatasetPipeline({ dataset }: { dataset: string }) {
           {chosen ? (
             <section ref={panel} className="step-panel" tabIndex={-1} aria-labelledby="step-h">
               <div className="step-top">
-                <h2 id="step-h"><code>{chosen.label}</code></h2>
+                <h2 id="step-h"><code>{chosen.id}</code></h2>
                 {stateOf(chosen, found.affected)}
                 <span className="hint">{work(chosen)}</span>
                 <button type="button" className="button button-small" onClick={() => goStep("")}>Close</button>

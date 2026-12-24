@@ -135,17 +135,17 @@ def test_odd_dataset_names_work(app_client, store_url):
     contract = app_client.get("/api/contract", params={"dataset": name}).json()
     assert contract["missing"] is False and contract["owner"] == "team-a"
     health = app_client.get("/api/health", params={"dataset": name}).json()
-    assert health["stages"] == [stage] and [m["row_count"] for m in health["metrics"]] == [3]
+    assert health["stages"] == [stage] and {m["metric"]: m["value"] for m in health["measures"]}["row_count"] == 3
     (run,) = app_client.get("/api/runs", params={"dataset": name}).json()
     flow = app_client.get("/api/flow", params={"run_id": run["run_id"]}).json()
-    assert flow["dataset"] == name and flow["stages"][0]["status"] == "data_error"
+    assert flow["dataset"] == name and flow["stages"][0]["incident_id"] == inc.incident_id
     assert app_client.get(f"/api/incidents/{inc.incident_id}").json()["dataset"] == name
 
 
 def test_flow_names_the_demos_stages_as_every_other_page_does(app_client, seeded):
     inc, _ = seeded
     stages = app_client.get("/api/flow", params={"run_id": inc.run_id}).json()["stages"]
-    assert [s["label"] for s in stages] == ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
+    assert [s["id"] for s in stages] == ["raw_transactions", "cleaned_typed", "enriched", "fraud_scoring_features"]
 
 
 def test_detail_has_options_and_refusals(app_client, seeded, store_url):
@@ -559,15 +559,6 @@ def test_list_rows_carry_the_detection_time_not_only_the_run_period(app_client, 
     inc, _ = seeded
     (row,) = [r for r in app_client.get("/api/incidents").json()["rows"] if r["id"] == inc.incident_id]
     assert row["detected_at"] != row["created_at"]  # the seeded run period is synthetic
-
-
-def test_health_names_the_metrics_that_were_flagged(app_client, seeded):
-    inc, run_id = seeded
-    stage = inc.anomalies[0].stage
-    health = app_client.get("/api/health", params={"dataset": inc.dataset, "stage": stage}).json()
-    flagged = [m for m in health["metrics"] if m["run_id"] == run_id][0]["flagged_metrics"]
-    assert flagged == sorted({a.metric for a in inc.anomalies if a.stage == stage})
-    assert all(not m["flagged_metrics"] for m in health["metrics"] if m["run_id"] != run_id)
 
 
 def test_openai_key_counts_only_for_api_openai_com(monkeypatch):

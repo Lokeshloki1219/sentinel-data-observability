@@ -106,9 +106,15 @@ describe("Incident page", () => {
       { anomaly_id: "a", metric: "columns", check_type: "schema", stage: "load", observed: ["id", "qty"], expected: ["id"], deviation: 1, severity_hint: "high", detected_at: "2026-12-04T06:01:00+00:00", metric_series: null },
       { anomaly_id: "b", metric: "row_count", check_type: "volume", stage: "clean", observed: 1234, expected: { min: 5000, max: null }, deviation: 0.123456, severity_hint: "low", detected_at: "2026-12-04T06:01:00+00:00", metric_series: null },
     ] }));
-    const [, first, second] = within(await screen.findByRole("region", { name: "Signals in this incident" })).getAllByRole("row");
-    expect(first).toHaveTextContent(/columns.*load.*Schema.*id, qty.*id.*1.*High/);
-    expect(second).toHaveTextContent(/row_count.*clean.*Volume.*1,234.*min: 5,000, max: none.*0\.1235.*Low/);
+    const [, first, second] = within(await screen.findByRole("region", { name: "Problems in this incident" })).getAllByRole("row");
+    expect(first).toHaveTextContent(/Columns.*load.*id, qty.*id.*1.*High/);
+    expect(second).toHaveTextContent(/Row count.*clean.*1,234.*from 5,000.*0\.1235.*Low/);
+  });
+
+  it("does not repeat a single problem that the facts and the chart already show", async () => {
+    renderAt(detail({ anomalies: detail().anomalies.slice(0, 1) }));
+    await screen.findByRole("list", { name: "Timeline" });
+    expect(screen.queryByRole("region", { name: "Problems in this incident" })).toBeNull();
   });
 
   it("shows the run: period, attempt, Airflow links, jobs and the tests that did not pass", async () => {
@@ -119,7 +125,7 @@ describe("Incident page", () => {
       checks_total: 5, checks_not_passing: [{ test: "unique_id", model: "orders", status: "fail", message: "3 rows" }],
     } }));
     const run = (await within(pane()).findByRole("heading", { name: "Run" })).closest("section")!;
-    expect(run).toHaveTextContent(/Attempt 2, replaced by a later one\. Recorded from airflow\. dbt build inv-1\./);
+    expect(run).toHaveTextContent(/Attempt 2, replaced by a later one\. Recorded from Airflow\. dbt build inv-1\./);
     expect(within(run).getByRole("link", { name: /Open DAG run in Airflow/ })).toHaveAttribute("href", "http://localhost:8080/dags/d/runs/a%3Ab");
     expect(within(run).getByRole("row", { name: /dbt_build/ })).toHaveTextContent(/Upstream failed.*1$/);
     expect(within(run).getByRole("heading", { name: "Tests not passing (1 of 5)" })).toBeInTheDocument();

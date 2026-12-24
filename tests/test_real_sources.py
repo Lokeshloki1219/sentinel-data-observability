@@ -340,7 +340,7 @@ def test_dashboard_rerun_refuses_real_data_runs():
     from sentinel.action.rerun import make_rerun_fn
     store = SentinelStore(":memory:")
     store.record_run("r311", "nyc311", rs.day_end_utc(date(2026, 12, 1)), source={"kind": "sample"})
-    with pytest.raises(RuntimeError, match="demo pipeline"):
+    with pytest.raises(RuntimeError, match="only Airflow runs and the demo"):
         make_rerun_fn(store, None)("nyc311_raw", "r311")
     assert store.count_runs("nyc311") == 1  # no fake run was added
 

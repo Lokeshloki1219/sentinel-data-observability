@@ -3,7 +3,7 @@ import { amount, duration, expected, measure } from "../format";
 import { columns, layout, reach, type Step } from "../flow/graph";
 
 const step = (id: string, feeds_from: string[] = [], severity: string | null = null): Step =>
-  ({ id, label: id, kind: "table", feeds_from, severity, handled: false, incident_id: null, rows: 1, duration_seconds: 1 });
+  ({ id, kind: "table", feeds_from, status: "success", severity, handled: false, incident_id: null, rows: 1, duration_seconds: 1 });
 const ORDERS = [step("check"), step("raw", ["check"], "critical"), step("refunds", ["check"]), step("clean", ["raw"], "critical"),
   step("revenue", ["clean", "refunds"]), step("report", ["revenue"])];
 

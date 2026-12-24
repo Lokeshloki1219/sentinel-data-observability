@@ -5,7 +5,7 @@ const WORDS: Record<string, string> = {
   report_generated: "Report written", gate_evaluated: "Approval rule checked", action_proposed: "Fix suggested",
   resolution_recorded: "Decision made", action_executed: "Fix carried out", action_failed: "Fix failed", action_undone: "Fix undone",
   outcome_recorded: "Incident closed", suppression_created: "Measure muted", user_added: "Account added", user_removed: "Account removed",
-  password_reset: "Password reset", signed_in: "Signed in", sign_in_failed: "Sign-in failed", mode_changed: "Sign-in mode changed",
+  resurfaced: "Came back after the snooze ended", password_reset: "Password reset", signed_in: "Signed in", sign_in_failed: "Sign-in failed", mode_changed: "Sign-in mode changed",
 };
 const DECISIONS: Record<string, string> = {
   approved: "Fix approved", modified: "Another fix approved", snoozed: "Snoozed", not_a_problem: "Marked not a problem",

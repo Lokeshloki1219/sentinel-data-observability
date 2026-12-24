@@ -12,7 +12,7 @@ export function work(s: Step): string {
 }
 
 export function stateOf(s: Step, affected: Set<string>): ReactNode {
-  return affected.has(s.id) ? <span className="hint">Fed by a broken step</span> : <StepState severity={s.severity} handled={s.handled} />;
+  return affected.has(s.id) ? <span className="hint">Fed by a broken step</span> : <StepState severity={s.severity} handled={s.handled} job={s.status} />;
 }
 
 export function PipelineMap({ steps, linked, found, chosen, all, onAll, onPick }: Props) {
@@ -39,9 +39,9 @@ export function PipelineMap({ steps, linked, found, chosen, all, onAll, onPick }
             const look = broken.has(s.id) ? " node-broken" : affected.has(s.id) ? " node-affected" : "";
             const started = later.size > 0 && starts.includes(s.id);
             return (
-              <button key={b.id} type="button" className={`node node-${s.kind}${look}`} style={place} title={s.label}
+              <button key={b.id} type="button" className={`node node-${s.kind}${look}`} style={place} title={s.id}
                 aria-pressed={s.id === chosen} onClick={() => onPick(s.id, false)}>
-                <b>{s.label}</b>
+                <b>{s.id}</b>
                 <span className="node-state">{stateOf(s, affected)}</span>
                 <span className="hint">{started ? `Started here${s.rows === null ? "" : `, ${num(s.rows)} rows`}` : work(s)}</span>
               </button>
@@ -73,7 +73,7 @@ export function StepList({ steps, linked, found, chosen, all, onAll, onPick, col
         <tbody>
           {ordered.filter((s) => !fold || near(s)).map((s) => (
             <tr key={s.id} className={s.id === chosen ? "chosen" : undefined}>
-              <th scope="row"><button type="button" className="text-button" aria-pressed={s.id === chosen} onClick={() => onPick(s.id, true)}><code>{s.label}</code></button></th>
+              <th scope="row"><button type="button" className="text-button" aria-pressed={s.id === chosen} onClick={() => onPick(s.id, true)}><code>{s.id}</code></button></th>
               <Cell label="State">{stateOf(s, affected)}</Cell>
               <Cell label="Fed by">{s.feeds_from.join(", ") || none}</Cell>
               <Cell label="Feeds">{feeds.get(s.id)!.join(", ") || none}</Cell>

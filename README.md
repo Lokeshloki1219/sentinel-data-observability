@@ -35,7 +35,7 @@ and the [design write-up](docs/writeup.md).
 > [Sharper MP4](docs/demo.mp4)._
 >
 > _Try it with `python scripts/seed_demo.py --fresh` → `sentinel web`; the
-> **Flow** page shows each run stage by stage._
+> **Pipeline** page maps each run and marks where it broke._
 
 ## Architecture — six layers
 
@@ -58,8 +58,8 @@ Each run goes round this loop once. The highlight shows where the run is; it sto
 
 ## The pipeline, stage by stage
 
-The web app's **Flow** page shows each run stage by stage: which stage broke, whether it was a
-data error or a pipeline error, and which stage caused it. On the demo dataset, click
+The web app's **Pipeline** page maps each run: which step feeds which, where it broke, and which later
+steps are built from that. On the demo dataset, click
 **Run a batch** (optionally injecting any fault) to watch Sentinel find it.
 
 ```mermaid

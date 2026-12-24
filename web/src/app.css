@@ -906,3 +906,8 @@ a.button { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .expander svg { transition: none; } }
 @media (min-width: 64rem) { .list > .list-howto { display: none; } } /* the pane beside the list says it in full */
 @media (width < 48rem) { .stacked[aria-label="Audit entries"] tr:not(.day) { display: flex; flex-direction: column; } .stacked[aria-label="Audit entries"] tbody th[scope="row"] { order: -1; } } /* what happened comes first on a phone */
+.run-jobs summary { font-weight: 700; cursor: pointer; }
+.run-jobs[open] summary { margin-bottom: var(--sn-space-3); }
+.decide-more { margin-top: var(--sn-space-4); }
+.decide-more summary { color: var(--sn-text-muted); font-size: 0.9rem; cursor: pointer; }
+.decide-more .field { margin-block: var(--sn-space-3); }

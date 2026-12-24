@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -170,12 +170,38 @@ describe("DecisionPanel", () => {
     renderAt(detail(), { "options cleaned": () => [other] as unknown as Reply });
     const s = await previewRerun();
     expect(within(s).getByRole("button", { name: "Rerun load" })).toBeInTheDocument();
-    fireEvent.change(within(s).getByLabelText("Stage or job to fix"), { target: { value: "cleaned" } });
+    fireEvent.change(within(s).getByLabelText("Fix another step of this run"), { target: { value: "cleaned" } });
     expect(within(s).queryByRole("button", { name: "Rerun load" })).toBeNull();
     fireEvent.click(await within(s).findByRole("button", { name: "Preview: Rerun cleaned" }));
     fireEvent.click(within(s).getByRole("button", { name: "Rerun cleaned" }));
     await waitFor(() => expect(approves()).toHaveLength(1));
     expect(approves()[0].body).toMatchObject({ action: "rerun_job", target: "cleaned", modified: true, expected_status: "open", expected_decisions: 2 });
+  });
+
+  it("folds away what isn't offered, unless it is the fix the report suggested", async () => {
+    const no = { ...RERUN, refused: "Not from here" };
+    renderAt(detail({ options: [QUARANTINE, no] }));
+    expect((await screen.findByText(/Not from here/)).closest("details")).not.toHaveAttribute("open");
+    cleanup();
+    renderAt(detail({ options: [{ ...no, suggested: true }, { ...QUARANTINE, suggested: false }] }));
+    expect((await screen.findByText(/Not from here/)).closest("details")).toHaveAttribute("open");
+  });
+
+  it("keeps another step's fixes on screen while the incident refreshes for its report", async () => {
+    let asked = 0;
+    renderAt(detail({ report_state: "writing" }), { "options cleaned": () => [{ ...RERUN, target: "cleaned" }] as unknown as Reply });
+    const s = await strip();
+    fireEvent.change(within(s).getByLabelText("Fix another step of this run"), { target: { value: "cleaned" } });
+    await within(s).findByRole("button", { name: "Preview: Rerun cleaned" });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (u: string, init?: RequestInit) => { // the next answer never comes
+      if (!u.includes("/options")) return real(u, init);
+      asked++; return new Promise(() => {});
+    });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    expect(within(s).getByRole("button", { name: "Preview: Rerun cleaned" })).toBeInTheDocument();
+    expect(within(s).queryByText(/Looking up/)).toBeNull();
   });
 
   it("labels the confirmation field with the phrase, and enables the button only on an exact match", async () => {

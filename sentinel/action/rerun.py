@@ -39,8 +39,9 @@ def rerun_unavailable(run: Optional[dict]) -> Optional[str]:
     source = run.get("source") or {}
     kind = source.get("kind") or "unknown"
     if kind not in HANDLERS:
-        return (f"Re-run works only for Airflow and the demo pipeline here; runs from '{kind}' are re-run "
-                "where they came from (`sentinel try` for the real-data samples)")
+        how = {"sample": "run `sentinel try` again", "dbt": "build it again with dbt"}.get(
+            kind, "run your pipeline again")
+        return f"Sentinel can re-run only Airflow runs and the demo; for this one, {how}"
     if kind == "demo" and source.get("day") is None:
         return "This demo run has no recorded day, so it can't be rebuilt"
     if kind == "airflow" and not os.getenv("AIRFLOW_API_URL"):

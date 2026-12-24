@@ -23,8 +23,11 @@ export function Mark({ kind, children }: { kind: keyof typeof SHAPE; children: R
   );
 }
 
-/** How a step or a run did: its worst problem, or OK. */
-export function StepState({ severity, handled = false }: { severity: string | null; handled?: boolean }) {
+const NOT_RUN: Record<string, string> = { failed: "Failed", skipped: "Skipped", upstream_failed: "Did not run", running: "Still running", retrying: "Retrying" };
+
+/** How a step or a run did: its worst problem, else how its job ended, else OK. */
+export function StepState({ severity, handled = false, job }: { severity: string | null; handled?: boolean; job?: string | null }) {
+  if (!severity && job && NOT_RUN[job]) return <Mark kind="warn">{NOT_RUN[job]}</Mark>;
   if (!severity) return <Mark kind="ok">OK</Mark>;
   return <><SeverityMark severity={severity} />{handled && <span className="hint"> handled</span>}</>;
 }
