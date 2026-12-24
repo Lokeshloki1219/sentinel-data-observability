@@ -1,4 +1,4 @@
-"""Serve the web app on sample data for the website's pictures. Run by app-shots.mjs: python app_sample.py <empty folder>.
+"""Serve the web app on sample data for the website's pictures. app-shots.mjs runs: app_sample.py <empty folder>.
 
 The pipeline, its data and the AI's answer are made up (the site says "sample data"). Detection, incidents,
 the fix, the audit log and every screen are Sentinel's own.
@@ -48,7 +48,8 @@ class SampleReporter:
 
 
 def rows(n, empty=False):
-    return pd.DataFrame({"order_id": range(n), "customer_id": pd.array([None if empty else i % 900 for i in range(n)], dtype="Int64"),
+    customers = pd.array([None if empty else i % 900 for i in range(n)], dtype="Int64")
+    return pd.DataFrame({"order_id": range(n), "customer_id": customers,
                          "amount": [20 + i % 60 for i in range(n)]})
 
 
