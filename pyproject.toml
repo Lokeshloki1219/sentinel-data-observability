@@ -22,12 +22,6 @@ dependencies = [
 memory = ["chromadb>=1.0,<2", "tokenizers<1"]  # tokenizers 1.0 dropped enable_truncation, which Chroma's embedder calls
 # LLM incident reports with Claude.
 llm = ["anthropic>=2.3,<3"]  # API version 2026-10-21; Airflow 3.4 pins 2.3.0
-# The Streamlit dashboard; it reads incident memory too.
-dashboard = [
-    "sentinel-observability[memory]",
-    "streamlit>=1.40,<2",  # segmented_control arrived in 1.40
-    "plotly>=5.22,<6",
-]
 # Free-tier Gemini for development (SENTINEL_LLM_PROVIDER=gemini). Airflow 3.4 pins 2.34.0.
 gemini = ["google-genai>=2.34,<3"]
 # Any OpenAI-style API: OpenAI, Azure, Groq, OpenRouter, Ollama, vLLM. Airflow 3.4 pins 2.54.0.
@@ -46,7 +40,8 @@ web = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",
 ]
-all = ["sentinel-observability[memory,llm,dashboard,postgres,web]"]
+dashboard = ["sentinel-observability[web]"]  # the old dashboard's extra: the web app replaced it
+all = ["sentinel-observability[memory,llm,postgres,web]"]
 dev = [
     "sentinel-observability[all,snowflake,bigquery,web]",  # CI then shows they install beside chromadb
     "pytest>=8.2,<9",

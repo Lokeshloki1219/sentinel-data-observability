@@ -12,7 +12,7 @@ export type Terms = { clean_runs: number; snooze_hours: number; mute_days: numbe
 export type Decidable = {
   incident_id: string; dataset: string; stage: string; status: string; decidable: boolean; can_undo: boolean;
   decisions: number; executed_action: { type: string; target: string } | null;
-  options: Option[]; terms: Terms; timeline: unknown[]; probe?: boolean; snoozed_until: string | null;
+  options: Option[]; targets: string[]; terms: Terms; timeline: unknown[]; probe?: boolean; snoozed_until: string | null;
   anomalies: { metric: string; check_type?: string }[];
 };
 
@@ -49,7 +49,22 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   const decisions = useRef(0);
   const madeOn = () => { decisions.current = incident.decisions; return incident.status; };
 
-  const usable = incident.options.filter((o) => !o.refused);
+  // the incident's own stage comes with the page; another stage's fixes are asked for when it is chosen
+  const [stage, setStage] = useState(incident.stage);
+  const [other, setOther] = useState<Option[] | null>(null);
+  const [stageProblem, setStageProblem] = useState("");
+  useEffect(() => {
+    setOther(null); setStageProblem("");
+    if (stage === incident.stage) return;
+    let live = true;
+    api<Option[]>(`/api/incidents/${encodeURIComponent(incident.incident_id)}/options?${new URLSearchParams({ target: stage })}`)
+      .then((o) => live && setOther(o), (e: ApiError) => live && setStageProblem(e.error));
+    return () => { live = false; };
+  }, [stage, incident]);
+  const options = stage === incident.stage ? incident.options : other ?? [];
+  const loading = stage !== incident.stage && other === null && !stageProblem;
+
+  const usable = options.filter((o) => !o.refused);
   const option = m.fix; // the snapshot taken when it was chosen: never re-read from a later poll
   const shown = option ?? usable.find((o) => o.suggested) ?? usable[0] ?? null;
   const muted = incident.probe ? [] : [...new Set(incident.anomalies.filter((a) => a.check_type !== "schema").map((a) => a.metric))];
@@ -180,7 +195,18 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
       {m.needName && <NamePrompt onSaved={() => dispatch({ type: "named" })} />}
       {controls && (
         <>
-          {usable.length === 0 && <p>No fix can be approved here. You can still reject or snooze.</p>}
+          {incident.targets.length > 1 && (
+            <div className="field">
+              <label htmlFor="decide-stage">Stage or job to fix</label>
+              <select id="decide-stage" className="input" value={stage} disabled={locked}
+                onChange={(e) => { dispatch({ type: "reset" }); setStage(e.target.value); }}>
+                {[...new Set([incident.stage, ...incident.targets])].map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+          )}
+          {loading && <p role="status" className="hint">Looking up the fixes for this stage…</p>}
+          {stageProblem && <p className="problem" role="alert">{stageProblem}</p>}
+          {usable.length === 0 && !loading && !stageProblem && <p>No fix can be approved here. You can still reject or snooze.</p>}
           {usable.length > 0 && (
             <div className="decide-fix">
               <div className="field">
@@ -201,7 +227,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
               )}
             </div>
           )}
-          {incident.options.filter((o) => o.refused).map((o) => (
+          {options.filter((o) => o.refused).map((o) => (
             <p key={keyOf(o)} className="hint">{`${what(o, 0)}: `}{o.refused!.split("`").map((t, i) => (i % 2 ? <code key={i}>{t}</code> : t))}</p>
           ))}
           {option && p && (

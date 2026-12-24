@@ -54,7 +54,7 @@ const docker = `git clone ${repo}
 cd sentinel-data-observability/examples/nyc311_airflow_dbt
 docker compose up -d --build`;
 const tryIt = `sentinel try nyc311 --from 2026-11-01 --to 2026-11-14
-sentinel dashboard`;
+sentinel web`;
 
 // The five alerts of the NYC 311 replay (examples/nyc-311-ida), one line each.
 const alerts = [
@@ -155,7 +155,7 @@ const alerts = [
     <ol class="steps">
       <li>
         <h3>Install it</h3>
-        <p>Python 3.11 or newer. The <code>all</code> extra adds the web app, the dashboard, Claude reports and incident memory.</p>
+        <p>Python 3.11 or newer. The <code>all</code> extra adds the web app, Claude reports and incident memory.</p>
         <CodeBlock id="step-install" code={pipInstall("all")} label="Shell" />
       </li>
       <li>
@@ -173,7 +173,7 @@ const alerts = [
     </ol>
     <details class="docker">
       <summary>Or run the whole stack in Docker</summary>
-      <p>Airflow, dbt and Sentinel’s dashboard on real NYC 311 data, with a fault you can approve away. Needs Docker with about 4 GB of memory.</p>
+      <p>Airflow, dbt and Sentinel’s web app on real NYC 311 data, with a fault you can approve away. Needs Docker with about 4 GB of memory.</p>
       <CodeBlock id="step-docker" code={docker} label="Shell" />
     </details>
   </section>

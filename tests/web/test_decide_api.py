@@ -150,6 +150,20 @@ def test_reject_and_snooze(named, seeded, store_url):
     assert [e.get("note") for e in timeline if e["event"] == "resolution_recorded"][-1] == "by hand"
 
 
+def test_a_click_on_a_page_from_before_someone_elses_decision_changes_nothing(named, seeded, store_url):
+    inc, _ = seeded
+    drawn = {"expected_status": inc.status.value, "expected_decisions": 0}  # what alice's page shows
+    _named(named, "bob")
+    first = named.post(f"/api/incidents/{inc.incident_id}/reject", json={**drawn, "reason": "wrong_diagnosis"})
+    assert first.json()["status"] == inc.status.value  # still open, so the status alone can't tell
+    _named(named, "alice")
+    stale = named.post(f"/api/incidents/{inc.incident_id}/snooze", json=drawn)
+    assert stale.status_code == 409 and stale.json()["stale"] and "in the meantime" in stale.json()["error"]
+    assert [r.decided_by for r in _resolutions(store_url, inc.incident_id)] == ["bob"]
+    assert named.post(f"/api/incidents/{inc.incident_id}/snooze",
+                      json={**drawn, "expected_decisions": 1}).status_code == 200  # a reloaded page works
+
+
 def test_two_requests_execute_once(app_client, seeded, store_url, monkeypatch):
     _named(app_client, "alice")
     inc, _ = seeded

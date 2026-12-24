@@ -289,7 +289,7 @@ def test_the_core_runs_without_any_extra_and_names_the_extra_it_needs():
     from pathlib import Path
     code = """
 import sys
-for name in ("chromadb", "anthropic", "streamlit", "plotly"):
+for name in ("chromadb", "anthropic", "fastapi"):
     sys.modules[name] = None  # as if the extra were not installed: importing it fails
 from datetime import datetime, timezone
 import sentinel

@@ -136,7 +136,7 @@ Every path — approve, modify, reject-with-reason, and auto-resolve — writes 
  │ (4) ACTION LAYER — re-run job / quarantine batch (reversible)│─┘
  └─────────────────────────────────┬──────────────────────────┘
                                     ▼
-                    Slack report  +  Streamlit dashboard
+                    Slack report  +  web app
 ```
 
 The **fault-injection harness** plugs into ingest to deliberately corrupt data with known labels — your evaluation ground truth.
@@ -195,7 +195,7 @@ Start with just **two actions** (re-run, quarantine). The *mechanism* — risk t
 6. An LLM Reasoning engine producing structured, memory-augmented incident reports.
 7. A constrained Action layer (2 reversible actions) behind a risk-tiered, reason-coded approval gate (approve / modify / reject-with-reason / snooze).
 8. Governance: risk policy + suppression rules + audit log + outcome tracking, with auto-resolution detection from subsequent runs and a one-run debounce on low-severity anomalies.
-9. Routing (Slack) and a Streamlit dashboard with approve/reject/modify controls.
+9. Routing (Slack) and a web app with approve/reject/modify controls.
 10. Rigorous evaluation of detection, report quality, the memory effect, and action correctness.
 
 **Out of scope (say so explicitly):**
@@ -229,7 +229,7 @@ Start with just **two actions** (re-run, quarantine). The *mechanism* — risk t
 | Reasoning LLM | **Anthropic Claude API** (`claude-sonnet-4-6`) | JSON-only structured output. |
 | Memory store + retrieval | **Embeddings + a vector store** (Chroma / FAISS / `pgvector`) | Embed incident summaries; retrieve top-k similar. SQLite/Postgres for the records. |
 | Metadata / audit store | SQLite or Postgres | Run history + append-only audit log. |
-| Dashboard | **Streamlit** | Approve / Reject / Modify UI. |
+| Web app | **React + FastAPI** | Approve / Reject / Modify UI. |
 | Routing | Slack incoming webhook / SMTP | "Reports to the department." |
 | Tooling | git, `uv`/`poetry`, `ruff`, `pytest` | Repo hygiene is itself a signal. |
 
@@ -279,7 +279,7 @@ Your **fault-injection harness** sits on top of whichever you pick, supplying th
 
 **Phase 8 — Action, Governance & resolution (3–4 days).** Action registry (re-run, quarantine), risk-tier policy, reason-coded approval gate (approve / modify / reject-with-reason / snooze), suppression rules, preview/dry-run, executor (post-approval only), append-only audit log, auto-resolution detection from subsequent runs, and the outcome write-back into Memory.
 
-**Phase 9 — Routing & dashboard (1–2 days).** Slack delivery for high-severity incidents; Streamlit dashboard: health timeline, metric charts with anomaly markers, incident feed, and Approve/Reject/Modify controls with action preview.
+**Phase 9 — Routing & dashboard (1–2 days).** Slack delivery for high-severity incidents; Web app: health timeline, metric charts with anomaly markers, incident feed, and Approve/Reject/Modify controls with action preview.
 
 **Phase 10 — Evaluation (3 days).** **First bootstrap an incident history:** replay many injected faults so Memory holds a real corpus — otherwise retrieval returns nothing and the memory result won't appear. Then run many clean + faulty batches:
 - **Detection:** precision / recall / F1 vs. injected faults; detection latency; rules-only vs. rules+stats ablation.
@@ -347,8 +347,7 @@ sentinel/
 │
 ├── routing/
 │   └── slack.py
-├── dashboard/
-│   └── app.py                   # Streamlit, with approve/reject/modify
+├── web/                         # FastAPI API; the React screens are in /web
 ├── evaluation/
 │   ├── run_experiments.py
 │   ├── detection_metrics.py
@@ -407,7 +406,7 @@ Build it as **independent, demoable milestones**, not one monolithic push. Each 
 
 | Milestone | Delivers | Portfolio-ready? |
 |---|---|---|
-| **M1 — Observe** | Pipeline + Observability + Streamlit dashboard | Yes — a real project on its own |
+| **M1 — Observe** | Pipeline + Observability + web app | Yes — a real project on its own |
 | **M2 — Reason** | LLM root-cause + structured incident reports | Yes — clearly stronger |
 | **M3 — Remember** | Memory layer + the with-vs-without-memory result | Yes — your differentiator |
 | **M4 — Act & Govern** | Risk-tiered, reason-coded approval gate + suppression + auto-resolution | Yes — the flagship version |

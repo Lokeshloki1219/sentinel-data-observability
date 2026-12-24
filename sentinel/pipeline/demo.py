@@ -1,4 +1,4 @@
-"""The built-in demo's batch runner, shared by the Streamlit dashboard and the web app."""
+"""The built-in demo's batch runner, behind the web app's Flow page."""
 
 from __future__ import annotations
 

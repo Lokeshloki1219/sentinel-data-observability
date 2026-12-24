@@ -61,7 +61,7 @@ services:
     <<: *airflow-common
     command: api-server
     ports:
-      - "127.0.0.1:8080:8080"  # this computer only: the dashboard can approve actions
+      - "127.0.0.1:8080:8080"  # this computer only
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 30s
@@ -126,17 +126,18 @@ services:
       _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
     user: "0:0"
 
-  # Sentinel's dashboard. It reads Sentinel's results from Postgres while the DAG's
-  # sentinel_check task records runs.
-  sentinel-dashboard:
+  # Sentinel's web app. It reads Sentinel's results from Postgres while the DAG's
+  # sentinel_check task records runs. README.md says how to get in.
+  sentinel-web:
     <<: *airflow-common
-    entrypoint: ["sentinel", "dashboard", "--server.address=0.0.0.0", "--server.port=8501"]
+    # --insecure: plain HTTP inside the container's network; the port below is open to this computer only
+    entrypoint: ["sentinel", "web", "--host", "0.0.0.0", "--port", "8600", "--public-url", "http://localhost:8600", "--insecure"]
     command: []
     environment:
       <<: *airflow-common-env
       AIRFLOW_UI_URL: http://localhost:8080  # the incident's links open Airflow in your browser
     ports:
-      - "127.0.0.1:8501:8501"  # this computer only: the dashboard can approve actions
+      - "127.0.0.1:8600:8600"  # this computer only: the web app can approve actions
     restart: always
     depends_on:
       <<: *airflow-common-depends-on
