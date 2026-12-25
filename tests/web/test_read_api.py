@@ -134,6 +134,7 @@ def test_odd_dataset_names_work(app_client, store_url):
     assert [r["id"] for r in rows] == [inc.incident_id]
     contract = app_client.get("/api/contract", params={"dataset": name}).json()
     assert contract["missing"] is False and contract["owner"] == "team-a"
+    assert (contract["expected_schedule_cron"], contract["schedule_tz"]) == ("", None)
     health = app_client.get("/api/health", params={"dataset": name}).json()
     assert health["stages"] == [stage] and {m["metric"]: m["value"] for m in health["measures"]}["row_count"] == 3
     (run,) = app_client.get("/api/runs", params={"dataset": name}).json()

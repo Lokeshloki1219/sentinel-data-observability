@@ -11,7 +11,9 @@ A contract is a YAML file. Only `dataset` and `owner` are required. Every other 
 | `owner` | Who owns the data (required). | — |
 | `consumers` | Teams that use the data. | none |
 | `criticality` | `low`, `medium`, `high` or `critical`. High and critical raise the approval gate. | `medium` |
-| `expected_schedule_cron` | The dataset's schedule, as a cron string. | empty |
+| `expected_schedule_cron` | When a run is due: five cron fields such as `0 6 * * *`, or `@daily` and the like. When no run comes, [`sentinel check-late`](/sentinel-data-observability/docs/reference/cli/#sentinel-check-late) or the running web app opens an incident. | not watched |
+| `schedule_tz` | The time zone of `expected_schedule_cron`, for example `America/New_York`. | `UTC` |
+| `late_after_minutes` | How long after it is due a run may still be recorded. Set it longer than your slowest normal run takes, because a run is recorded when it ends. | `60` |
 | `freshness_sla_minutes` | How old the newest data may be. `0` turns the check off. | `60` |
 | `key_columns` | Columns that drive null-rate and distribution checks. | none |
 | `accepted_null_pct` | Per-column null tolerance, a fraction from 0 to 1. | none |

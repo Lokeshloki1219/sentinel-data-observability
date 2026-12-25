@@ -19,6 +19,7 @@ Sentinel watches two signal streams per stage: the data produced (data errors) a
 | Pipeline | **Slow / compute** | compute pressure, skew | duration z‑score spike |
 | Pipeline | **Retry storm** | API throttling (429), instability | retries over ceiling |
 | Pipeline | **Job failed / skipped** | upstream failure | orchestrator status (`failed`, `skipped`, `upstream_failed`) |
+| Pipeline | **Missing run** | a pipeline that stopped, or was never started | nothing recorded `late_after_minutes` after `expected_schedule_cron`; needs the web app running or [`sentinel check-late`](/sentinel-data-observability/docs/reference/cli/#sentinel-check-late) |
 | Yours | **External checks** | anything your own tests catch (e.g. dbt tests) | `fail`/`error` → high, `warn` → low |
 
 Operational signals are read from the job's `status / duration / retries / exit_code`, the way a real orchestrator (Prefect, Airflow, Spark) exposes them. Every job is checked, also a job that produces no table (a fetch, a sensor, a dbt task), against that job's own history in the same dataset.

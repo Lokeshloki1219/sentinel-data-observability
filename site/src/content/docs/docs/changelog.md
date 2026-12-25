@@ -9,6 +9,11 @@ description: What changed in each Sentinel release.
 
 - When an Airflow task fails, Sentinel reads why from the task's log, stores it with the run, shows it on the incident page and sends it to your AI provider for the report. It can quote a value from your data. Passwords written in the usual ways are hidden in it, and it is cut to 500 characters. An Airflow user that can't read task logs keeps it out.
 - A job counts as slow only when it takes at least 5 seconds more than usual, and at least twice as long. Before, one extra second was enough, so warehouse steps of a second or two raised false alarms. Set `max_duration_seconds` to catch smaller slowdowns.
+- `expected_schedule_cron` now does something. If a contract has one, the running web app alerts when a run is more than an hour late. Set `late_after_minutes` if your runs take longer than that, and `schedule_tz` if the schedule is not in UTC. A contract file whose schedule can't be read is refused; before, any text was accepted.
+
+**New**
+
+- Sentinel notices a run that never came. Before, a pipeline that stopped raised nothing. Put [`expected_schedule_cron`](/sentinel-data-observability/docs/reference/contract-fields/) in the contract, and keep `sentinel web` running or run [`sentinel check-late`](/sentinel-data-observability/docs/reference/cli/#sentinel-check-late) every few minutes. Runs from before the upgrade count as recorded at the upgrade.
 
 **Fixes**
 

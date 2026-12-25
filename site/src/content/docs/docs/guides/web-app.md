@@ -21,6 +21,8 @@ sentinel web
 
 An approved incident moves to **Confirming** and is resolved when later runs are clean. See [actions and approval](/sentinel-data-observability/docs/concepts/actions-and-approval/).
 
+While it is up, the app also looks every 5 minutes for runs that never came, for contracts with an [`expected_schedule_cron`](/sentinel-data-observability/docs/reference/contract-fields/).
+
 ## Check the data
 
 **Data** shows each step of the last run: the measure that broke against its expected range, then the rest in a table, beside what your contract expects. A new dataset says "Learning" until it has 5 runs to compare with.

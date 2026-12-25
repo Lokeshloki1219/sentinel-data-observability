@@ -4,16 +4,25 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import logging
 import os
 import sys
+import threading
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException
+
+from sentinel import orchestrator, schedule
 from sentinel.config import config
-from sentinel.observability.store import SentinelStore, StoreBusy
+from sentinel.observability.store import SentinelStore, StoreBusy, is_postgres_url
 from sentinel.web.accounts import NAME_RE, Accounts
 from sentinel.web.server import WebSettings, create_app
+from sentinel.web.storeaccess import write_store
+
+logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost"}
@@ -100,6 +109,27 @@ def users(args: list[str]) -> int:
     return 0
 
 
+def look_for_missing_runs(app) -> None:
+    """One round of ``sentinel check-late`` on the app's own store; never raises."""
+    db = app.state.settings.db_url
+    if not is_postgres_url(db) and not Path(db).is_file():  # nothing recorded yet, and opening it would create it
+        return
+    try:
+        with write_store(app) as store:
+            incidents = schedule.check_late(store)
+        orchestrator._post_to_slack(incidents, config.SLACK_WEBHOOK_URL)  # the store is free again by now
+    except HTTPException:
+        logger.info("The store is busy; looking for missing runs again in a few minutes.")
+    except Exception:
+        logger.exception("Could not look for missing runs")
+
+
+def _keep_looking(app, every_seconds: int = 300) -> None:
+    while True:
+        look_for_missing_runs(app)
+        time.sleep(every_seconds)
+
+
 def run(args: list[str]) -> int:
     p = argparse.ArgumentParser(prog="sentinel web", description="Run the Sentinel web app.")
     p.add_argument("--host", default="127.0.0.1")
@@ -161,6 +191,8 @@ def run(args: list[str]) -> int:
         print("Mode: accounts", flush=True)
         print(f"Sign in at {base}/", flush=True)
     import uvicorn
+
+    threading.Thread(target=_keep_looking, args=(app,), daemon=True).start()
 
     extra: dict = {"proxy_headers": True, "forwarded_allow_ips": "127.0.0.1"} if ns.public_url else {}
     if ns.cert:

@@ -217,7 +217,9 @@ class IntentConfig(_Model):
     owner: str
     consumers: List[str] = Field(default_factory=list)
     criticality: Criticality = Criticality.medium
-    expected_schedule_cron: str = ""
+    expected_schedule_cron: str = ""      # when a run is due (sentinel check-late); empty = not watched
+    schedule_tz: Optional[str] = None       # the zone of that schedule; None = UTC
+    late_after_minutes: int = 60            # how long after it is due a run may be recorded
     freshness_sla_minutes: int = 60
     key_columns: List[str] = Field(default_factory=list)
     accepted_null_pct: Dict[str, float] = Field(default_factory=dict)
@@ -247,12 +249,16 @@ class IntentConfig(_Model):
             t = self.event_time_hours_since
             self.event_time_hours_since = (t.replace(tzinfo=timezone.utc) if t.tzinfo is None
                                            else t.astimezone(timezone.utc))
-        if self.weekend_baseline_tz is not None:  # "" is a typo, not "off": leave the key out for off
+        for field in ("weekend_baseline_tz", "schedule_tz"):
+            if (zone := getattr(self, field)) is None:  # "" is a typo, not "off": leave the key out for off
+                continue
             try:
-                ZoneInfo(self.weekend_baseline_tz)  # an unknown zone fails at load, not mid-run
+                ZoneInfo(zone)  # an unknown zone fails at load, not mid-run
             except (KeyError, ValueError, OSError) as exc:  # "America" is a folder: OSError
-                raise ValueError(f"unknown weekend_baseline_tz {self.weekend_baseline_tz!r} "
+                raise ValueError(f"unknown {field} {zone!r} "
                                  "(or this machine has no time-zone data: pip install tzdata)") from exc
+        if self.late_after_minutes < 0:
+            raise ValueError("late_after_minutes must be >= 0")
         if self.freshness_sla_minutes < 0:
             raise ValueError("freshness_sla_minutes must be >= 0 (0 disables the check)")
         for col, pct in self.accepted_null_pct.items():

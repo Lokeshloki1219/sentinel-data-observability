@@ -5,6 +5,7 @@ import { useRead } from "./useRead";
 type Range = { min: number; max: number };
 type Contract = { missing: true } | {
   missing: false; owner?: string; consumers?: string[]; criticality?: string; freshness_sla_minutes?: number;
+  expected_schedule_cron?: string; schedule_tz?: string | null;
   expected_volume?: { min_rows: number; max_rows: number } | null; accepted_null_pct?: Record<string, number>;
   expected_ranges?: Record<string, Range>; mean_ranges?: Record<string, Range>; unique_key?: string[]; key_columns?: string[];
   max_duration_seconds?: number | null; max_retries?: number | null;
@@ -25,6 +26,7 @@ function terms(c: Extract<Contract, { missing: false }>): [string, string[]][] {
     ["Importance", [c.criticality && (SEVERITY[c.criticality] ?? c.criticality)]],
     ["Owner", [c.owner]],
     ["Used by", [c.consumers?.join(", ")]],
+    ["Runs due", [c.expected_schedule_cron && `${c.expected_schedule_cron}, ${c.schedule_tz ?? "UTC"}`]],
     ["New data within", [!!c.freshness_sla_minutes && duration(c.freshness_sla_minutes * 60)]],
     ["Rows per run", [c.expected_volume && `${n(c.expected_volume.min_rows)} to ${n(c.expected_volume.max_rows)}`]],
     ["Unique", [c.unique_key?.join(", ")]],

@@ -61,7 +61,8 @@ VIEWS = {
     "closed": lambda i: i.status in CLOSED,
     "all": lambda i: True,
 }
-CONTRACT_FIELDS = {"dataset", "owner", "consumers", "criticality", "freshness_sla_minutes", "expected_volume",
+CONTRACT_FIELDS = {"dataset", "owner", "consumers", "criticality", "expected_schedule_cron", "schedule_tz",
+                   "freshness_sla_minutes", "expected_volume",
                    "accepted_null_pct", "expected_ranges", "unique_key", "key_columns", "max_duration_seconds",
                    "max_retries", "job_limits", "row_rules", "accepted_values", "mean_ranges",
                    "weekend_baseline_tz"}

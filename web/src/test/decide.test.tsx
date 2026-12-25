@@ -459,11 +459,11 @@ describe("DecisionPanel", () => {
     expect(screen.queryByText(/Reran load/)).toBeNull();
   });
 
-  it("does not promise a mute for a test run", async () => {
+  it("does not promise a mute for a test run or a missing run", async () => {
     renderAt(detail({ probe: true }));
     const s = await strip();
     fireEvent.click(within(s).getByRole("button", { name: "Not a problem" }));
-    expect(within(s).getByText("This is a test run, so nothing is muted. The incident closes.")).toBeInTheDocument();
+    expect(within(s).getByText("Nothing is muted. The incident closes.")).toBeInTheDocument();
     expect(within(s).queryByText(/Sentinel mutes/)).toBeNull();
     fireEvent.click(within(s).getByRole("button", { name: "Mark not a problem" }));
     expect(await within(s).findByText("Marked not a problem.")).toBeInTheDocument();
