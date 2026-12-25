@@ -12,6 +12,7 @@ description: What changed in each Sentinel release.
 
 **Fixes**
 
+- Decimal columns, such as money from Spark or Postgres, are checked as numbers in `observe_run`. Before, they were treated as text, so a shift in their values could be missed without a warning, and pandas' Arrow decimals stopped the run. Drift checks on such a column start again and need 5 new runs. A drift incident that is already open on one won't close by itself, so close it by hand. dbt builds were not affected.
 - The incident page shows why a job failed, also without AI reports: a dbt model's error, an Airflow task's, or the `error_message` you pass.
 - Passwords given as options of a command, such as `--password x` or `curl -u user:x`, are hidden in error messages too.
 - The web app asks for your name once, in one place. Before, a second box appeared when you decided, and the name had to be saved twice.
