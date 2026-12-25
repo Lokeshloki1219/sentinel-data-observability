@@ -37,7 +37,7 @@ type Reply = [number, unknown];
 let current: unknown;
 let posts: { path: string; body: Record<string, unknown> }[];
 let replies: Record<string, () => Reply | Promise<Reply>>;
-function renderAt(d: unknown, r: typeof replies = {}) {
+function renderAt(d: unknown, r: typeof replies = {}, me: { name: string | null; mode: string } = { name: "ana", mode: "accounts" }) {
   current = d; posts = []; replies = r;
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const path = input.split("?")[0];
@@ -50,7 +50,7 @@ function renderAt(d: unknown, r: typeof replies = {}) {
     } else {
       const d = path.endsWith("/options") ? replies[`options ${new URLSearchParams(input.split("?")[1]).get("target")}`]()
         : path.startsWith("/api/incidents/") ? await (typeof current === "function" ? current(decodeURIComponent(path.slice(15))) : current) : null;
-      reply = [200, path === "/api/me" ? { name: "ana", mode: "accounts" }
+      reply = [200, path === "/api/me" ? me
         : path === "/api/datasets" ? []
         : path === "/api/changes" ? { token: "t", changed: true }
         : path === "/api/incidents" ? { rows: [], header: { needs_attention: 0, critical: 0, confirming: 0, runs: 1, audit_intact: true }, elsewhere: 0, truncated: false }
@@ -69,6 +69,15 @@ async function previewQuarantine() {
   fireEvent.click(within(s).getByRole("button", { name: "Preview fix" }));
   return s;
 }
+it("says when Sentinel could not keep the step's rows", async () => {
+  renderAt(detail({ rows_lost: true }));
+  expect(within(await strip()).getByText(/could not keep this step's rows/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Fix another step of this run"), { target: { value: "cleaned" } }); // another step's rows may be there
+  expect(screen.queryByText(/could not keep/)).toBeNull();
+  cleanup();
+  renderAt(detail({ rows_lost: false }));
+  expect(within(await strip()).queryByText(/could not keep/)).toBeNull();
+});
 it("names the fix on the button when only one can be approved", async () => {
   renderAt(detail({ options: [RERUN, BACKFILL] }));
   const s = await strip();
@@ -360,14 +369,20 @@ describe("DecisionPanel", () => {
     expect(within(s).getByRole("button", { name: "Rerun load" })).toBeDisabled();
   });
 
-  it("asks for a name on need_name and does not resubmit by itself", async () => {
-    renderAt(detail(), { approve: () => [409, { error: "Enter your name first.", need_name: true }] });
+  // null: the page asked from the start. "ana": the page knew a name the server has since forgotten.
+  it.each([null, "ana"])("asks for a name once, in the page's own box, and does not resubmit by itself (%s)", async (name) => {
+    renderAt(detail(), { approve: () => [409, { error: "Enter your name first.", need_name: true }] }, { name, mode: "link" });
     const s = await previewRerun();
+    expect(screen.queryAllByLabelText("Your name")).toHaveLength(name ? 0 : 1);
     fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
-    fireEvent.change(await within(s).findByLabelText("Your name"), { target: { value: "ana" } });
-    fireEvent.click(within(s).getByRole("button", { name: "Save name" }));
-    expect(await within(s).findByText("Name saved. Press the button again to record your decision.")).toBeInTheDocument();
-    expect(within(s).queryByLabelText("Your name")).toBeNull();
+    expect(await within(s).findByText("Enter your name first.")).toBeInTheDocument();
+    const box = screen.getByLabelText("Your name"); // throws when there are two
+    expect(box).toHaveFocus();
+    fireEvent.change(box, { target: { value: "ana" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    const saved = await within(s).findByText("Name saved. Press the button again to record your decision.");
+    expect(saved).toHaveFocus(); // back at the decision
+    expect(screen.queryByLabelText("Your name")).toBeNull();
     expect(approves()).toHaveLength(1);
     fireEvent.click(within(s).getByRole("button", { name: "Rerun load" }));
     await waitFor(() => expect(approves()).toHaveLength(2));

@@ -226,7 +226,8 @@ def run_context(store, incident: Incident) -> Optional[Dict[str, Any]]:
         "links": [{"label": label, "url": url} for label, url in
                   airflow_links(run, incident.stage, [s.job_name for s in sigs], base)],
         "jobs": [{"job": s.job_name, "status": s.status.value, "started_at": s.started_at,
-                  "duration_seconds": s.duration_seconds, "retries": s.retries} for s in sigs],
+                  "duration_seconds": s.duration_seconds, "retries": s.retries,
+                  "error": s.error_message} for s in sigs],
         "checks_total": len(checks),
         "checks_not_passing": [{"test": c.name, "model": c.stage, "status": c.status.value,
                                 "message": c.message} for c in checks if c.status.value != "pass"],

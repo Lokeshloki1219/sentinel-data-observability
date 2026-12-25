@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from sentinel.integrations.airflow import AirflowClient, task_signals
 from sentinel.schemas import JobStatus
@@ -78,6 +81,81 @@ def test_task_signals_map_states_retries_and_mapped_tasks_and_skip_the_observer(
     assert all(s.started_at.tzinfo is not None for s in sigs)  # a task that never started still has a time
 
 
+class _Log:
+    """A session whose GET answers with one task log, as Airflow 3.4 streams it (one JSON per line)."""
+
+    def __init__(self, *entries, status=200):
+        self.lines = [e if isinstance(e, bytes) else json.dumps(e).encode() for e in entries]
+        self.status, self.asked = status, None
+
+    def post(self, url, json, timeout):
+        return SimpleNamespace(status_code=201, raise_for_status=lambda: None, json=lambda: {"access_token": "t"})
+
+    def request(self, method, url, timeout, headers, params=None, stream=False):
+        self.asked = (method, url, headers["Accept"], params, stream)
+        r = requests.Response()
+        r.status_code, r.raw = self.status, io.BytesIO(b"\n".join(self.lines))
+        return r
+
+
+def _raised(*chain):
+    return {"event": "Task failed with exception", "level": "error", "error_detail": [
+        {"exc_type": t, "exc_value": v, "is_cause": i > 0, "frames": []} for i, (t, v) in enumerate(chain)]}
+
+
+_START = {"event": "Worker startup parse complete", "level": "info", "logger": "task"}
+_BASH = "airflow.task.hooks.airflow.providers.standard.hooks.subprocess.SubprocessHook"
+
+
+def _out(text):
+    return {"event": text, "level": "info", "logger": _BASH}
+
+
+@pytest.mark.parametrize("entries, said", [
+    ([_START, _raised(("FileNotFoundError", "the export is not there")), {"event": "::endgroup::"}],
+     "FileNotFoundError: the export is not there"),
+    ([_raised(("RuntimeError", "load failed"), ("ConnectionError", "refused"))],
+     "RuntimeError: load failed. Caused by ConnectionError: refused"),
+    ([{"event": "Task exited", "level": "error", "exit_code": 3}], "Task exited (exit code 3)"),
+    # Bash's own error only says "exit code 7"; the reason is in what the command printed last.
+    ([_out("Running command: ['bash', '-c', 'x']"), _out("Output:"), _out("1"), _out("2"), _out("3"),
+      _out("disk full on /data"), _out("Command exited with return code 7"),
+      _raised(("AirflowException", "Bash command failed. The command returned a non-zero exit code 7."))],
+     "AirflowException: Bash command failed. The command returned a non-zero exit code 7. It printed last: "
+     "2 / 3 / disk full on /data"),
+    ([_START, "a line Airflow could not parse"], ""),  # the log doesn't say
+    # Airflow calls failure callbacks and sends alert emails after the task failed: their errors are not the reason.
+    ([_raised(("FileNotFoundError", "the export is not there")),
+      {**_raised(("KeyError", "'SLACK_URL'")), "event": "Failed to run task callback"},
+      {"event": "Failed to send email", "level": "error"}], "FileNotFoundError: the export is not there"),
+    # A task can log any fields of its own.
+    ([{"event": "bad row", "level": "error", "error_detail": "boom"}], "bad row"),
+    ([{"event": "bad row", "level": "error", "error_detail": 5}], ""),
+    ([b"[" * 100_000], ""),
+    ([b"{half a line"], ""),
+])
+def test_a_failed_tasks_error_is_read_from_its_log(entries, said):
+    http = _Log(*entries)
+    c = AirflowClient("http://af:8080", "u", "p", session=http)
+    assert c.error("nyc311", "a+b", _ti("load/x", "failed", try_number=2, map_index=3)) == said
+    assert http.asked == ("GET", "http://af:8080/api/v2/dags/nyc311/dagRuns/a%2Bb/taskInstances/load%2Fx/logs/2",
+                          "application/x-ndjson", {"map_index": 3}, True)
+
+
+def test_a_log_that_cannot_be_read_never_stops_the_run():
+    for status in (403, 404, 500):
+        c = AirflowClient("http://af:8080", "u", "p", session=_Log(status=status))
+        assert c.error("nyc311", "run1", _ti("load", "failed")) == ""
+    assert c.error("nyc311", "run1", {"task_id": "load", "state": "failed"}) == ""  # no try number
+
+
+def test_one_very_long_log_line_is_read_quickly():
+    c = AirflowClient("http://af:8080", "u", "p", session=_Log({"event": "x" * 4_000_000, "level": "error"}))
+    start = time.perf_counter()
+    assert c.error("nyc311", "run1", _ti("load", "failed")).startswith("xxx")
+    assert time.perf_counter() - start < 5
+
+
 # ── observe: one DAG run → one Sentinel run (scenarios 29 and 30) ──────────────────────────────
 
 from datetime import date  # noqa: E402
@@ -104,6 +182,9 @@ class _Airflow:
     def task_instances(self, dag_id, dag_run_id):
         assert (dag_id, dag_run_id) == ("nyc311", "run1")
         return self.tis
+
+    def error(self, dag_id, dag_run_id, ti):
+        return f"{ti['task_id']}[{ti['map_index']}] broke"
 
 
 def _context():
@@ -223,6 +304,18 @@ def test_observe_alerts_and_remembers_like_the_cli_unless_told_otherwise(monkeyp
 
 from sentinel.action.rerun import make_rerun_fn, rerun_unavailable  # noqa: E402
 from sentinel.integrations.airflow import clear_target, rerun  # noqa: E402
+
+
+def test_only_failed_tasks_carry_their_error_into_the_run_and_only_five_logs_are_read():
+    store = SentinelStore(":memory:")
+    tis = [_ti("fetch_311_day", "success"), *(_ti("load", "failed", map_index=i) for i in range(7)),
+           _ti("transform", "failed")]
+    _observe(store, _Airflow(*tis, _ti("sentinel_check", "running")), DBT / "pass", "unused.duckdb")
+    ops = {json.loads(d)["job_name"]: json.loads(d)["error_message"]
+           for (d,) in store.con.execute("SELECT data FROM ops_signals").fetchall()}
+    assert ops["fetch_311_day"] == "" and ops["load[3]"] == "load[3] broke" and ops["load[4]"] == ""
+    assert ops["transform"] == "transform[-1] broke"  # every failed task gets a turn before a mapped one's second
+
 
 _SOURCE = {"kind": "airflow", "dag_id": "nyc311", "dag_run_id": "run1", "dbt_task_id": "dbt_build"}
 

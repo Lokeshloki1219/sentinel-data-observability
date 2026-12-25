@@ -3,13 +3,13 @@ import { useOutletContext } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { useIncidentHold } from "../pages/Incident";
 import type { ShellContext } from "../shell/Shell";
-import { NamePrompt } from "../shell/NamePrompt";
 import { formatTime } from "../time";
 import { type Choice, type Option, reduce, start } from "./machine";
 
 export type { Option };
 export type Terms = { clean_runs: number; snooze_hours: number; mute_days: number; mute_margin: number };
 export type Decidable = {
+  rows_lost: boolean; // Sentinel was asked to keep this step's rows and couldn't
   incident_id: string; dataset: string; stage: string; status: string; decidable: boolean; can_undo: boolean;
   decisions: number; executed_action: { type: string; target: string } | null;
   options: Option[]; targets: string[]; terms: Terms; timeline: unknown[]; probe?: boolean; snoozed_until: string | null;
@@ -37,7 +37,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   const [m, dispatch] = useReducer(reduce, start);
   const [changed, setChanged] = useState(false);
   const { hold, release, heldStatus } = useIncidentHold();
-  const { changes } = useOutletContext<ShellContext>();
+  const { me, changes, askName } = useOutletContext<ShellContext>();
   const result = useRef<HTMLParagraphElement>(null);
   const inflight = useRef(false); // a second click in the same tick, before the button re-renders disabled
   const seen = useRef(changes);
@@ -76,7 +76,11 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
   const open = m.phase !== "idle" && m.phase !== "done";
   useEffect(() => { if (open) hold(); else release(); }, [open, hold, release]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; release(); }; }, [release]);
-  useEffect(() => { if (m.phase === "done" || m.phase === "failed") result.current?.focus(); }, [m.phase, m.message, m.error]);
+  useEffect(() => {
+    if (m.needName) document.getElementById("your-name")?.focus(); // the one name box is at the top of the page
+    else if (m.phase === "done" || m.phase === "failed") result.current?.focus();
+  }, [m.phase, m.message, m.error, m.needName]);
+  useEffect(() => { if (me?.name) dispatch({ type: "named" }); }, [me?.name]);
 
   // a poll while a decision is open: look, but never redraw under the person deciding
   useEffect(() => {
@@ -151,7 +155,10 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
     if (err?.stale) dispatch({ type: "failed", final: true, error: "This incident changed. Reload." });
     else if (err?.partial) dispatch({ type: "failed", final: true, error: err.error });
     else if (err?.busy) dispatch({ type: "failed", final: false, error: `${err.error.charAt(0).toUpperCase()}${err.error.slice(1)}.` });
-    else if (err?.needName) dispatch({ type: "failed", final: false, error: err.error, needName: true });
+    else if (err?.needName) {
+      askName();
+      dispatch({ type: "failed", final: false, error: err.error, needName: true });
+    }
     else if (err && err.status >= 400 && err.status < 500) dispatch({ type: "failed", final: false, error: err.error });
     // no answer, or a server fault: whether it was applied is unknown, so reload rather than press again
     else dispatch({ type: "failed", final: true, error: `${err ? err.error : "Sentinel sent an unexpected reply."} Reload the incident to see where it stands.` });
@@ -194,7 +201,9 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
           {m.running === "undo" ? "Undoing…" : m.running === "approve" ? "Applying the fix…" : "Recording your decision…"}
         </p>
       )}
-      {m.needName && <NamePrompt onSaved={() => dispatch({ type: "named" })} />}
+      {incident.rows_lost && controls && stage === incident.stage && (
+        <p className="hint">Sentinel could not keep this step's rows, for example because a column was added. It can't set them aside, so fix them where the data is stored.</p>
+      )}
       {controls && (
         <>
           {loading && <p role="status" className="hint">Looking up the fixes for this step…</p>}

@@ -15,6 +15,11 @@ const WORDS: Record<string, [kind: "ok" | "bad", text: string]> = {
   error: ["bad", "The test failed. Check the provider and its settings."],
 };
 
+/** A key alone writes nothing: each run has to ask for its reports. */
+const ASK = (
+  <p>Then ask for reports where you run Sentinel: add <code>--llm</code> to <code>sentinel try</code> or <code>sentinel observe-dbt</code>, or pass <code>reporter=make_reporter()</code> to <code>observe_run</code> or Airflow's <code>observe</code>.</p>
+);
+
 export function AiSettings() {
   const { data, problem } = useRead<Settings>("/api/settings/ai", 0);
   const [testing, setTesting] = useState(false);
@@ -55,12 +60,14 @@ export function AiSettings() {
               <h2 id="ai-h">How reports are written</h2>
               <p>For each incident, the provider gets the problem's numbers and each job's signals, and writes the likely cause, the evidence and what to check. It never approves anything.</p>
               <p>To change the provider or the key, edit the <code>.env</code> file in Sentinel's folder and restart <code>sentinel web</code>.</p>
+              {ASK}
             </>
           ) : (
             <>
               <h2 id="ai-h">Turn on written reports</h2>
               <p>Put this line in the <code>.env</code> file in Sentinel's folder, then restart <code>sentinel web</code>.</p>
               <pre className="snippet"><code>SENTINEL_LLM_API_KEY=your-key</code></pre>
+              {ASK}
               <p>Without a key, Sentinel still finds incidents, asks for your decision and keeps the audit log.</p>
             </>
           )}

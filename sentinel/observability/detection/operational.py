@@ -131,8 +131,9 @@ def check_operational(
             if len(hist) >= config.MIN_BASELINE:
                 z = compute_zscore(op.duration_seconds, hist)
                 med = float(np.median(hist))
-                # z alone fires on millisecond jitter; also require a material slowdown
-                material = op.duration_seconds > max(2 * med, med + 1.0)
+                # z alone fires on jitter, and a warehouse step of 1-2 s takes 6 s now and then: also
+                # require a slowdown that matters. A contract's max_duration_seconds catches smaller ones.
+                material = op.duration_seconds > max(2 * med, med + 5.0)
                 if z >= 3.0 and material:   # only *slower* than baseline matters
                     anomalies.append(_anom(
                         op, dataset, "slow",

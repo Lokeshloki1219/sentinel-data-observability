@@ -275,6 +275,7 @@ def _process_run(
     raw_all: List[Anomaly] = []  # every raw anomaly: anomalous signals stay out of baselines
     current: Dict[str, Any] = {}  # this run's metrics per stage, for the incident context
     kept: set = set()  # stages whose rows this run stored (what a quarantine can act on)
+    lost: List[str] = []  # stages whose rows it was asked to keep and couldn't
     for stage_name, batch in manifest["batches"].items():
         metrics = compute_metrics(
             run_id=run_id,
@@ -308,6 +309,7 @@ def _process_run(
             # Best-effort: a schema-change fault legitimately can't append to a
             # fixed-schema warehouse table; quarantine simply won't apply there.
             logger.warning("Skipped batch persistence for stage %s: %s", stage_name, exc)
+            lost.append(stage_name)
 
         for a in anomalies:
             log_event(
@@ -330,8 +332,8 @@ def _process_run(
             expected="every contract column exists", deviation=float(len(typos)),
             severity_hint=SeverityLevel.high, detected_at=datetime.now(timezone.utc)))
 
-    if keep_rows and not kept:  # asked to keep rows, stored none (empty or not insertable)
-        store.mark_rows_not_kept(run_id)
+    if keep_rows and (lost or not kept):  # asked to keep rows, stored some or none (empty or not insertable)
+        store.mark_rows_not_kept(run_id, kept=bool(kept), lost=lost)
 
     # ── 1c. Jobs with no data stage (fetches, sensors, dbt tasks) ──────────
     for job in jobs:

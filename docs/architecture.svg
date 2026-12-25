@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 800" role="img" aria-labelledby="t d" font-family="Archivo, Helvetica, Arial, sans-serif" font-size="14" fill="#55625f">
+  <title id="t">How Sentinel works</title>
+  <desc id="d">Five steps from left to right: your data, contract and signals, detect, reason, decide and act. A person approves before anything changes.</desc>
+  <rect width="1680" height="800" fill="#eef0ec"/>
+  <text x="56" y="87" font-size="40" font-weight="700" fill="#1f2a2e">How Sentinel works</text>
+  <text x="56" y="123" font-size="18">It watches the data and the jobs of every pipeline run, explains what broke, and changes nothing until a person approves.</text>
+
+  <text x="56" y="177" font-size="15" xml:space="preserve">1  Your data</text>
+  <rect x="56" y="192" width="256" height="91" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="73" y="222" font-size="17" font-weight="700" fill="#1f2a2e">Demo pipeline</text>
+  <text x="73" y="245">Synthetic PaySim transactions,</text>
+  <text x="73" y="264">with fault injection for testing.</text>
+  <rect x="56" y="296" width="256" height="91" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="73" y="326" font-size="17" font-weight="700" fill="#1f2a2e">NYC 311</text>
+  <text x="73" y="349">Real NYC Open Data service</text>
+  <text x="73" y="368">requests, one run per day.</text>
+  <rect x="56" y="400" width="256" height="91" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="73" y="430" font-size="17" font-weight="700" fill="#1f2a2e">Wikimedia</text>
+  <text x="73" y="453">Live edit stream, one run per</text>
+  <text x="73" y="472">time window.</text>
+  <rect x="56" y="504" width="256" height="110" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="73" y="534" font-size="17" font-weight="700" fill="#1f2a2e">Your pipeline</text>
+  <text x="73" y="557">Connect it from Python, dbt or</text>
+  <text x="73" y="576">Airflow, and add your own</text>
+  <text x="73" y="595">checks.</text>
+
+  <text x="384" y="177" font-size="15" xml:space="preserve">2  Contract and signals</text>
+  <path d="M329 297h35m-10-8 10 8-10 8" fill="none" stroke="#55625f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="384" y="192" width="256" height="110" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="401" y="222" font-size="17" font-weight="700" fill="#1f2a2e">Data contract</text>
+  <text x="401" y="245">One YAML per dataset: freshness,</text>
+  <text x="401" y="264">volume, null limits, ranges, keys,</text>
+  <text x="401" y="283">owner, criticality.</text>
+  <rect x="384" y="315" width="256" height="110" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <circle cx="406" cy="339" r="5" fill="#e07b1a"/>
+  <text x="419" y="345" font-size="17" font-weight="700" fill="#1f2a2e">Data stream</text>
+  <text x="401" y="368">Rows, nulls, schema, distribution,</text>
+  <text x="401" y="387">ranges, duplicates and freshness</text>
+  <text x="401" y="406">per stage.</text>
+  <rect x="384" y="438" width="256" height="91" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <circle cx="406" cy="462" r="5" fill="#c8102e"/>
+  <text x="419" y="468" font-size="17" font-weight="700" fill="#1f2a2e">Job stream</text>
+  <text x="401" y="491">Status, duration, retries and exit</text>
+  <text x="401" y="510">code for every job.</text>
+
+  <text x="712" y="177" font-size="15" xml:space="preserve">3  Detect</text>
+  <path d="M657 297h35m-10-8 10 8-10 8" fill="none" stroke="#55625f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="712" y="192" width="256" height="129" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="729" y="222" font-size="17" font-weight="700" fill="#1f2a2e">Detection</text>
+  <text x="729" y="245">Contract rules, plus z-score and</text>
+  <text x="729" y="264">PSI against each stage's own</text>
+  <text x="729" y="283">history, with debounce and</text>
+  <text x="729" y="302">suppression.</text>
+  <rect x="712" y="334" width="256" height="129" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="729" y="364" font-size="17" font-weight="700" fill="#1f2a2e">Incident</text>
+  <text x="729" y="387">One per run: symptoms grouped,</text>
+  <text x="729" y="406">most upstream stage first, with a</text>
+  <text x="729" y="425">caused-by link from a failed job</text>
+  <text x="729" y="444">to the bad data it produced.</text>
+
+  <text x="1040" y="177" font-size="15" xml:space="preserve">4  Reason (optional)</text>
+  <path d="M985 297h35m-10-8 10 8-10 8" fill="none" stroke="#55625f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1040" y="192" width="256" height="129" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <circle cx="1062" cy="216" r="5" fill="#1f5fa8"/>
+  <text x="1075" y="222" font-size="17" font-weight="700" fill="#1f2a2e">AI report</text>
+  <text x="1057" y="245">Claude, Gemini or an OpenAI-style</text>
+  <text x="1057" y="264">API returns JSON: root cause,</text>
+  <text x="1057" y="283">confidence, evidence and a</text>
+  <text x="1057" y="302">suggested fix.</text>
+  <text x="1040" y="342" font-size="13" fill="#1f5fa8">↑ similar past incidents · ↓ how it ended</text>
+  <rect x="1040" y="355" width="256" height="110" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="1057" y="385" font-size="17" font-weight="700" fill="#1f2a2e">Memory</text>
+  <text x="1057" y="408">Past incidents, how they ended,</text>
+  <text x="1057" y="427">and diagnoses people marked</text>
+  <text x="1057" y="446">wrong.</text>
+
+  <text x="1368" y="177" font-size="15" xml:space="preserve">5  Decide and act</text>
+  <path d="M1313 297h35m-10-8 10 8-10 8" fill="none" stroke="#55625f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="1368" y="192" width="256" height="110" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="1385" y="222" font-size="17" font-weight="700" fill="#1f2a2e">Governance gate</text>
+  <text x="1385" y="245">Risk tier from the action and the</text>
+  <text x="1385" y="264">dataset's criticality. Typed</text>
+  <text x="1385" y="283">confirmation where it is risky.</text>
+  <rect x="1368" y="315" width="256" height="110" rx="9" fill="#1f2a2e"/>
+  <text x="1385" y="345" font-size="17" font-weight="700" fill="#fff">A person approves</text>
+  <text x="1385" y="368" fill="#dde2dc">Approve, change, snooze, reject</text>
+  <text x="1385" y="387" fill="#dde2dc">with a reason, or undo. Every</text>
+  <text x="1385" y="406" fill="#dde2dc">decision names its operator.</text>
+  <rect x="1368" y="438" width="256" height="91" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="1385" y="468" font-size="17" font-weight="700" fill="#1f2a2e">Action</text>
+  <text x="1385" y="491">Quarantine the run's rows</text>
+  <text x="1385" y="510">(undoable) or rerun the job.</text>
+  <rect x="1368" y="542" width="256" height="91" rx="9" fill="#fff" stroke="#c9cfc9"/>
+  <text x="1385" y="572" font-size="17" font-weight="700" fill="#1f2a2e">Auto-resolve</text>
+  <text x="1385" y="595">Watches the next runs and closes</text>
+  <text x="1385" y="614">the incident once they are clean.</text>
+
+  <rect x="56" y="672" width="816" height="72" rx="9" fill="#dde2dc"/>
+  <text x="73" y="702" font-size="17" font-weight="700" fill="#1f2a2e">Store</text>
+  <text x="73" y="726">A DuckDB file or your Postgres: runs, metrics, incidents, quarantined rows and a hash-chained audit log of every decision.</text>
+  <rect x="888" y="672" width="736" height="72" rx="9" fill="#dde2dc"/>
+  <text x="905" y="702" font-size="17" font-weight="700" fill="#1f2a2e">Where you see it</text>
+  <text x="905" y="726">The web app, Slack messages and the sentinel command line.</text>
+</svg>

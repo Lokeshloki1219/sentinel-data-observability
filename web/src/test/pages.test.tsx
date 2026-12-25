@@ -364,6 +364,7 @@ describe("AI settings page", () => {
     expect(await screen.findByText("Not set")).toBeInTheDocument();
     expect(screen.getByText(/SENTINEL_LLM_API_KEY/)).toBeInTheDocument();
     expect(document.querySelector(".mark-warn")).not.toBeNull(); // missing is a warning, not critical
+    expect(screen.getByText("reporter=make_reporter()")).toBeInTheDocument(); // a key alone writes no report
   });
 
   it.each([
