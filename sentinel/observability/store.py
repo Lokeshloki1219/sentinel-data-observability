@@ -63,7 +63,9 @@ _TZ_COLUMNS = [
 # Columns later code added to `runs` (older files get them on open).
 _RUN_COLUMNS = (("period_end", "TIMESTAMPTZ"), ("delivery_id", "VARCHAR"), ("attempt", "INTEGER"),
                 ("seq", "BIGINT"), ("probe", "BOOLEAN"), ("superseded", "BOOLEAN"), ("source", "JSON"),
-                ("stages", "JSON"), ("contract_id", "VARCHAR"))
+                ("stages", "JSON"), ("contract_id", "VARCHAR"),
+                # When the row was written; runs from before this column get the time of the upgrade.
+                ("recorded_at", "TIMESTAMPTZ DEFAULT now()"))
 _RUNS_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS runs_attempt ON runs (dataset, period_end, attempt)"
 
 # Postgres advisory lock key: Sentinel's writers (and its table setup) take turns.
@@ -1191,7 +1193,8 @@ class SentinelStore:
     def last_runs(self) -> List[Dict[str, Any]]:
         """Each dataset's newest run (probes left out), the dataset with the newest run first:
         ``{dataset, run_id, recorded_at}``. *recorded_at* is the newest time the run's metrics and
-        job signals carry (no write time is stored), else its period end."""
+        job signals carry, else its period end (``runs.recorded_at`` is no
+        older than the upgrade that added it)."""
         rows = self._fetchall(
             "SELECT dataset, run_id, period_end FROM (SELECT dataset, run_id, period_end, seq, "
             "ROW_NUMBER() OVER (PARTITION BY dataset ORDER BY seq DESC NULLS LAST) AS n FROM runs "
@@ -1205,6 +1208,15 @@ class SentinelStore:
             out.append({"dataset": dataset, "run_id": run_id,
                         "recorded_at": max(times) if times else period_end and to_utc(period_end)})
         return out
+
+    def last_delivery(self, dataset: str) -> Optional[Dict[str, Any]]:
+        """The newest attempt of the newest period delivered: ``{recorded_at, seq, source}``. A backfill of
+        an older period is not it, however recently it ran."""
+        rows = self._fetchall(
+            "SELECT recorded_at, seq, source FROM runs WHERE dataset = ? AND COALESCE(probe, FALSE) = FALSE "
+            "ORDER BY period_end DESC NULLS LAST, seq DESC LIMIT 1", [dataset])
+        return {"recorded_at": to_utc(rows[0][0]), "seq": rows[0][1],
+                "source": json.loads(rows[0][2]) if rows[0][2] else {}} if rows else None
 
     def max_run_day(self, dataset: str) -> Optional[int]:
         """The highest demo day recorded (``source.day``): the web app's next PaySim day follows it."""

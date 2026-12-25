@@ -37,7 +37,7 @@ const HEALTH = {
   ],
   tests: [{ test: "not_null_id", model: "orders", pass: 3, warn: 0, fail: 1, error: 0, last_failure: "1 null id" }], test_runs: 4,
 };
-const CONTRACT = { missing: false, owner: "sales-data", consumers: ["finance", "ml"], criticality: "critical", freshness_sla_minutes: 60, unique_key: [],
+const CONTRACT = { missing: false, owner: "sales-data", consumers: ["finance", "ml"], criticality: "critical", expected_schedule_cron: "0 6 * * *", schedule_tz: null, freshness_sla_minutes: 60, unique_key: [],
   accepted_null_pct: { amount: 0.02, id: 0 }, max_duration_seconds: 180, max_retries: 0, expected_volume: { min_rows: 100, max_rows: 9000 } };
 const data = (health: unknown = HEALTH, contract: unknown = CONTRACT) => ({ "/api/health": [200, health], "/api/contract": [200, contract] }) as Record<string, [number, unknown]>;
 
@@ -113,7 +113,7 @@ describe("Data page", () => {
     go("/health?dataset=orders", data());
     expect(await screen.findByRole("table", { name: "Your own tests" })).toHaveTextContent(/not_null_id.*1 null id/);
     const contract = await screen.findByRole("complementary", { name: "What the contract expects" });
-    for (const words of ["sales-data", "finance, ml", "1 h", "amount up to 2%", "id none", "3 min", "up to 0"]) expect(await within(contract).findByText(words)).toBeInTheDocument();
+    for (const words of ["sales-data", "finance, ml", "0 6 * * *, UTC", "1 h", "amount up to 2%", "id none", "3 min", "up to 0"]) expect(await within(contract).findByText(words)).toBeInTheDocument();
     expect(within(contract).queryByText("Unique")).toBeNull(); // empty: left out
     expect(contract.textContent).not.toMatch(/object Object|undefined|: null/);
   });

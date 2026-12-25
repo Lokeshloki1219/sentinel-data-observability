@@ -4,7 +4,7 @@ export type Band = { low: number | null; high: number | null };
 
 const NAMES: Record<string, string> = {
   row_count_bounds: "Row count", freshness_minutes: "Freshness", duration_seconds: "Job duration",
-  "uniqueness.duplicate_rate": "Duplicate rows",
+  "uniqueness.duplicate_rate": "Duplicate rows", "external.sentinel_run_missing": "Missing run",
 };
 const SHARES = new Set(["null_rate", "uniqueness", "rule", "accepted_values"]); // fractions, read as percentages
 

@@ -10,6 +10,7 @@ USAGE = """usage: sentinel <command> [options]
 commands:
   try nyc311|wiki_rc ...   run Sentinel on a public sample (sentinel try --help)
   observe-dbt ...          observe one dbt build (sentinel observe-dbt --help)
+  check-late               alert on runs that never came; for a scheduler (sentinel check-late --help)
   web [options]            run the web app, and manage its accounts (sentinel web --help)
   copy-store --from FILE   copy a DuckDB store into SENTINEL_DB_URL (or --to URL), e.g. Postgres
 
@@ -56,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "observe-dbt":
         from sentinel.integrations import dbt
         return dbt.main(rest)
+    if command == "check-late":
+        from sentinel import schedule
+        return schedule.main(rest)
     if command == "dashboard":
         print("The dashboard was replaced by the web app. Run: sentinel web", file=sys.stderr)
         return 1

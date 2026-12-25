@@ -31,6 +31,7 @@ from sentinel.observability.detection.rules import (
     check_volume,
     same_day_kind,
 )
+from sentinel.schedule import MISSING_RUN
 from sentinel.schemas import (
     ActionType,
     Anomaly,
@@ -149,6 +150,8 @@ def _later_results(a: Anomaly, incident: Incident, store, limit: int) -> Optiona
 
 def _anomaly_cleared(a: Anomaly, incident: Incident, intent: IntentConfig, store, k: int) -> Optional[bool]:
     """True = cleared on the newest k post runs, False = still anomalous, None = not enough runs yet."""
+    if a.metric == f"external.{MISSING_RUN}":  # over with the first run of the newest period, not after k
+        return store.last_delivery(a.dataset)["seq"] > store.get_run(incident.run_id)["seq"] or None
     if a.check_type == CheckType.external:  # only a later "pass" confirms; not_run is never stored
         checks = _later_results(a, incident, store, k)
         return None if len(checks) < k else all(c.status == CheckStatus.pass_ for c in checks)

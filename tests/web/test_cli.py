@@ -7,6 +7,7 @@ import uvicorn
 
 from sentinel import cli as root_cli
 from sentinel.config import config
+from sentinel.observability.store import SentinelStore
 from sentinel.web import cli
 from sentinel.web.accounts import Accounts
 
@@ -176,3 +177,26 @@ def test_the_link_is_flushed_for_a_piped_stdout(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: setattr(pipe, "at_start", pipe.flushed))
     assert cli.main([]) == 0
     assert "Mode: private link" in pipe.at_start and "?key=" in pipe.at_start
+
+
+def test_the_running_app_looks_for_missing_runs_and_survives_a_busy_store(tmp_path, monkeypatch):
+    """A dead pipeline can't report itself, so the app asks. It never creates a store to do so."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    path = tmp_path / "s.duckdb"
+    app = SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(db_url=str(path))))
+    posted = []
+    monkeypatch.setattr("sentinel.schedule.check_late", lambda store: ["incident"])
+    monkeypatch.setattr("sentinel.orchestrator._post_to_slack", lambda incidents, url: posted.extend(incidents))
+    cli.look_for_missing_runs(app)
+    assert not path.exists() and posted == []
+    SentinelStore(str(path)).close()
+    cli.look_for_missing_runs(app)
+    assert posted == ["incident"]
+
+    def busy(app):
+        raise HTTPException(503, "busy")
+    monkeypatch.setattr(cli, "write_store", busy)
+    cli.look_for_missing_runs(app)  # logged, tried again next time
+    assert posted == ["incident"]

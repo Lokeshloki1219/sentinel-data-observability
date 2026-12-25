@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set
 
@@ -19,6 +20,7 @@ import yaml
 from pydantic import BaseModel
 
 from sentinel.config import config
+from sentinel.schedule import next_run
 from sentinel.schemas import IntentConfig
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,11 @@ def _parse_yaml(path: Path) -> IntentConfig:
     # Only the file is this strict: a contract stored by another version must still open.
     if unknown := _unknown_settings(raw, intent):
         raise ValueError(f"{path} has unknown settings (misspelled?): {', '.join(unknown)}")
+    if intent.expected_schedule_cron:
+        try:
+            next_run(intent.expected_schedule_cron, datetime.now(timezone.utc), intent.schedule_tz)
+        except ValueError as exc:
+            raise ValueError(f"{path}: {exc}") from None
     logger.info("Loaded intent for dataset=%s from %s", intent.dataset, path)
     return intent
 

@@ -50,6 +50,21 @@ sentinel observe-dbt --contract orders --warehouse warehouse.duckdb --day 2026-1
 
 Give exactly one of `--day` and `--period-end`. Give `--warehouse`, or set `SENTINEL_WAREHOUSE_URL`.
 
+## sentinel check-late
+
+Alert on runs that never came. A pipeline that stopped can't report itself, so this looks at each contract's [`expected_schedule_cron`](/sentinel-data-observability/docs/reference/contract-fields/) and opens one incident for each dataset whose next run is overdue. High and critical incidents go to Slack when `SLACK_WEBHOOK_URL` is set; a missing run counts as high.
+
+```bash
+sentinel check-late
+```
+
+`sentinel web` does the same every 5 minutes while it is up, so with the web app always on you don't need the command. Set `SLACK_WEBHOOK_URL` for the web app too: whichever looks first opens the incident and posts it. Without the web app, run the command every few minutes from cron, Task Scheduler or a similar tool. Use something other than the scheduler that runs the pipeline, or both stop together.
+
+- It takes no options, and reads the store that `SENTINEL_DB_URL` or `SENTINEL_HOME` names. It exits with 1 when there is no store there, and with 0 otherwise, also when it opens an incident.
+- A dataset is watched from its first run on. A changed contract counts from the next run that uses it.
+- One outage opens one incident, however long it lasts. It closes with the next run. A backfill of an older period does not close it.
+- The demo's own runs are not watched.
+
 ## sentinel dashboard
 
 Removed. The web app replaced the dashboard, so this command only says to run `sentinel web`, and exits with 1.

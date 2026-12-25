@@ -266,7 +266,7 @@ export function DecisionPanel({ incident, onChanged }: { incident: Decidable; on
           )}
           {m.pending && (
             <div className="decide-preview">
-              {m.pending === "not_a_problem" && <p>{incident.probe ? "This is a test run, so nothing is muted. The incident closes." : muted.length
+              {m.pending === "not_a_problem" && <p>{incident.probe ? "Nothing is muted. The incident closes." : muted.length
                 ? `Sentinel mutes ${muted.join(", ")} on ${incident.stage} in ${incident.dataset} for ${terms.mute_days} days. A change more than ${terms.mute_margin} times this size still raises an incident.`
                 : "Nothing is muted, because schema changes are never muted. The incident closes."}</p>}
               {m.pending === "wrong_diagnosis" && <p>The incident stays open for another decision. Sentinel remembers that this diagnosis was wrong.</p>}
