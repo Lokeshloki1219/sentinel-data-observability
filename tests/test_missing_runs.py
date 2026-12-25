@@ -154,7 +154,8 @@ def test_a_stored_contract_that_no_longer_opens_does_not_stop_the_others(store, 
     ran(store, days_ago=3.5, c=contract("a_broken"))
     ran(store, days_ago=3.5)
     store._execute("UPDATE contracts SET data = ? WHERE dataset = 'a_broken'", ['{"dataset": "a_broken"}'])
-    assert [i.dataset for i in check_late(store, now=NOW)] == ["orders"]
+    with caplog.at_level(logging.WARNING):
+        assert [i.dataset for i in check_late(store, now=NOW)] == ["orders"]
     assert "a_broken" in caplog.text
 
 
