@@ -97,7 +97,9 @@ def compute_metrics(
         if col not in batch.columns:
             continue
         values = batch[col]
-        if intent and col in intent.expected_ranges and (
+        if pd.api.types.infer_dtype(values) == "decimal":  # money from Spark or Postgres; pandas types it as object
+            values = pd.to_numeric(values.astype(object), errors="coerce").astype("float64")
+        elif intent and col in intent.expected_ranges and (
                 pd.api.types.is_object_dtype(values) or pd.api.types.is_string_dtype(values)):
             values = pd.to_numeric(values, errors="coerce")  # numbers kept as text or Decimal
         if pd.api.types.is_numeric_dtype(values):

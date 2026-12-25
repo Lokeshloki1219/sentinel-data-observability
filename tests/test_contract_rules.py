@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
+import numpy as np
 import pandas as pd
 import pytest
 from pydantic import ValidationError
@@ -12,6 +14,8 @@ from pydantic import ValidationError
 from sentinel.intent.parser import load_intent
 from sentinel.observability.detection.rules import check_freshness, check_validity
 from sentinel.observability.metrics import compute_metrics
+from sentinel.observability.store import SentinelStore
+from sentinel.orchestrator import observe_run
 from sentinel.schemas import IntentConfig, RowRule
 
 logging.disable(logging.WARNING)
@@ -108,3 +112,30 @@ def test_future_event_times_are_flagged():
     m = compute_metrics("r", "t", "s", df, [], reference_now=now, intent=intent)
     a = check_freshness(m, intent)
     assert a is not None and a.metric == "event_time_in_future"
+
+
+# ── DECIMAL columns (money from Spark or Postgres) ─────────────────────────────
+
+@pytest.mark.parametrize("arrow", [False, True])
+def test_a_shift_in_a_decimal_column_is_found(arrow):
+    # pandas keeps decimals as objects, like text: a x1.6 shift in one was missed without a word.
+    import pyarrow as pa
+    store, found = SentinelStore(":memory:"), []
+    contract = IntentConfig(dataset="orders", owner="t", criticality="high", key_columns=["amount"])
+    for day in range(14):  # a single-run alert needs 10 clean earlier runs
+        amounts = np.random.default_rng(day).gamma(3, 20, 2000) * (1.6 if day == 13 else 1)
+        values = [None, *(Decimal(f"{a:.2f}") for a in amounts)]  # a missing amount, as real tables have
+        column = pd.Series(values, dtype=pd.ArrowDtype(pa.decimal128(12, 2)) if arrow else object)
+        incidents = observe_run(store, contract, stages={"orders": pd.DataFrame({"amount": column})},
+                                period_end=datetime(2026, 12, 1, tzinfo=timezone.utc) + timedelta(days=day))
+        found.append([a.metric for i in incidents for a in i.anomalies])
+    assert found == [[]] * 13 + [["distribution.amount"]]
+
+
+def test_a_rule_on_decimal_columns_stays_exact():
+    # 0.1 + 0.2 == 0.3 holds for decimals and not for floats: only the statistics may be rounded.
+    rows = pd.DataFrame({"net": [Decimal("0.1")], "tax": [Decimal("0.2")], "total": [Decimal("0.3")]})
+    contract = IntentConfig(dataset="d", owner="t", criticality="low", key_columns=["net", "tax", "total"],
+                            row_rules=[{"name": "adds_up", "expr": "net + tax == total"}])
+    m = compute_metrics("r", "d", "s", rows, contract.key_columns, intent=contract)
+    assert m.rule_violations == {"rule.adds_up": 0.0} and m.numeric_stats["total"].p50 == 0.3
